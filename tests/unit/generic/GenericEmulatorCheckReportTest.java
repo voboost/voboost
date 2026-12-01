@@ -180,4 +180,77 @@ class GenericEmulatorCheckReportTest {
         assertEquals("blocked", report.getAsJsonObject("agents").get("launcher").getAsString());
         assertEquals("incomplete", report.get("status").getAsString());
     }
+
+    @Test void aPlaceholderScenarioKeepsItsFunctionAnOpenGapEvenWhenItPasses() {
+        String agent = "vehicle-display-auto-lift";
+        String stub = "AgentVehicleDisplayAutoLift.restoresTheSettingAfterColdBoot";
+        String reason = "The A9 CAN fixture's PEPS persistence allowlist omits SCREEN_AUTO_LIFT_CTRL.";
+        var selected = List.of(new EmulatorCheckReport.Case(stub, "agents", List.of(agent)));
+        var required = List.of(new EmulatorCheckReport.Function("agent-vehicle-display-auto-lift.cold-persistence", agent,
+                List.of(new CaseCoverage(stub, Coverage.PLACEHOLDER, reason))));
+
+        var report = EmulatorCheckReport.summarize(selected,
+                Map.of(stub, new EmulatorCheckReport.Outcome("passed", null)), List.of(agent), required, true, null);
+
+        var function = report.getAsJsonObject("functions")
+                .getAsJsonObject("agent-vehicle-display-auto-lift.cold-persistence");
+        assertEquals("uncovered", function.get("status").getAsString());
+        assertEquals(reason, function.get("diagnostic").getAsString());
+        assertEquals(stub, function.getAsJsonArray("cases").get(0).getAsString());
+        assertEquals("uncovered", report.getAsJsonObject("agents").get(agent).getAsString());
+        assertEquals("incomplete", report.get("status").getAsString());
+    }
+
+    @Test void aBlockedPlaceholderReportsTheGapInsteadOfAnEnvironmentBlock() {
+        String agent = "phone";
+        String real = "AgentPhone.preservesTheImportedPlusOnlyWhenEnabled";
+        String stub = "AgentPhone.importsStructuredVcardNamesThroughTheOemProducer";
+        String reason = "The synthetic PBAP adapter needs to deliver a structured vCard through the OEM parser.";
+        var selected = List.of(
+                new EmulatorCheckReport.Case(real, "agents", List.of(agent), true),
+                new EmulatorCheckReport.Case(stub, "agents", List.of(agent), true));
+        var required = List.of(new EmulatorCheckReport.Function("agent-phone.structured-vcard-import", agent,
+                List.of(new CaseCoverage(stub, Coverage.PLACEHOLDER, reason))));
+        var outcomes = Map.of(real, new EmulatorCheckReport.Outcome("passed", null),
+                stub, new EmulatorCheckReport.Outcome("blocked", "preformatted name fixture"));
+
+        var report = EmulatorCheckReport.summarize(selected, outcomes, List.of(agent), required, true, null);
+
+        var placeholder = report.getAsJsonArray("cases").get(1).getAsJsonObject();
+        assertEquals("blocked", placeholder.get("status").getAsString());
+        assertEquals("preformatted name fixture", placeholder.get("diagnostic").getAsString());
+        var function = report.getAsJsonObject("functions").getAsJsonObject("agent-phone.structured-vcard-import");
+        assertEquals("uncovered", function.get("status").getAsString());
+        assertEquals(reason, function.get("diagnostic").getAsString());
+        assertEquals("uncovered", report.getAsJsonObject("agents").get(agent).getAsString());
+        assertEquals("incomplete", report.get("status").getAsString());
+    }
+
+    @Test void aPlaceholderStaysAnOpenGapWhenItsLaneNeverRuns() {
+        String stub = "ru.voboost.tests.installer.cli.InstallerCliLifecycleTest.rollsBackFailedMixedUpdate";
+        String reason = "Mixed APK/native packages and a bounded activation failure are required.";
+        var selected = List.of(new EmulatorCheckReport.Case(stub, "installer", List.of()));
+        var required = List.of(new EmulatorCheckReport.Function("installer-cli.rollback-mixed-update", null,
+                List.of(new CaseCoverage(stub, Coverage.PLACEHOLDER, reason))));
+
+        var report = EmulatorCheckReport.summarize(selected, Map.of(), List.of(), required, true, null);
+
+        assertEquals("not-run", report.getAsJsonArray("cases").get(0).getAsJsonObject().get("status").getAsString());
+        var function = report.getAsJsonObject("functions").getAsJsonObject("installer-cli.rollback-mixed-update");
+        assertEquals("uncovered", function.get("status").getAsString());
+        assertEquals(reason, function.get("diagnostic").getAsString());
+        assertEquals("incomplete", report.get("status").getAsString());
+    }
+
+    @Test void onlyAPlaceholderProofNamesWhatItsScenarioMisses() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new CaseCoverage("Launcher.movesIcon", Coverage.PLACEHOLDER, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> new CaseCoverage("Launcher.movesIcon", Coverage.PLACEHOLDER, " "));
+        assertThrows(IllegalArgumentException.class,
+                () -> new CaseCoverage("Launcher.movesIcon", Coverage.COMPLETE, "nothing is missing"));
+        assertEquals("no wheel route", new CaseCoverage("Launcher.movesIcon", Coverage.PLACEHOLDER, "no wheel route").reason());
+        assertNull(new EmulatorCheckReport.Function("launcher.icon-order", "launcher",
+                List.of(new CaseCoverage("Launcher.movesIcon", Coverage.COMPLETE))).gap());
+    }
 }
