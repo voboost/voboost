@@ -2,6 +2,8 @@ package ru.voboost.voyemu;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -23,6 +25,20 @@ class EmulatorCatalogPlanningTest {
             "ru.voboost.tests.installer.cli.InstallerCliLifecycleTest.reappliesCurrentPackageAndPreservesSettings";
 
     @TempDir Path directory;
+
+    @Test void catalogFixtureMirrorsTheAgentReleaseProfile() throws IOException {
+        // catalog() is a hand-written roster: a profile change otherwise surfaces only as an opaque
+        // case diff, and only for agents that own cases. The sibling checkout is resolved from the
+        // Gradle test working directory.
+        var profile = JsonParser.parseString(Files.readString(Path.of("../voboost-agents/release-profile.json")))
+                .getAsJsonObject();
+        var stable = profileIds(profile, "stableAgents");
+        var candidates = profileIds(profile, "developmentCandidates");
+        assertEquals(stable, agentIds(catalog(false), "stable"), "release catalog stable agents");
+        assertEquals(List.of(), agentIds(catalog(false), "unstable"), "release catalog development candidates");
+        assertEquals(stable, agentIds(catalog(true), "stable"), "development catalog stable agents");
+        assertEquals(candidates, agentIds(catalog(true), "unstable"), "development catalog development candidates");
+    }
 
     @Test void releaseSelectsThePackagedExecutorAndLeavesMissingStableCoverageVisible() throws Exception {
         var agents = packagedAgents(false);
@@ -107,8 +123,29 @@ class EmulatorCatalogPlanningTest {
         return EmulatorPreparation.packagedAgents(candidate(development));
     }
 
+    private static List<String> profileIds(JsonObject profile, String field) {
+        return profile.has(field) ? profile.getAsJsonArray(field).asList().stream()
+                .map(JsonElement::getAsString).sorted().toList() : List.of();
+    }
+
+    private static List<String> agentIds(JsonObject fixture, String status) {
+        return fixture.getAsJsonArray("agents").asList().stream().map(JsonElement::getAsJsonObject)
+                .filter(agent -> agent.has("status") && status.equals(agent.get("status").getAsString()))
+                .map(agent -> agent.get("id").getAsString()).sorted().toList();
+    }
+
     private EmulatorPreparation.Candidate candidate(boolean development) throws IOException {
+        Path app = directory.resolve(development ? "dev.app" : "release.app");
+        Path resources = Files.createDirectories(app.resolve("Contents/Resources"));
+        Files.writeString(resources.resolve("agents.json"), catalog(development).toString());
+        return new EmulatorPreparation.Candidate(directory.resolve("candidate.dmg"), app, null,
+                "manifest", "release", "catalog");
+    }
+
+    private static JsonObject catalog(boolean development) {
         // The projection of a verified schema-2 catalog read by the planner.
+        // Stable IDs mirror ../voboost-agents/release-profile.json; development adds its candidates.
+        // catalogFixtureMirrorsTheAgentReleaseProfile fails when that hand-written mirror drifts.
         var catalog = JsonParser.parseString("""
                 {"schemaVersion":2,"agents":[
                     {"id":"settings","status":"stable"},
@@ -129,6 +166,7 @@ class EmulatorCatalogPlanningTest {
                     {"id":"vehicle-drive-outing","status":"stable"},
                     {"id":"i18n-ru","status":"stable"},
                     {"id":"i18n-en","status":"stable"},
+                    {"id":"cluster-theme-minimalist","status":"stable"},
                     {"id":"ui-qinggan","kind":"executor"}
                 ]}
                 """).getAsJsonObject();
@@ -137,10 +175,6 @@ class EmulatorCatalogPlanningTest {
             entries.add(JsonParser.parseString("{\"id\":\"vehicle-restore-drive\",\"status\":\"unstable\"}"));
             entries.add(JsonParser.parseString("{\"id\":\"vehicle-restore-seats\",\"status\":\"unstable\"}"));
         }
-        Path app = directory.resolve(development ? "dev.app" : "release.app");
-        Path resources = Files.createDirectories(app.resolve("Contents/Resources"));
-        Files.writeString(resources.resolve("agents.json"), catalog.toString());
-        return new EmulatorPreparation.Candidate(directory.resolve("candidate.dmg"), app, null,
-                "manifest", "release", "catalog");
+        return catalog;
     }
 }
