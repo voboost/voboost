@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /** Machine-readable outcomes for one emulatorCheck invocation. */
 public final class EmulatorCheckReport {
@@ -23,12 +24,19 @@ public final class EmulatorCheckReport {
         }
     }
 
-    public enum Coverage { COMPLETE, PARTIAL }
+    /** How much of a function one scenario proves. A placeholder scenario proves nothing until it is written. */
+    public enum Coverage { COMPLETE, PARTIAL, PLACEHOLDER }
 
     /** Coverage of one function. A complete proof can still cover only part of the agent. */
-    public record CaseCoverage(String id, Coverage coverage) {
+    public record CaseCoverage(String id, Coverage coverage, String reason) {
+        public CaseCoverage(String id, Coverage coverage) {
+            this(id, coverage, null);
+        }
+
         public CaseCoverage {
             Objects.requireNonNull(coverage);
+            if (coverage == Coverage.PLACEHOLDER ? reason == null || reason.isBlank() : reason != null)
+                throw new IllegalArgumentException("Only a placeholder proof names what its scenario still misses");
         }
     }
 
@@ -39,6 +47,12 @@ public final class EmulatorCheckReport {
 
         public List<String> cases() {
             return proofs.stream().map(CaseCoverage::id).toList();
+        }
+
+        /** What a placeholder scenario still needs, or null when every proof is a real scenario. */
+        public String gap() {
+            return proofs.stream().filter(proof -> proof.coverage() == Coverage.PLACEHOLDER)
+                    .map(CaseCoverage::reason).findFirst().orElse(null);
         }
     }
 
@@ -68,12 +82,19 @@ public final class EmulatorCheckReport {
             if (function.agent() != null) item.addProperty("agent", function.agent());
             item.add("cases", proofCases);
             item.addProperty("status", functionStatus(function, casesById, outcomes, full));
+            String gap = function.gap();
+            if (gap != null) item.addProperty("diagnostic", gap);
             if (functions.has(function.id())) throw new IllegalArgumentException("duplicate function " + function.id());
             functions.add(function.id(), item);
         }
+        // A placeholder outcome describes an unfinished scenario, never the agent's coverage.
+        Set<String> placeholders = required.stream().flatMap(function -> function.proofs().stream())
+                .filter(proof -> proof.coverage() == Coverage.PLACEHOLDER).map(CaseCoverage::id)
+                .collect(java.util.stream.Collectors.toSet());
         var coverage = new JsonObject();
         for (String agent : packagedAgents) {
-            var matching = selected.stream().filter(test -> test.agents().contains(agent)).toList();
+            var matching = selected.stream()
+                    .filter(test -> test.agents().contains(agent) && !placeholders.contains(test.id())).toList();
             String status = worst(matching.stream().map(test -> outcome(test, outcomes)).toList());
             var requiredStatuses = required.stream().filter(function -> agent.equals(function.agent()))
                     .map(function -> functions.getAsJsonObject(function.id()).get("status").getAsString()).toList();
@@ -127,6 +148,7 @@ public final class EmulatorCheckReport {
             Map<String, Outcome> outcomes, boolean full) {
         if (function.proofs().isEmpty()) return "uncovered";
         return worst(function.proofs().stream().map(proof -> {
+            if (proof.coverage() == Coverage.PLACEHOLDER) return "uncovered";
             Case test = cases.get(proof.id());
             if (test == null) return full ? "uncovered" : "not-run";
             String status = outcome(test, outcomes);
