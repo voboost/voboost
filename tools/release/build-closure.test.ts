@@ -25,11 +25,13 @@ import {
 
 const WORKSPACE = join(import.meta.dirname, "..", "..", "..");
 
-test("native registry uses the selected agent set and precedes the native build", () => {
+test("native registry always selects the release agent set and precedes the native build", () => {
   const config = parseBuildClosureConfig(validConfig());
   const nativeContract = "-PnativeContract=/Users/example/workspace/voboost-inject/contract/native_agent.rs";
-  deepStrictEqual(nativeRegistryArguments(config), ["--no-daemon", "generateNativeRegistry", "-PvoboostAgentSet=release", nativeContract]);
-  deepStrictEqual(nativeRegistryArguments({ ...config, agentSet: "development" }), ["--no-daemon", "generateNativeRegistry", "-PvoboostAgentSet=development", nativeContract]);
+  const releaseRegistry = ["--no-daemon", "generateNativeRegistry", "-PvoboostAgentSet=release", nativeContract];
+  deepStrictEqual(nativeRegistryArguments(config), releaseRegistry);
+  // A forged config that bypasses parseBuildClosureConfig still yields the release set.
+  deepStrictEqual(nativeRegistryArguments({ ...config, agentSet: "development" } as unknown as typeof config), releaseRegistry);
   const relocated = { ...config, repositories: { inject: "/different source/inject" } };
   ok(nativeRegistryArguments(relocated).includes("-PnativeContract=/different source/inject/contract/native_agent.rs"));
   ok(agentBuildArguments(relocated, "/cluster", "/llvm/bin").includes("-PnativeContract=/different source/inject/contract/native_agent.rs"));
@@ -51,7 +53,6 @@ function validConfig(): Record<string, unknown> {
     androidNdkHome: "/opt/android-sdk/ndk/27.0.0",
     profile: "machine",
     sourceMode: "local-working-tree",
-    qnxLocaleInputsManifest: "/Users/example/workspace/locale-inputs.json",
   };
 }
 
@@ -332,21 +333,29 @@ test("different closure outputs cannot use the same producer checkout simultaneo
   }
 });
 
-test("agent set defaults to release and development stays local only", () => {
+test("agent set defaults to release and rejects development in every source mode", () => {
   strictEqual(parseBuildClosureConfig(validConfig()).agentSet, "release");
-  strictEqual(parseBuildClosureConfig({ ...validConfig(), agentSet: "development" }).agentSet, "development");
+  for (const sourceMode of ["local-working-tree", "exact-source"]) {
+    strictEqual(parseBuildClosureConfig({ ...validConfig(), agentSet: "release", sourceMode }).agentSet, "release");
+    throws(() => parseBuildClosureConfig({ ...validConfig(), agentSet: "development", sourceMode }), /agentSet must be release/);
+  }
   for (const agentSet of [null, true, "candidate", 1])
-    throws(() => parseBuildClosureConfig({ ...validConfig(), agentSet }), /agentSet/);
-  throws(() => parseBuildClosureConfig({ ...validConfig(), agentSet: "development", sourceMode: "exact-source" }), /development.*local-working-tree/);
-  strictEqual(parseBuildClosureConfig({ ...validConfig(), agentSet: "release", sourceMode: "exact-source" }).agentSet, "release");
+    throws(() => parseBuildClosureConfig({ ...validConfig(), agentSet }), /agentSet must be release/);
 });
 
-test("agent producer explicitly selects the requested set despite ambient Gradle defaults", () => {
-  deepStrictEqual(agentBuildArguments(parseBuildClosureConfig(validConfig()), "/cluster", "/configured ndk/llvm/bin"),
+test("agent producer always builds the release set despite ambient Gradle defaults", () => {
+  const release = ["buildRelease", "--no-daemon", "-PvoboostAgentSet=release", "-PclusterNativeDirectory=/cluster", "-PvoboostI18nLlvmBin=/llvm/bin", "-PnativeContract=/Users/example/workspace/voboost-inject/contract/native_agent.rs"];
+  const forbidden = ["bundleAgents", "-Pi18nNativeModuleDirectory", "-PpwNativeModuleDirectory", "development"];
+  const parsed = parseBuildClosureConfig(validConfig());
+  deepStrictEqual(agentBuildArguments(parsed, "/cluster", "/configured ndk/llvm/bin"),
     ["buildRelease", "--no-daemon", "-PvoboostAgentSet=release", "-PclusterNativeDirectory=/cluster", "-PvoboostI18nLlvmBin=/configured ndk/llvm/bin", "-PnativeContract=/Users/example/workspace/voboost-inject/contract/native_agent.rs"]);
-  deepStrictEqual(agentBuildArguments(parseBuildClosureConfig({ ...validConfig(), agentSet: "development" }), "/cluster", "/llvm/bin"),
-    ["bundleAgents", "--no-daemon", "-PvoboostAgentSet=development", "-PclusterNativeDirectory=/cluster", "-PvoboostI18nLlvmBin=/llvm/bin", "-PnativeContract=/Users/example/workspace/voboost-inject/contract/native_agent.rs", "-Pi18nNativeModuleDirectory=/cluster", "-PpwNativeModuleDirectory=/pw-inert"]);
-  throws(() => agentBuildArguments({ ...parseBuildClosureConfig(validConfig()), agentSet: "development", sourceMode: "exact-source" }, "/cluster", "/llvm/bin"), /development.*local-working-tree/);
+  // Forged configs that bypass parseBuildClosureConfig cannot restore the retired development branch.
+  const forge = (override: Record<string, unknown>) => ({ ...parsed, ...override }) as unknown as typeof parsed;
+  for (const forged of [forge({}), forge({ agentSet: "development" }), forge({ agentSet: "development", sourceMode: "exact-source" })]) {
+    const arguments_ = agentBuildArguments(forged, "/cluster", "/llvm/bin");
+    deepStrictEqual(arguments_, release);
+    for (const value of forbidden) ok(!arguments_.some((argument) => argument.includes(value)), `${value} is never passed to Gradle`);
+  }
 });
 
 test("declared NDK must contain exactly one LLVM prebuilt", () => {
@@ -366,17 +375,19 @@ test("declared NDK must contain exactly one LLVM prebuilt", () => {
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
 
-test("dry-run identifies development explicitly and retains requested config", async () => {
-  const config = { ...validConfig(), agentSet: "development", workspaceRoot: WORKSPACE };
+test("dry-run identifies the release set, retains requested config and rejects development", async () => {
+  const config = { ...validConfig(), workspaceRoot: WORKSPACE };
   const plan = JSON.parse(await planFromConfig(config));
-  strictEqual(plan.agentSet, "development");
-  strictEqual(plan.requestedConfig.agentSet, "development");
+  strictEqual(plan.agentSet, "release");
+  strictEqual(plan.requestedConfig.agentSet, "release");
   strictEqual(plan.sourceMode, "local-working-tree");
+  await rejects(planFromConfig({ ...config, agentSet: "development" }), /agentSet must be release/);
+  await rejects(planFromConfig({ ...config, qnxLocaleInputsManifest: "/Users/example/workspace/locale-inputs.json" }), /qnxLocaleInputsManifest is retired/);
 });
 
 
-test("agent evidence binds actual catalog bytes and preserves unstable candidate statuses", () => {
-  const config = parseBuildClosureConfig({ ...validConfig(), agentSet: "development" });
+test("agent evidence binds actual catalog bytes and records statuses for the release build", () => {
+  const config = parseBuildClosureConfig(validConfig());
   const catalog = Buffer.from(JSON.stringify({ agents: [
     { id: "phone", status: "unstable" }, { id: "outing", status: "unstable" }, { id: "executor" },
   ] }));
@@ -387,6 +398,7 @@ test("agent evidence binds actual catalog bytes and preserves unstable candidate
   strictEqual(evidence.catalogSha256.length, 64);
   ok(evidence.catalogSha256 !== observeAgentBuild(config, "/cluster", "/llvm/bin", Buffer.concat([catalog, Buffer.from("\n")])).catalogSha256);
   deepStrictEqual(evidence.arguments, agentBuildArguments(config, "/cluster", "/llvm/bin"));
+  strictEqual(evidence.arguments[0], "buildRelease");
 });
 
  test("QNX Java invocations preserve each path without shell splitting", () => {
@@ -412,13 +424,11 @@ test("production source closure needs no Python executable", () => {
   ok(PRODUCTION_HOST_COMMANDS.every((name) => !name.startsWith("python")));
 });
 
-test("selected native i18n requires explicit stock resource inputs", () => {
-  const config = {...validConfig(), agentSet:"development"};
-  strictEqual(parseBuildClosureConfig(config).qnxLocaleInputsManifest, "/Users/example/workspace/locale-inputs.json");
-  const {qnxLocaleInputsManifest: _, ...missing} = config;
-  throws(()=>parseBuildClosureConfig(missing), /requires qnxLocaleInputsManifest/);
-  throws(()=>parseBuildClosureConfig({...config,qnxLocaleInputsManifest:"relative.json"}), /absolute path/);
-  strictEqual(parseBuildClosureConfig({...missing,agentSet:"release"}).qnxLocaleInputsManifest, undefined);
+test("localization resource manifest is rejected: the build is release-only", () => {
+  for (const agentSet of [undefined, "release"])
+    for (const manifest of ["/Users/example/workspace/locale-inputs.json", "relative.json", null])
+      throws(() => parseBuildClosureConfig({ ...validConfig(), agentSet, qnxLocaleInputsManifest: manifest }), /qnxLocaleInputsManifest is retired/);
+  ok(!("qnxLocaleInputsManifest" in parseBuildClosureConfig({ ...validConfig(), agentSet: "release" })));
 });
 
 test("runtime source SDK follows explicit overridden inject repository, independently of agents", () => {
@@ -434,7 +444,6 @@ test("PW source closure declares same-owner module from explicit repositories", 
     "--agents", "/other agents", "--inject", "/other inject", "--sdk", "/other inject/build/cluster/product/sdk-v3",
     "--ndk", "/actual ndk", "--output", "/other agents/build/cluster/pw-inert",
   ]);
-  ok(agentBuildArguments({...validConfig(), sourceMode:"local-working-tree", agentSet:"development"}, "/native", "/llvm/bin").includes("-PpwNativeModuleDirectory=/pw-inert"));
 });
 
 test("config rejects retired license repository override and accepts active overrides", () => {

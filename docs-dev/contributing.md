@@ -8,7 +8,7 @@ Start with the user documentation and any contract that covers the affected beha
 
 Use the generated [agent status page](agents-status.md) to find the agent's status, target processes, applicability, documentation, and open checks.
 
-The [release profile](../../voboost-agents/release-profile.json) lists the stable agents for release builds and the candidates for development builds. Internal executors ship in both sets. When changing an agent's status, update its metadata and the release profile, regenerate the status page, and verify catalog composition, visibility in Setting, and the affected contracts and documentation.
+The [release profile](../../voboost-agents/release-profile.json) lists the stable agents that every release build ships and the declarative candidates that never enter a package. Internal executors ship in every build. When changing an agent's status, update its metadata and the release profile, regenerate the status page, and verify catalog composition, visibility in Setting, and the affected contracts and documentation.
 
 For a system component, first identify its owner:
 

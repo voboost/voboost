@@ -45,10 +45,10 @@ import {
 } from "./installer-version.ts";
 
 import { stageResourceArtifacts } from "./resource-artifacts.ts";
-import { stageQnxResourceArtifacts } from "./qnx-resource-artifacts.ts";
 
 export type SourceMode = "local-working-tree" | "exact-source";
-export type AgentSet = "release" | "development";
+// Release-only build: development candidates and localization resources never ship.
+export type AgentSet = "release";
 export type Profile = "machine" | "emulator";
 
 export type BuildClosureConfig = {
@@ -59,11 +59,10 @@ export type BuildClosureConfig = {
   androidNdkHome: string;
   profile: Profile;
   sourceMode: SourceMode;
-  /** Development candidates are for local device testing only. Defaults to release. */
+  /** Only the release set exists; any other value is rejected. Defaults to release. */
   agentSet?: AgentSet;
   /** Optional pinned NDK revision (Pkg.Revision) enforced against the installed NDK. */
   androidNdkRevision?: string;
-  qnxLocaleInputsManifest?: string;
   qnxLibraries?: Record<"libc" | "socket" | "ssl" | "crypto", string>;
   /** Per-repository directory overrides (exact-source builds from clean
    * worktrees at the pinned commit). Keys: app, agents, inject, installer,
@@ -83,6 +82,9 @@ export function failBuild(message: string): never {
 export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
     failBuild("config must be a JSON object");
+  // Release-only build: QNX localization resources never enter the closure.
+  if ("qnxLocaleInputsManifest" in raw)
+    failBuild("config.qnxLocaleInputsManifest is retired: the build is release-only and ships no localization resources");
   const allowed = [
     "workspaceRoot",
     "output",
@@ -94,7 +96,6 @@ export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
     "agentSet",
     "androidNdkRevision",
     "qnxLibraries",
-    "qnxLocaleInputsManifest",
     "repositories",
   ];
   for (const key of Object.keys(raw as Record<string, unknown>)) {
@@ -102,7 +103,7 @@ export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
   }
   const config = raw as Record<string, unknown>;
   for (const field of allowed) {
-    if (field === "agentSet" || field === "repositories" || field === "androidNdkRevision" || field === "qnxLibraries" || field === "qnxLocaleInputsManifest") continue;
+    if (field === "agentSet" || field === "repositories" || field === "androidNdkRevision" || field === "qnxLibraries") continue;
     if (typeof config[field] !== "string")
       failBuild(`config.${field} is required and must be a string`);
   }
@@ -110,10 +111,8 @@ export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
     failBuild("config.profile must be machine or emulator");
   if (config.sourceMode !== "local-working-tree" && config.sourceMode !== "exact-source")
     failBuild("config.sourceMode must be local-working-tree or exact-source");
-  if (config.agentSet !== undefined && config.agentSet !== "release" && config.agentSet !== "development")
-    failBuild("config.agentSet must be release or development");
-  if (config.agentSet === "development" && config.sourceMode !== "local-working-tree")
-    failBuild("development agentSet requires local-working-tree sourceMode");
+  if (config.agentSet !== undefined && config.agentSet !== "release")
+    failBuild("config.agentSet must be release: the build is release-only and development candidates never ship");
   if (config.androidNdkRevision !== undefined && !/^[0-9]+(\.[0-9]+)*$/.test(String(config.androidNdkRevision)))
     failBuild("config.androidNdkRevision must be a dotted revision like 29.0.14206865");
   for (const field of ["workspaceRoot", "output", "authorityDir", "androidSdkRoot", "androidNdkHome"]) {
@@ -136,10 +135,6 @@ export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
     }
     qnxLibraries = { ...libraries } as NonNullable<BuildClosureConfig["qnxLibraries"]>;
   }
-  if (config.qnxLocaleInputsManifest !== undefined && (typeof config.qnxLocaleInputsManifest !== "string" || !isAbsolute(config.qnxLocaleInputsManifest)))
-    failBuild("config.qnxLocaleInputsManifest must be an absolute path");
-  if (config.agentSet === "development" && config.qnxLocaleInputsManifest === undefined)
-    failBuild("development i18n selection requires qnxLocaleInputsManifest");
   if (config.repositories !== undefined) {
     if (typeof config.repositories !== "object" || Array.isArray(config.repositories))
       failBuild("config.repositories must be an object of name → absolute directory");
@@ -164,24 +159,19 @@ export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
       : { androidNdkRevision: config.androidNdkRevision as string }),
     ...(Object.keys(repositories).length === 0 ? {} : { repositories }),
     ...(qnxLibraries === undefined ? {} : { qnxLibraries }),
-    ...(config.qnxLocaleInputsManifest === undefined ? {} : { qnxLocaleInputsManifest: config.qnxLocaleInputsManifest as string }),
   };
 }
 
-// Explicit property overrides ambient Gradle defaults for both build modes.
+// Explicit property overrides ambient Gradle defaults for every producer.
 export function nativeRegistryArguments(config: BuildClosureConfig): string[] {
-  return ["--no-daemon", "generateNativeRegistry", `-PvoboostAgentSet=${config.agentSet ?? "release"}`,
+  return ["--no-daemon", "generateNativeRegistry", "-PvoboostAgentSet=release",
     `-PnativeContract=${join(repositoryDirectory(config.workspaceRoot, config, "inject"), "contract/native_agent.rs")}`];
 }
 
+// Release-only: the stable release set is built, never bundleAgents or development modules.
 export function agentBuildArguments(config: BuildClosureConfig, qnxAgents: string, llvmBin: string): string[] {
-  const agentSet = config.agentSet ?? "release";
-  if (agentSet === "development" && config.sourceMode !== "local-working-tree")
-    failBuild("development agentSet requires local-working-tree sourceMode");
-  return [agentSet === "development" ? "bundleAgents" : "buildRelease", "--no-daemon",
-    `-PvoboostAgentSet=${agentSet}`, `-PclusterNativeDirectory=${qnxAgents}`, `-PvoboostI18nLlvmBin=${llvmBin}`,
-    `-PnativeContract=${join(repositoryDirectory(config.workspaceRoot, config, "inject"), "contract/native_agent.rs")}`,
-    ...(agentSet === "development" ? [`-Pi18nNativeModuleDirectory=${qnxAgents}`, `-PpwNativeModuleDirectory=${join(dirname(qnxAgents), "pw-inert")}`] : [])];
+  return ["buildRelease", "--no-daemon", "-PvoboostAgentSet=release", `-PclusterNativeDirectory=${qnxAgents}`, `-PvoboostI18nLlvmBin=${llvmBin}`,
+    `-PnativeContract=${join(repositoryDirectory(config.workspaceRoot, config, "inject"), "contract/native_agent.rs")}`];
 }
 
 // JSON preserves paths containing spaces as individual Java arguments.
@@ -775,12 +765,6 @@ async function buildClosureReserved(
       qnxRuntimeInputs(agents, inject, config.androidNdkHome, qnxAgents), llvmBin), {
       cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
     });
-    if (config.agentSet === "development") {
-      // Build current PW module before the development catalog stages its light target.
-      await runProcess(join(agents, "gradlew"), qnxJavaBuildArguments("pw-module", qnxPwModuleInputs(agents, inject, config.androidNdkHome), llvmBin), {
-        cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
-      });
-    }
     await runProcess(join(agents, "gradlew"), qnxJavaBuildArguments("minimalist-module", [
       "--agents", agents, "--inject", inject, "--sdk", join(qnxNative, "sdk-v3"),
       "--ndk", config.androidNdkHome, "--output", qnxAgents], llvmBin), {
@@ -792,11 +776,6 @@ async function buildClosureReserved(
       "--ndk", config.androidNdkHome, "--output", qnxAgents], llvmBin), {
       cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
     });
-    if (config.agentSet === "development") {
-      await runProcess(join(agents, "gradlew"), qnxLocaleBuildArguments(config.qnxLocaleInputsManifest!, llvmBin), {
-        cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
-      });
-    }
     cpSync(join(qnxAgents, "i18n-native-build.json"), join(inputsDir, "qnx-i18n-build.json"));
     cpSync(join(qnxNative, "build-evidence.json"), join(inputsDir, "qnx-native-build.json"));
     cpSync(join(qnxAgents, "bundle.json"), join(inputsDir, "qnx-agent-build.json"));
@@ -860,9 +839,6 @@ async function buildClosureReserved(
         "--key-pass", "pass:changeit", "--v4-signing-enabled", "false", "--out", output, input,
       ], { secrets: ["changeit"], timeoutMs: METADATA_TIMEOUT_MS });
     });
-    if (config.agentSet === "development") {
-      stageQnxResourceArtifacts(join(agents, "build/i18n-qnx-resources"), closure, readFileSync(join(closure, "agents.json")));
-    }
     await releaseCli(product, "sign-file", [
       join(authority, "agent-catalog.key"),
       join(closure, "agents.json"),
