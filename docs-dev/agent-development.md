@@ -21,9 +21,9 @@ One agent's failure must not stop other agents. An agent receives no configurati
 
 ## Status
 
-The [release profile](../../voboost-agents/release-profile.json) controls which agents ship. A `release` build includes `stableAgents`. A `development` build also includes entries from `developmentCandidates` with status `unstable`. Planned entries describe future work. The generated [agent status page](agents-status.md) lists targets, applicability, documentation, and open checks. Each target still needs to match the agent's runtime contract.
+The [release profile](../../voboost-agents/release-profile.json) controls which agents ship. Every build is a release build and includes `stableAgents` only: `developmentCandidates` stay declarative and never enter the package, and a build configuration with `agentSet: "development"` is rejected. Planned entries describe future work. The generated [agent status page](agents-status.md) lists targets, applicability, documentation, and open checks. Each target still needs to match the agent's runtime contract.
 
-The internal `ui-qinggan` executor ships in both build sets and starts in Setting and VehicleSetting. It renders UI supplied by agents and has no user toggle. See the [Qinggan executor documentation](../../voboost-agents/src/main/java/ru/voboost/ui/qinggan/QingganExecutor.md).
+The internal `ui-qinggan` executor ships in every build and starts in Setting and VehicleSetting. It renders UI supplied by agents and has no user toggle. See the [Qinggan executor documentation](../../voboost-agents/src/main/java/ru/voboost/ui/qinggan/QingganExecutor.md).
 
 ## Metadata
 
