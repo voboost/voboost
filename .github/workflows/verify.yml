@@ -96,6 +96,31 @@ jobs:
           test -f .ci-inject-contract/daemon/tests/fixtures/current-endpoint146.json
           test -f .ci-inject-contract/daemon/tests/fixtures/current-endpoint146-beta1-max-status.json
 
+      - name: Resolve exact source-pinned app contract commit
+        id: app-source
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_sha=$(sed -nE 's/^app = "([0-9a-f]{40})"$/\1/p' release/1.0.0-beta1.toml)
+          [[ "$app_sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$app_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout exact app contract without execution authority
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: voboost/voboost-app
+          ref: ${{ steps.app-source.outputs.sha }}
+          path: .ci-app-contract
+          persist-credentials: false
+
+      - name: Verify clean exact app contract checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C .ci-app-contract rev-parse HEAD)" = "${{ steps.app-source.outputs.sha }}"
+          test -z "$(git -C .ci-app-contract status --porcelain=v1)"
+          test -f .ci-app-contract/build.gradle.kts
+
       # Reuse the resource parser from pinned inject source in the Cargo sibling layout.
       - name: Expose pinned shared contract at the required sibling path
         shell: bash
@@ -106,6 +131,22 @@ jobs:
           test ! -L "$GITHUB_WORKSPACE/../voboost-inject"
           ln -s "$GITHUB_WORKSPACE/.ci-inject-contract" "$GITHUB_WORKSPACE/../voboost-inject"
           test -f "$GITHUB_WORKSPACE/../voboost-inject/common/contracts/Cargo.toml"
+
+      # The complete product tool suite reads the pinned installer, app and agents sources
+      # through the conventional sibling checkout layout; expose the exact pinned checkouts there.
+      - name: Expose pinned installer, app and agents checkouts at the sibling paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          for component in installer app agents; do
+            test ! -e "$GITHUB_WORKSPACE/../voboost-$component"
+            test ! -L "$GITHUB_WORKSPACE/../voboost-$component"
+          done
+          ln -s "$GITHUB_WORKSPACE/.ci-installer-contract" "$GITHUB_WORKSPACE/../voboost-installer"
+          ln -s "$GITHUB_WORKSPACE/.ci-app-contract" "$GITHUB_WORKSPACE/../voboost-app"
+          ln -s "$GITHUB_WORKSPACE/.ci-agents-metadata" "$GITHUB_WORKSPACE/../voboost-agents"
+          test -f "$GITHUB_WORKSPACE/../voboost-installer/.github/workflows/build.yml"
+          test -f "$GITHUB_WORKSPACE/../voboost-app/build.gradle.kts"
 
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
