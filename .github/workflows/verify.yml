@@ -124,12 +124,21 @@ jobs:
         run: rustup toolchain install 1.98.0 --profile minimal
 
       - name: Verify actual inject S serializer and trusted L metadata against shared fixture
+        shell: bash
         run: |
-          cargo +1.98.0 test --manifest-path .ci-inject-contract/daemon/Cargo.toml --locked --bin voboost-daemon status::tests::current_endpoint_serializes_exact_producer_fixture_and_clears_with_generic_events -- --exact
-          cargo +1.98.0 test --manifest-path .ci-inject-contract/daemon/Cargo.toml --locked --bin voboost-daemon agent_log::tests::log_authority_binds_same_daemon_incarnation_and_desired_context_without_claiming_ack -- --exact
-          cargo +1.98.0 test --manifest-path .ci-inject-contract/daemon/Cargo.toml --locked --bin voboost-daemon status::tests::signed_beta1_inventory_max_details_and_endpoint_identity_fit_resident_budget -- --exact
-          cargo +1.98.0 test --manifest-path .ci-inject-contract/daemon/Cargo.toml --locked --bin voboost-daemon status::tests::actual_serializer_startup_catalog_fixture_roundtrips_management_and_host -- --exact
-          cargo +1.98.0 test --manifest-path .ci-inject-contract/daemon/Cargo.toml --locked --bin voboost-daemon management::tests::resident_status_full_beta1_fixture_roundtrips_current_endpoint_contract -- --exact
+          set -euo pipefail
+          result="$RUNNER_TEMP/inject-contract-test.log"
+          case_names=(
+            status::tests::current_endpoint_serializes_exact_producer_fixture_and_clears_with_generic_events
+            agent_log::tests::log_authority_binds_same_daemon_incarnation_and_desired_context_without_claiming_ack
+            status::tests::signed_beta1_inventory_max_details_and_endpoint_identity_fit_resident_budget
+            status::tests::actual_serializer_startup_catalog_fixture_roundtrips_management_and_host
+            management::tests::resident_status_full_beta1_fixture_roundtrips_current_endpoint_contract
+          )
+          for case_name in "${case_names[@]}"; do
+            cargo +1.98.0 test --release --manifest-path .ci-inject-contract/daemon/Cargo.toml --locked --bin voboost-inject "$case_name" -- --exact | tee "$result"
+            grep -Fx "test $case_name ... ok" "$result"
+          done
 
       - name: Verify product release Rust
         env:
