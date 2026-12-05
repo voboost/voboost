@@ -2,7 +2,7 @@
 
 **English** | [Русский](logs.ru.md)
 
-Logs help explain why a feature did not start, an update stopped, or `voboost-daemon` failed to launch. In beta1 they are downloaded as one archive through `voboost-installer`; the Logs tab is not part of the beta1 delivery.
+Logs help explain why a feature did not start, an update stopped, or `voboost-daemon` failed to launch. The installer saves them as a single archive on your computer.
 
 Voboost uses three levels:
 
@@ -10,13 +10,9 @@ Voboost uses three levels:
 - `info` — successful actions and state changes
 - `error` — errors that prevented an action from completing
 
-## The Logs tab
-
-The `logs` agent is being developed as a Logs tab showing records from three sources — the Voboost app, `voboost-daemon`, and agents — with filters by source, agent, level, time, and text. beta1 does not ship this agent, so the tab is unavailable in the vehicle; the agent statuses are listed in the [agent status table](../docs-dev/agents-status.md).
-
 ## Downloading logs through the installer
 
-The `logs` agent does not need to be enabled to download logs. Connect the computer, start `voboost-installer`, select **Download logs**, and choose a directory.
+Connect your computer to the vehicle, open the installer, select **Download logs**, and choose a directory.
 
 From the command line, specify an absolute path to an existing directory; the directory itself must not be a symbolic link. It may contain other files:
 

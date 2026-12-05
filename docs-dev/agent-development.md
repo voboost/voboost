@@ -21,119 +21,47 @@ One agent's failure must not stop other agents. An agent receives no configurati
 
 ## Status
 
-Beta1 source and release contain exactly seven stable agents and the Settings-only ui-qinggan executor. Deferred features and their metadata are maintained outside the source repository.
+The [release profile](../../voboost-agents/release-profile.json) controls which agents ship. A `release` build includes `stableAgents`. A `development` build also includes entries from `developmentCandidates` with status `unstable`. Planned entries describe future work. The generated [agent status page](agents-status.md) lists targets, applicability, documentation, and open checks. Each target still needs to match the agent's runtime contract.
 
-## beta1 stable set
-
-| ID | Section | Target process | Applicability |
-| --- | --- | --- | --- |
-| `settings` | Voboost | `com.qinggan.app.setting` | Free/Dreamer, 8155/NXP, Android 9/11, China/global |
-| `font-cyrillic` | Interface | 42 exact processes | Free/Dreamer, 8155/NXP, Android 9/11, China |
-| `keyboard-ru` | Interface | QGIME and its second process | Free/Dreamer, 8155/NXP, Android 9/11, China |
-| `keyboard-en` | Interface | QGIME and its second process | Free/Dreamer, 8155/NXP, Android 9/11, China |
-| `launcher-apps` | Interface | `com.qinggan.app.launcher` | Free/Dreamer, 8155/NXP, Android 9/11, China |
-| `vehicle-drive-forced-ev` | Vehicle | `com.qinggan.systemservice` | Free/Dreamer, 8155, Android 9/11, hybrid, China/global |
-| `vehicle-drive-pedestrian-warning` | Vehicle | `com.qinggan.systemservice` | Free/Dreamer, 8155/NXP, Android 9/11, EV/hybrid, China/global |
-
-Applicability selects a candidate; it does not prove support. For example, `vehicle-drive-forced-ev` admits the Free/Dreamer family, but a specific process starts the feature only after the complete Java contract matches.
+The internal `ui-qinggan` executor ships in both build sets and starts in Setting and VehicleSetting. It renders UI supplied by agents and has no user toggle. See the [Qinggan executor documentation](../../voboost-agents/src/main/java/ru/voboost/ui/qinggan/QingganExecutor.md).
 
 ## Metadata
 
-Every agent owns `<Name>Agent.json`. Example:
-
-```json
-{
-    "id": "vehicle-drive-forced-ev",
-    "category": "vehicle",
-    "status": "stable",
-    "order": 23,
-    "class": "ru.voboost.agents.vehicle.drive.forcedev.VehicleDriveForcedEvAgent",
-    "target": "com.qinggan.systemservice",
-    "activation": {
-        "type": "checkbox",
-        "default": false
-    },
-    "title": {
-        "en": "Forced EV mode",
-        "ru": "Принудительный режим EV"
-    },
-    "description": {
-        "en": "Keeps electric drive mode requested when the vehicle allows it.",
-        "ru": "Удерживает запрос электрического режима движения, когда автомобиль его допускает."
-    },
-    "applicability": {
-        "chip": [
-            "8155"
-        ],
-        "vehicle": [
-            "free",
-            "dreamer"
-        ],
-        "android": [
-            9,
-            11
-        ],
-        "powertrain": [
-            "hybrid"
-        ],
-        "market": [
-            "china",
-            "global"
-        ]
-    }
-}
-```
+Every agent keeps `<Name>Agent.json` beside its implementation. See the [Launcher metadata](../../voboost-agents/src/main/java/ru/voboost/agents/launcher/apps/LauncherAgent.json) for an example with a checkbox and multiple target processes.
 
 Metadata defines:
 
 - stable ID
 - category and Settings position
 - status
+- startup priority
 - entry class
 - exact process targets
 - activation mode
 - localized title and description
 - applicability by chip, vehicle, Android, powertrain, and market
 - required UI resources
-- a separate Settings tab declaration when the agent provides one
 - conflicts and typed options when present
 
 Metadata carries no separate package, APK path, certificate, stock APK hash, or firmware list.
 
-`<Name>Agent.json` is validated before compilation. The root accepts only `activation`, `applicability`, `category`, `class`, `description`, `disables`, `id`, `options`, `order`, `requiresArtifacts`, `settingsTab`, `status`, `target`, and `title`; unknown fields are forbidden. `id` is unique canonical kebab-case, `class` is the exact entry-class FQCN, `target` is a string or a nonempty array of exact processes, and localized strings contain `en` and `ru`. `order` defines sorting and a unique position for each displayed entry; the service `settings` agent uses a negative value, while other displayed agents may not share a position.
+The [build validator](../../voboost-agents/build.gradle.kts) checks `<Name>Agent.json` before compilation and rejects unknown fields. `id` is unique canonical kebab-case. `class` is the exact entry-class FQCN. `target` is one exact process name or a nonempty array of names. Localized strings contain `en` and `ru`. `order` defines a unique position for each displayed entry. The service agent `settings` uses a negative value.
 
-The beta1 source admits only stable metadata. Its catalog uses `checkbox` with a boolean `default` and the Settings service `config` with exact `key` and `value`.
+Use `checkbox` with a boolean `default` for a user toggle. The service agent `settings` uses `config` with an exact `key` and `value`. Planned agents use `disabled`.
 
-The source metadata validator is in `voboost-agents/build.gradle.kts`. Generated-generation formats are defined by `contracts/agent-generation/agents.schema.json`, `agent-entry-abi.json`, and `README.md`. The build generates the catalog and Java registry only from validated metadata; a parallel manually maintained agent list is forbidden.
+The build generates the catalog and Java registry from validated metadata. The [AgentEntry ABI](../../voboost-agents/src/main/resources/agent-entry-abi.json) defines the runtime entry points.
 
 ## Separate Settings tab
 
-An agent that needs a separate tab in the vehicle settings declares it in signed metadata. In beta1, `logs` declares:
-
-```json
-{
-    "settingsTab": {
-        "tag": "logs",
-        "order": 1,
-        "menuLayout": "menu_logs",
-        "fragmentLayout": "fragment_logs"
-    }
-}
-```
-
-`tag` is unique among selected agents and cannot equal `voboost`. `order` places the tab after Voboost. Layout names must be safe Android resource names and exist in every resource ABI declared by the agent. The build copies these fields into the signed catalog and validates the XML before DEX generation.
-
-At startup, the agent registers a Fragment factory through `AgentContext.settingsTabs()`. The runtime binds registration to the agent ID and its accepted `settingsTab`; an arbitrary `ownerId`, different tag, or different layout is rejected. The `settings` agent consumes only a generic ordered registry snapshot and contains no special branch for a particular extension.
-
-Registration does not start `settings` or change `voboost-startup`. Hidden mode preserves the extension selection but displays no tab. When Interface mode returns, active `settings` restores it from the registry. Agent stop must close the registration and release its content controller.
+To publish a tab in Setting, the agent declares the Setting process as a target and publishes a panel through `AgentContext.ui()`. Call `show("settings", tab)` with the feature's tab identifier, set its position and localized title, and publish the panel. The executor mounts it in Setting. The agent closes its publication when it stops. See the [Applications tab implementation](../../voboost-agents/src/main/java/ru/voboost/agents/launcher/apps/LauncherApplicationsAgent.java).
 
 ## Target process and package
 
-`target` names the exact Android process. A release-catalog target contains only:
+`target` names the exact Android process. The generated catalog records it as `process` and adds target-level fields for placement and loading.
 
 ```json
 {
-    "process": "com.qinggan.systemservice",
+    "process": "com.qinggan.app.setting",
     "boot": false
 }
 ```

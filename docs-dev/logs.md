@@ -22,7 +22,7 @@ The daemon derives `source` from the authenticated transport instead of acceptin
 | --- | --- | --- |
 | `daemon` | internal process queue | the component is known inside the daemon |
 | `agent` | pipe for a specific process runtime | the connection is bound to PID/starttime, generation, and agent ID |
-| `app` | dedicated `ru.voboost` socket | peer credentials and package process bind the connection to the application |
+| `app` | framed log batches over `/data/voboost/run/daemon.sock` | peer credentials and package process bind the connection to `ru.voboost` |
 | `qnx` | paired Android–QNX channel | the authenticated peer and its source session bind the records to the instrument cluster |
 
 An agent cannot write a message on behalf of another agent, the application, or the daemon. `ru.voboost` cannot supply an arbitrary `source`. App connections are served serially with bounded two-second reads and responses; a stalled producer cannot block later batches indefinitely.
@@ -62,13 +62,7 @@ One record must not exceed 16 KiB after canonicalization. Field count and key an
 
 ## Application logs before daemon startup
 
-`ru.voboost` may start before the daemon, so it stores only an unacknowledged queue in:
-
-```text
-/data/user/0/ru.voboost/logs
-```
-
-This is not a second persistent log or a separate read endpoint. The application briefly groups records in memory, then atomically creates a `batch-<128-bit-id>.json` file with `fsync`.
+`ru.voboost` may start before the daemon, so it keeps a private spool at `/data/user/0/ru.voboost/logs`. The application groups records briefly in memory, then atomically creates a `batch-<128-bit-id>.json` file and syncs it to disk.
 
 A batch closes when the first condition is met:
 
@@ -77,9 +71,13 @@ A batch closes when the first condition is met:
 - 64 records have accumulated
 - canonical size has reached 256 KiB
 
-The application sends the batch to the daemon and waits for up to three seconds for an ACK containing the same 128-bit ID. The daemon first persists the records and durably records the accepted ID, then returns the ACK. After the ACK, the application deletes the file. A timeout or broken connection keeps the same batch for retry, while a retry of an already accepted ID returns the same ACK and creates no duplicates. Enumeration, reading, truncation, and removal are relative to a retained directory descriptor and accept only application-owned, single-link, mode-`0600` regular files. A symbolic link, hard link, or inode replacement is rejected without reading or deleting its target.
+Before sending the batch at the head of the queue, the app marks it for retry on disk. It configures a three-second timeout for the write and ACK exchange. The daemon persists the records and the accepted ID before returning the ACK. The app deletes the batch on an exact match. A timeout or dropped connection leaves the marked batch at the head of the queue with the same ID and bytes. If the daemon already accepted that ID, it returns the same ACK without duplicating records.
 
-The application directory is limited to 2 MiB. On overflow, the oldest `debug` records are deleted first, followed by `info`. If only `error` records remain, the oldest record is deleted and one `error` record reports the lost messages. The new overflow record must not recursively create more records.
+A well-formed ACK for a different ID moves the batch to `batch-<id>.json.quarantined` in the same private directory. The file leaves the retry queue and delivery proceeds to the next batch. The quarantine keeps the eight newest entries by modification time and removes older entries after validating them. The app records at most one quarantine error per episode until a later batch receives a matching ACK. If validation finds an unsafe quarantine entry, trimming fails and preserves that entry. The batch already moved into quarantine stays out of the retry queue.
+
+Enumeration, reading, renaming and removal use a retained directory descriptor. Only application-owned, single-link, mode-`0600` regular files qualify. A symlink, hard link or replaced inode fails validation without reading or deleting its target.
+
+The pending application queue is limited to 2 MiB. On overflow it discards whole unmarked batches, starting with the oldest batches whose highest level is `debug`, then `info`, then `error`. If an error batch is lost, the queue retains one bounded loss notice when space permits.
 
 ## Daemon storage
 
@@ -159,6 +157,7 @@ Uninstall removes the application queue, shared log, completed subscriptions, an
 
 - source spoofing and peer mismatch
 - repeated batch ID without duplicates
+- mismatched ACK, delivery of the next batch, and quarantine trimming with file validation
 - limits of 64 records, 256 KiB, and 250 ms
 - application queue overflow and nonrecursive loss record
 - segment rotation and malformed filesystem objects

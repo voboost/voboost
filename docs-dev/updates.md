@@ -16,6 +16,8 @@ The app writes changed bytes into app-private storage and publishes readiness la
 
 `voboost-daemon` independently verifies the release signature, schema, compatibility, exact closed inventory, all received bytes, and every reused installed byte. It computes applicability from `agents.json` and root-owned `vehicle.json`, then creates one full candidate state.
 
+For an offline update, the desktop installer reads the installed signed manifest through a fixed read-only ADB operation. It matches the manifest to the installed identity already observed and checks the version, channel, changed artifacts, and activation plan before preparing the device for writes. The device repeats the plan against its installed manifest under the operation lock. A retry of an accepted update observes the existing transaction.
+
 ## Activation by changed role
 
 | Changed bytes | Activation |
@@ -31,7 +33,7 @@ The app writes changed bytes into app-private storage and publishes readiness la
 
 ## Commit and rollback
 
-The installed `voboost.json` becomes active last, after every changed role has been activated and reverified. Until then, the previous release remains installed authority. A failure uses the previous generation, previous native bytes, and the same transaction WAL; it does not create a second operation.
+Android publishes the new `voboost.json` after activating the changed Android roles and verifying their recovery inventory. On a paired installation, Android then starts the QNX transition and keeps the product operation pending until it accepts the QNX activation receipt. Android rollback reuses the original transaction journal and retained predecessor files. After the QNX transition starts, recovery continues toward the candidate. Rolling both systems back from that point requires a separate signed transition.
 
 Already loaded DEX remains in an OEM process. If an affected required process still uses the old generation, the update becomes `reboot-required` and waits for user confirmation. Voboost does not kill a target process or reboot automatically.
 

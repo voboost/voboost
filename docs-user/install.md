@@ -8,7 +8,7 @@ The first Voboost installation is performed from a computer over USB. The instal
 
 - A Voyah Free or Dreamer with a supported Android 9 or 11 infotainment system
 - A computer running macOS, Windows, or Linux
-- `voboost-installer-1.0.0-beta1.exe`, `voboost-installer-1.0.0-beta1.dmg`, or `voboost-installer-1.0.0-beta1.tar.bz2`
+- The Voboost Installer package for your operating system and processor
 - A USB data cable
 - USB debugging enabled in the vehicle settings
 - Microsoft Edge WebView2 Runtime for the Windows graphical interface
@@ -16,9 +16,9 @@ The first Voboost installation is performed from a computer over USB. The instal
 
 ## Preparing the computer
 
-Download one package: the portable Windows x86-64 EXE, the universal macOS DMG for Apple Silicon and Intel, or the Linux x86-64 tar.bz2. The macOS and Windows packages may warn about an unknown publisher; continue only if you downloaded the file from the official Voboost page.
+Download the portable Windows x86-64 EXE, the macOS DMG for your processor, or the Linux x86-64 tar.bz2. Choose `voboost-installer-1.0.0-beta1-arm64.dmg` for Apple Silicon and `voboost-installer-1.0.0-beta1-x86_64.dmg` for Intel. If macOS or Windows warns about an unknown publisher, continue only if you downloaded the package from the official Voboost page.
 
-The Windows EXE contains the complete offline product and extracts only the official ADB trio into a private temporary directory. The macOS DMG contains `Voboost Installer.app` and a root `voboost-installer` command-line link. The Linux tar.bz2 contains exactly one headless `voboost-installer` executable and preserves mode `0755`.
+The Windows EXE contains the complete offline product and extracts only the official ADB trio into a private temporary directory. The macOS DMG contains `Voboost Installer.app` and a root `voboost-installer` command-line link. The Linux tar.bz2 contains the `voboost-installer` command-line executable, licenses and notices.
 
 On Linux, check the system ADB installation:
 
@@ -26,18 +26,17 @@ On Linux, check the system ADB installation:
 adb version
 ```
 
-If the command is not found, install the ADB package using your distribution's package manager.
+Install the system ADB package using your distribution's package manager. The installer searches absolute paths in `PATH` and standard system directories. The executable's directory must be owned by root and protected against writes by other users.
 
 ## Installing from the graphical interface
 
 1. [Enable USB debugging](https://voyahchat.ru/usb) in the vehicle settings
 2. Connect the computer and vehicle with a [suitable cable](https://voyahchat.ru/cable)
 3. Start `voboost-installer`
-4. Select the connected vehicle if the installer finds more than one device
+4. If the installer detects multiple devices, disconnect the others or start it with `--device SERIAL` to specify the vehicle
 5. Select **Start Installation**
-6. Read the short notice, then the full license text in the same window, and accept it
-7. Review the planned changes and confirm installation
-8. Keep the cable connected until the installer reports success
+6. Review the planned changes and confirm installation
+7. Keep the cable connected until the installer reports success
 
 ## Installing from the command line
 
@@ -47,17 +46,13 @@ voboost-installer -i
 
 Installation does not display a mandatory license screen or ask for license acceptance. License texts and third-party notices remain available in the distribution.
 
-```text
-voboost-installer -i
-```
-
-Use this flag only after reading the license. The CLI does not ask for a separate confirmation of changes. Other checks remain enabled.
+The CLI starts the operation without a separate confirmation of changes.
 
 ## Clean installation and update
 
 A clean `--install` removes the previous Voboost installation and its settings. The installer resumes an interrupted installation of the same verified bundle when it can. For a new installation, it starts or resumes removal, verifies Android and the instrument cluster where applicable, and installs the new bundle in the same command. If a required check fails, the installer reports the reason before sending the new bundle to the vehicle. On profiles that require QNX verification, use the desktop installer with native instrument cluster support.
 
-To keep your Voboost settings, use `voboost-installer --update` for an installed product. See [Updates](updates.md).
+To keep your Voboost settings, choose **Update** when it is available in the installer. From the command line, use `voboost-installer --update`. See [Updates](updates.md).
 
 ## What happens to the vehicle
 
@@ -67,9 +62,9 @@ Installation reboots the infotainment system twice. ADB disconnects during each 
 
 ## Result
 
-Installation is complete when `voboost-installer` reports success, `voboost-daemon` starts after the reboot, and the Voboost tab appears in the vehicle settings. User-facing agents are off by default.
+Installation is complete when `voboost-installer` reports success, `voboost-daemon` starts after the reboot, and the Voboost tab appears in the vehicle settings. All user-facing agents are off and all feature sections are collapsed by default.
 
-Open the Voboost tab and enable the required features. If the tab does not appear, restore the USB connection and [download the logs](logs.md).
+Open the Voboost tab, open a feature section with its header switch, then enable the features you need. If the tab does not appear, restore the USB connection and [download the logs](logs.md).
 
 ## If installation is interrupted
 

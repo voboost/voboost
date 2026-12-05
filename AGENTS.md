@@ -21,7 +21,7 @@
 # Documentation and research
 
 - User documentation lives in `docs-user/`, developer documentation in `docs-dev/`; keep paired English/Russian pages aligned. Apply the common documentation skill and link to owning sources instead of duplicating their architecture in these instructions.
-- Behavioral changes use the existing OpenSpec change flow; see [contributing](docs-dev/contributing.ru.md). Validate requirements and their named gates without weakening criteria to match an implementation.
+- Follow the shared change contract rules and the [contribution guide](docs-dev/contributing.ru.md). Keep affected specifications and named tests aligned with the observable behavior.
 - Save product-specific plans and reports outside source repositories in timestamped `../plans/YYYY-MM-DD/YYYY-MM-DD-HH-mm-*.md`; component-specific reusable files belong in the owning project. Preserve one-off research code and results as Markdown examples. Do not use the workspace's `local-builds` as a research working directory or introduce research worktrees.
 - Keep the shared architecture review as a short question/evidence index plus links to project reports. Record source-supported, host-reproduced and Android/vehicle-verified results separately, with remaining gates; do not put session history in AGENTS.md.
 
