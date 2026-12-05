@@ -5,21 +5,47 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 
 const root = resolve(import.meta.dirname, "../..");
+const script = join(root, ".github/scripts/beta1-release-artifacts.sh");
 const names = ["arm64.dmg", "x86_64.dmg"].map(suffix => `voboost-installer-1.0.0-beta1-${suffix}`)
   .concat(["voboost-installer-1.0.0-beta1.exe", "voboost-installer-1.0.0-beta1.tar.bz2"]);
 
-for (const workflow of ["beta1-ci.yml", "beta1-publication.yml"]) {
-  test(`${workflow} admits exactly both macOS architectures plus Windows and Linux`, () => {
-    const source = readFileSync(join(root, ".github/workflows", workflow), "utf8");
-    const directory = workflow === "beta1-ci.yml" ? "packages" : "$RUNNER_TEMP/packages-now";
-    const lines = source.split("\n").filter(line => line.trimStart().startsWith('test "$(find ') && line.includes(directory));
+// The retired Android-only CI admits the set with two inline `find` checks. The
+// publication downloads the build artifacts by ID and admits the set with the
+// shared `check_installer_set` in both the admission and the publish job.
+const gates = [
+  { workflow: "beta1-ci.yml", directory: "packages", commands: (_directory: string) => {
+    const source = readFileSync(join(root, ".github/workflows/beta1-ci.yml"), "utf8");
+    const lines = source.split("\n").filter(line => line.trimStart().startsWith('test "$(find ') && line.includes("packages"));
     assert.equal(lines.length, 2);
+    return lines.join("\n");
+  } },
+  { workflow: "beta1-publication.yml", directory: "packages-now", commands: (directory: string) => {
+    const source = readFileSync(join(root, ".github/workflows/beta1-publication.yml"), "utf8");
+    const jobs: Array<[string, string]> = [
+      ["packages", source.split("\n  admission:\n")[1].split("\n  publish-release:\n")[0]],
+      ["packages-now", source.split("\n  publish-release:\n")[1].split("\n  update-channel:\n")[0]],
+    ];
+    for (const [admitted, job] of jobs) {
+      assert.ok(job.includes("source .github/scripts/beta1-release-artifacts.sh"));
+      const download = `download_build_artifact "$RUNNER_TEMP/${admitted}" `;
+      const gate = `check_installer_set "$RUNNER_TEMP/${admitted}"\n`;
+      assert.ok(job.includes(download), `${admitted} must be downloaded by exact ID`);
+      assert.equal(job.split(gate).length, 2, `${admitted} must be admitted exactly once`);
+      assert.ok(job.indexOf(gate) > job.indexOf(download), `${admitted} must be admitted after its exact download`);
+    }
+    return `source '${script}'\ncheck_installer_set "$RUNNER_TEMP/${directory}"`;
+  } },
+];
+
+for (const { workflow, directory, commands } of gates) {
+  test(`${workflow} admits exactly both macOS architectures plus Windows and Linux`, () => {
+    const body = commands(directory);
     const work = join(root, "..", ".work162", "workflow-tests");
     mkdirSync(work, { recursive: true });
     const scratch = mkdtempSync(join(work, "inventory-"));
-    const packages = join(scratch, workflow === "beta1-ci.yml" ? "packages" : "packages-now");
+    const packages = join(scratch, directory);
     mkdirSync(packages);
-    const check = () => spawnSync("bash", ["-euc", lines.join("\n")], {
+    const check = () => spawnSync("bash", ["-euc", body], {
       cwd: scratch, env: { ...process.env, RUNNER_TEMP: scratch }, encoding: "utf8",
     });
     try {
