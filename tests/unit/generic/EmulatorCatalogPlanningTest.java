@@ -68,6 +68,44 @@ class EmulatorCatalogPlanningTest {
         assertTrue(selected.caseNames().containsAll(List.of(DRIVE_CASE, SEATS_CASE, QINGGAN_CASE)));
     }
 
+    @Test void defaultPlanOmitsNativeGuiAndSchedulesTheStartupRejectionLast() throws Exception {
+        var full = EmulatorRun.select("all", null).forCandidate(packagedAgents(true));
+        var installer = EmulatorRun.select("installer-cli", null).caseNames();
+        var agents = EmulatorRun.select("agents", null).caseNames();
+        var lifecycle = EmulatorRun.select("generic", null).caseNames();
+        var cases = full.caseNames();
+        assertEquals(86, cases.size()); // 87 at baseline, minus 7 GUI methods, plus 6 new CLI methods.
+        assertEquals(cases.size(), cases.stream().distinct().count());
+        assertEquals(22, installer.size());
+        assertEquals(63, agents.size());
+        assertEquals(1, lifecycle.size());
+        assertEquals(java.util.stream.Stream.of(lifecycle, installer, agents).flatMap(List::stream).toList(), cases);
+        var gui = EmulatorRun.select("installer-gui", null).caseNames();
+        assertEquals(7, gui.size());
+        assertTrue(java.util.Collections.disjoint(cases, gui));
+        assertEquals("ru.voboost.tests.agents.AgentSettingsSections.keepsTheSavedStartupModeWhenTheDeviceRejectsTheChange",
+                cases.get(cases.size() - 1));
+        for (var method : List.of("selectsExactDeviceInstallsReopensAndMaintains",
+                "exportsLogsOnlyWithAnExplicitDestination", "retriesReadOnlyStatusAfterAdbLossOnStock",
+                "installsAcrossAdbTransportLoss", "streamsLiveInstallProgressSeparatelyFromTheReceipt",
+                "distinguishesEmptyUnauthorizedAndIncompatibleAdbTargets",
+                "reinstallsSignedProductAfterBoundedInjectionFailure")) {
+            assertEquals(1, installer.stream().filter(name -> name.endsWith("." + method)).count(), method);
+        }
+        var functions = EmulatorCoverage.required(packagedAgents(true));
+        EmulatorCoverage.validateKnownCases(cases, functions);
+        var replacements = java.util.Map.of(
+                "no-device-unauthorized-and-unsupported", "distinguishesEmptyUnauthorizedAndIncompatibleAdbTargets",
+                "reinstall-degraded-product", "reinstallsSignedProductAfterBoundedInjectionFailure");
+        for (var replacement : replacements.entrySet()) {
+            var function = functions.stream().filter(f -> f.id().equals("installer-cli." + replacement.getKey()))
+                    .findFirst().orElseThrow();
+            assertEquals(1, function.cases().size());
+            assertTrue(function.cases().get(0).endsWith("." + replacement.getValue()));
+            assertNull(function.gap());
+        }
+    }
+
     @Test void absentAgentSuiteAndExplicitCaseRejectTheReleaseCandidate() throws Exception {
         var release = candidate(false);
         var suite = EmulatorRun.select("agent-vehicle-restore-seats", null);

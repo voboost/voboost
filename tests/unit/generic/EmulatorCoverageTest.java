@@ -25,11 +25,7 @@ class EmulatorCoverageTest {
             "agent-vehicle-display-auto-lift.unconfirmed-write",
             "agent-vehicle-restore-drive.save-guest-mode-and-send-first-cold-start-packet",
             "agent-vehicle-restore-seats.save-and-restore-seats-and-mirrors",
-            "installer-cli.rollback-mixed-update",
-            "installer-gui.controls-and-appearance",
-            "installer-gui.export-logs-and-cancel-folder-picker",
-            "installer-gui.no-device-unauthorized-and-unsupported",
-            "installer-gui.reinstall-degraded-product");
+            "installer-cli.rollback-mixed-update");
 
     @Test void placeholderScenariosRemainOpenGapsWhenEveryDiscoveredCasePasses() throws Exception {
         var discovered = EmulatorRun.select("all", null);

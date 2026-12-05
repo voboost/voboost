@@ -238,7 +238,7 @@ fun registerIntegration(name: String, full: Boolean) = tasks.register<Test>(name
         providers.gradleProperty(key).orNull?.let { systemProperty(key, it) }
     }
     systemProperty("testWorkDir", providers.gradleProperty("checkWorkDir").orNull ?: layout.buildDirectory.dir("p03-work").get().asFile.absolutePath)
-    if (full) exclude("**/InstallerCliHostTest.class")
+    if (full) exclude("**/InstallerCliHostTest.class", "**/InstallerDeviceProbeHostTest.class")
     exclude("**/CanTxPolicyTest.class")
     outputs.upToDateWhen { false }
     // Single authority gate for this task: trust scope, then either the CLI-only
@@ -442,7 +442,7 @@ fun emulatorTask(name: String, stage: String, purpose: String) = tasks.register<
         systemProperty("mediaAlphaFixture", layout.buildDirectory.file("test-fixtures/media/alpha/voboost-media-alpha.apk").get().asFile.absolutePath)
         systemProperty("mediaBravoFixture", layout.buildDirectory.file("test-fixtures/media/bravo/voboost-media-bravo.apk").get().asFile.absolutePath)
     }
-    if (stage in setOf("check", "test") && selected in setOf(null, "all", "installer", "installer-gui")) {
+    if (stage in setOf("check", "test") && selected == "installer-gui") {
         liveTasks.addAll(listOf("compileGuiBridge", "compileGuiLauncher"))
         systemProperty("guiObserver", layout.buildDirectory.file("gui-tools/observe").get().asFile.absolutePath)
         systemProperty("guiLauncher", layout.buildDirectory.file("gui-tools/launch").get().asFile.absolutePath)

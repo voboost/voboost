@@ -72,6 +72,11 @@ public final class AdbTarget implements AutoCloseable {
         return transport.accept();
     }
 
+    /** Keep the console slot reserved but leave its exact raw ADB port without a listener. */
+    void leaveTransportAbsent() throws IOException {
+        transport.close();
+    }
+
     public void requireConnectionAttempt() throws IOException {
         try (var peer = accept(15_000)) {
             peer.setSoTimeout(5_000);

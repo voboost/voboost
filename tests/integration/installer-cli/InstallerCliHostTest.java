@@ -128,15 +128,15 @@ class InstallerCliHostTest {
 
     @Test
     void flagPreconditionsAreRejectedBeforeAnyDeviceWork(@TempDir Path work) throws Exception {
-        assertEquals("--force requires --install without emulator install acceptance",
+        assertEquals("--force requires --install",
                 errorMessage(run(work, List.of("--status", "--force")).err()));
         assertEquals("--observe requires --device",
                 errorMessage(run(work, List.of("--observe")).err()));
         assertEquals("--device requires a device operation",
                 errorMessage(run(work, List.of("--verify-package", "--device", "abc")).err()));
-        assertEquals("--emulator-install-acceptance requires --install and an exact emulator serial",
+        assertEquals("unknown argument: --emulator-install-acceptance",
                 errorMessage(run(work,
-                        List.of("--emulator-install-acceptance", "--status", "--device", "emulator-5582")).err()));
+                        List.of("--emulator-install-acceptance", "--install", "--device", "emulator-5582")).err()));
     }
 
     @Test
@@ -165,9 +165,11 @@ class InstallerCliHostTest {
     void deviceOperationsAreRejectedOnUnsupportedHostTarget(@TempDir Path work) throws Exception {
         // This is the real safety contract for this machine: the CLI must refuse
         // every device operation rather than probing or touching anything.
-        assertEquals("standalone status is supported only by the Linux release target",
+        assertEquals("invalid emulator console port",
                 errorMessage(run(work, List.of("--status", "--device=emulator-9999")).err()));
+        assertEquals("standalone status is supported only by the Linux release target",
+                errorMessage(run(work, List.of("--status", "--device=emulator-5582")).err()));
         assertEquals("standalone observation is supported only by the Linux release target",
-                errorMessage(run(work, List.of("--observe", "--device=emulator-9999")).err()));
+                errorMessage(run(work, List.of("--observe", "--device=emulator-5582")).err()));
     }
 }

@@ -12,10 +12,9 @@ import ru.voboost.tests.EmulatorCheckReport.Function;
 /** Required observable behavior for a full emulator report. Empty cases and placeholder scenarios identify missing coverage. */
 final class EmulatorCoverage {
     private static final String CLI = "ru.voboost.tests.installer.cli.InstallerCliLifecycleTest";
-    private static final String GUI = "ru.voboost.tests.installer.gui.InstallerGuiLifecycleTest";
     private static final String AGENTS = "ru.voboost.tests.agents.";
     private static final String LIFECYCLE = "installsUninstallsReinstallsRebootsAndNormallyUninstalls";
-    private static final String GUI_LIFECYCLE = "genuineGuiConnectsInstallsReopensCancelsAndUninstalls";
+    private static final String CLI_MANAGEMENT = "selectsExactDeviceInstallsReopensAndMaintains";
 
     private static List<Function> catalog() {
         List<Function> functions = new ArrayList<>();
@@ -44,31 +43,22 @@ final class EmulatorCoverage {
                         + "failure are required to prove recovery of the prior signed APK, system files and saved settings.");
         define(functions, null, "installer-cli.repeated-status-and-observation", CLI, "exportsVerifiedLogsFromInstalledProduct");
         define(functions, null, "installer-cli.export-logs", CLI, "exportsVerifiedLogsFromInstalledProduct");
-        define(functions, null, "installer-gui.connect-install-reopen", GUI, GUI_LIFECYCLE);
-        define(functions, null, "installer-gui.cancel-and-confirm-uninstall", GUI, GUI_LIFECYCLE);
-        define(functions, null, "installer-gui.explicit-device-selection", GUI, GUI_LIFECYCLE);
-        define(functions, null, "installer-gui.save-deferred-startup-mode", GUI, GUI_LIFECYCLE);
-        define(functions, null, "installer-gui.restore", GUI, GUI_LIFECYCLE);
-        placeholder(functions, null, "installer-gui.export-logs-and-cancel-folder-picker", GUI,
-                "exportsLogsAndCancelsNativeFolderPicker",
-                "An AX observer that proves ownership of the native folder picker and selects a fresh run-owned "
-                        + "directory is required. The CLI log archive exercises its separate export route.");
-        define(functions, null, "installer-gui.recover-adb-disconnect-before-install", GUI,
-                "reconnectsAfterAdbTransportLossBeforeMutation");
-        define(functions, null, "installer-gui.recover-adb-disconnect-after-admission", GUI,
-                "reconcilesMutationAfterAdbTransportLoss");
-        placeholder(functions, null, "installer-gui.reinstall-degraded-product", GUI,
-                "reinstallsCompatibleDegradedProduct",
-                "An authentic signed installed fixture with known compatible identity, recoverable degraded health "
-                        + "and GUI reinstall enabled is required.");
-        placeholder(functions, null, "installer-gui.no-device-unauthorized-and-unsupported", GUI,
-                "presentsNoDeviceUnauthorizedAndUnsupportedStates",
-                "Isolated device discovery fixtures are required for a truly absent transport, an unauthorized ADB "
-                        + "transport and an identified but unsupported target.");
-        placeholder(functions, null, "installer-gui.controls-and-appearance", GUI,
-                "observesSharedControlsDuringOperationAndAcrossAppearanceVariants",
-                "Reviewed native AX routes and visuals are required for English/Russian, light/dark, both supported "
-                        + "window sizes and log access during a live operation.");
+        define(functions, null, "installer-cli.connect-install-reopen", CLI, CLI_MANAGEMENT);
+        define(functions, null, "installer-cli.decline-and-run-uninstall", CLI, CLI_MANAGEMENT);
+        define(functions, null, "installer-cli.explicit-device-selection", CLI, CLI_MANAGEMENT);
+        define(functions, null, "installer-cli.save-deferred-startup-mode", CLI, CLI_MANAGEMENT);
+        define(functions, null, "installer-cli.decline-and-run-restore", CLI, CLI_MANAGEMENT);
+        define(functions, null, "installer-cli.export-logs-only-to-an-explicit-destination", CLI,
+                "exportsLogsOnlyWithAnExplicitDestination");
+        define(functions, null, "installer-cli.recover-adb-disconnect-before-install", CLI,
+                "retriesReadOnlyStatusAfterAdbLossOnStock");
+        // The existing install cut already verifies the admitted transaction without replay.
+        define(functions, null, "installer-cli.live-install-progress", CLI,
+                "streamsLiveInstallProgressSeparatelyFromTheReceipt");
+        define(functions, null, "installer-cli.reinstall-degraded-product", CLI,
+                "reinstallsSignedProductAfterBoundedInjectionFailure");
+        define(functions, null, "installer-cli.no-device-unauthorized-and-unsupported", CLI,
+                "distinguishesEmptyUnauthorizedAndIncompatibleAdbTargets");
 
         agent(functions, "cluster-theme-minimalist", "raised-layout-and-rollback", "AgentClusterThemeMinimalist",
                 "replacesAndRestoresTheRaisedClusterLayout");
