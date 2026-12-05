@@ -381,8 +381,11 @@ class InstallerCliLifecycleTest {
     @Tag("emulator-workflow")
     @Order(3)
     void reinstallsSignedProductAfterBoundedInjectionFailure(EmulatorPreparation prepared) throws Exception {
-        // The case is driven through the injection pause; its driver arrives with the pause commands.
-        throw EmulatorFixture.blocked("The reinstall case through the injection pause is not implemented yet");
+        if (!"reinstall-installed".equals(System.getProperty("prepareExisting"))) {
+            throw EmulatorFixture.blocked("An installed signed product is required (-PprepareExisting=reinstall-installed)");
+        }
+        // The hold is the packaged CLI operator command; no test build of the product is needed.
+        System.out.println("Paused reinstall evidence: " + prepared.currentInstaller().reinstallPausedRuntime());
     }
 
     @Test

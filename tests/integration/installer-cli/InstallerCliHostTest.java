@@ -75,7 +75,8 @@ class InstallerCliHostTest {
         for (String flag : new String[] {
                 "-i, --install", "-r, --restore", "--update", "-u, --uninstall",
                 "--observe", "--status", "--mode MODE", "--logs DIRECTORY",
-                "--device ID", "--force", "--verify-package", "-h, --help"}) {
+                "--device ID", "--force", "--verify-package", "-h, --help",
+                "--pause-injection", "--resume-injection"}) {
             assertTrue(result.out().contains(flag), "help must document " + flag);
         }
     }
@@ -104,6 +105,11 @@ class InstallerCliHostTest {
                 errorMessage(run(work, List.of("-i", "-u")).err()));
         assertEquals("conflicting CLI operations",
                 errorMessage(run(work, List.of("--verify-package", "--status")).err()));
+        // A hold and its release are two operator commands, never one invocation.
+        assertEquals("conflicting CLI operations",
+                errorMessage(run(work, List.of("--pause-injection", "--resume-injection")).err()));
+        assertEquals("conflicting CLI operations",
+                errorMessage(run(work, List.of("--pause-injection", "--status")).err()));
     }
 
     @Test
@@ -130,6 +136,8 @@ class InstallerCliHostTest {
     void flagPreconditionsAreRejectedBeforeAnyDeviceWork(@TempDir Path work) throws Exception {
         assertEquals("--force requires --install",
                 errorMessage(run(work, List.of("--status", "--force")).err()));
+        assertEquals("--force requires --install",
+                errorMessage(run(work, List.of("--resume-injection", "--force")).err()));
         assertEquals("--observe requires --device",
                 errorMessage(run(work, List.of("--observe")).err()));
         assertEquals("--device requires a device operation",
@@ -171,5 +179,7 @@ class InstallerCliHostTest {
                 errorMessage(run(work, List.of("--status", "--device=emulator-5582")).err()));
         assertEquals("standalone observation is supported only by the Linux release target",
                 errorMessage(run(work, List.of("--observe", "--device=emulator-5582")).err()));
+        assertEquals("standalone injection-admission management is supported only by the Linux release target",
+                errorMessage(run(work, List.of("--pause-injection", "--device=emulator-5582")).err()));
     }
 }
