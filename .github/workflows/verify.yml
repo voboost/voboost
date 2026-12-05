@@ -116,6 +116,10 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          # The action default requests the retired `tools` package, which sdkmanager no longer
+          # resolves. Product verification reads build-tools/34.0.0 (aapt2, apksigner) instead.
+          packages: 'platform-tools build-tools;34.0.0'
 
       - name: Install exact product tools
         run: npm ci --ignore-scripts
