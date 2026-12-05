@@ -2281,9 +2281,13 @@ public final class InstallerDriver implements InstallMonitor.Observer {
 
     private ProductRun.Operation reserve(ProductRun.Kind kind, String phase) throws IOException {
         if (productRun == null) throw new IOException("product mutation requires a durable run owner");
+        return productRun.reserve(kind, operationInput(phase));
+    }
+
+    private JsonObject operationInput(String phase) throws IOException {
         JsonObject input = new JsonObject(); input.addProperty("manifest", manifest); input.addProperty("device", device);
         if (phase != null) input.addProperty("phase", phase);
-        return productRun.reserve(kind, input);
+        return input;
     }
 
     /** Read-only resolution of a terminal native install whose desktop acceptance failed. */

@@ -40,17 +40,22 @@ class FailedFixtureRetirementTest {
             } else {
                 Path api = RunFiles.directory(work.resolve("retirement-api-" + UUID.randomUUID()));
                 VoyemuClient client = VoyemuClient.process(config.voyemu(), api);
+                Path session = work.resolve("session");
                 String operatorStop = System.getProperty("operatorStopRequest");
+                // The installer runtime fault is registered only for another machine instance (checked last).
+                boolean runtimeFault = run.retainsRuntimeFault();
                 if (operatorStop != null) {
-                    proof = run.importInterruptedPreparationStop(
-                            OwnedSession.verifyOperatorStop(client, config.profile(), config.machine(),
-                                    work.resolve("session"), operatorStop));
+                    OwnedSession stopped = OwnedSession.verifyOperatorStop(client, config.profile(),
+                            config.machine(), session, operatorStop);
+                    proof = runtimeFault ? run.retireRebuiltRuntime(stopped)
+                            : run.importInterruptedPreparationStop(stopped);
+                } else if (runtimeFault || run.isStoppedStartupRejection()) {
+                    OwnedSession stopped = OwnedSession.verifyStoppedForRetirement(client, config.profile(),
+                            config.machine(), session);
+                    proof = runtimeFault ? run.retireRebuiltRuntime(stopped) : run.importExistingStop(stopped);
                 } else {
-                    OwnedSession stopped = run.isStoppedStartupRejection()
-                        ? OwnedSession.verifyStoppedForRetirement(client, config.profile(), config.machine(),
-                                work.resolve("session"))
-                        : OwnedSession.resume(client, config.profile(), config.machine(), work.resolve("session"));
-                    proof = run.importExistingStop(stopped);
+                    proof = run.importExistingStop(
+                            OwnedSession.resume(client, config.profile(), config.machine(), session));
                 }
             }
             if (!Files.isRegularFile(proof)) throw new IOException("retirement was not persisted");

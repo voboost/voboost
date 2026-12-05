@@ -34,6 +34,7 @@ public final class OwnedSession implements AutoCloseable {
     private final String profile;
     private final Path machine, work;
     private VoyemuClient.Session session;
+    private String machineManifest;
     private boolean closeAttempted, uncertainMutation, cleanupVerified;
     private StopCheck stopCheck;
     private int mutationSequence, readSequence;
@@ -839,10 +840,16 @@ public final class OwnedSession implements AutoCloseable {
             if (record.has("owned_session_observed") && (!identity.equals(text(observed, "id")) || !ownership.equals(text(observed, "ownership_id"))))
                 throw new IOException("recovered ownership differs");
         }
+        String manifest = text(result, "machine_manifest_sha256");
+        if (manifest != null && !MachineInstance.digest(manifest)) throw new IOException("malformed machine manifest digest");
         session = verified;
+        machineManifest = manifest;
         uncertainMutation = false;
         saveJson("owned-session", value);
     }
+
+    /** Digest of the machine manifest in the Voyemu start receipt of this session; null when the receipt stated none. */
+    public String machineManifestSha256() { return machineManifest; }
 
     @Override public void close() throws IOException, InterruptedException {
         if (session == null) return;
