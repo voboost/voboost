@@ -832,6 +832,41 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
+/// Test-only capability tokens that never belong in a release `voboost-inject`.
+/// The regular operator admission is product behavior and stays admitted: its
+/// record `injection-admission.json` and the owner options
+/// `--request-injection-pause` and `--request-injection-resume` contain none
+/// of these tokens.
+const INJECT_TEST_TOKENS: &[&[u8]] = &[
+    b"VOBOOST_E2E_INJECTION_OUTAGE_V1",
+    b"--e2e-injection-outage-probe",
+    b"injection-admission-outage",
+];
+
+fn contains_token(bytes: &[u8], token: &[u8]) -> bool {
+    bytes.windows(token.len()).any(|window| window == token)
+}
+
+pub fn verify_release_inject_profile(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(
+        metadata.is_file() && metadata.len() > 4 && metadata.len() <= 64 * 1024 * 1024,
+        "release injection executable must be a bounded regular file"
+    );
+    let bytes = fs::read(path)?;
+    ensure!(
+        bytes.starts_with(b"\x7fELF"),
+        "release injection executable is not ELF"
+    );
+    ensure!(
+        !INJECT_TEST_TOKENS
+            .iter()
+            .any(|token| contains_token(&bytes, token)),
+        "test injection-outage capability is forbidden in release bytes"
+    );
+    Ok(())
+}
+
 pub fn verify_closure(manifest: &Manifest, directory: &Path) -> Result<()> {
     validate_manifest(manifest)?;
     let expected: BTreeSet<String> = manifest
@@ -1800,6 +1835,48 @@ mod tests {
         module.sha256 = "f".repeat(64);
         duplicate.artifacts.push(module);
         assert!(validate_manifest(&duplicate).is_err());
+    }
+
+    /// The guard rejects only test capabilities. The regular operator
+    /// admission of the product passes the same byte check unchanged.
+    #[test]
+    fn release_inject_guard_forbids_test_tokens_and_admits_operator_admission() {
+        let root = tempfile::tempdir().unwrap();
+        let inject = root.path().join("voboost-inject");
+        let mut regular = b"\x7fELF\x02\x01\x01\x00".to_vec();
+        regular.extend_from_slice(
+            b"/data/voboost/run/injection-admission.json --request-injection-pause \
+             --request-injection-resume set-injection-admission injection-admission-saved",
+        );
+        fs::write(&inject, &regular).unwrap();
+        verify_release_inject_profile(&inject).unwrap();
+        for token in INJECT_TEST_TOKENS {
+            let mut bytes = regular.clone();
+            bytes.extend_from_slice(token);
+            fs::write(&inject, &bytes).unwrap();
+            let error = verify_release_inject_profile(&inject)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                "test injection-outage capability is forbidden in release bytes"
+            );
+            // A token split by one byte is not the capability.
+            let mut split = regular.clone();
+            let (head, tail) = token.split_at(token.len() / 2);
+            split.extend_from_slice(head);
+            split.push(0);
+            split.extend_from_slice(tail);
+            fs::write(&inject, &split).unwrap();
+            verify_release_inject_profile(&inject).unwrap();
+        }
+        // Only a bounded regular ELF file is inspected.
+        fs::write(&inject, b"not an elf").unwrap();
+        assert!(verify_release_inject_profile(&inject).is_err());
+        fs::write(&inject, b"").unwrap();
+        assert!(verify_release_inject_profile(&inject).is_err());
+        std::os::unix::fs::symlink(&inject, root.path().join("link")).unwrap();
+        assert!(verify_release_inject_profile(&root.path().join("link")).is_err());
     }
 
     #[test]

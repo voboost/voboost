@@ -84,6 +84,7 @@ VOBOOST_RELEASE_CATALOG_PUBLIC_KEY_PEM="$keys/product.pem" \
 VOBOOST_NATIVE_EXECUTABLE_PUBLIC_KEY_PEM="$keys/native-executable.pem" \
 VOBOOST_RESTORE_PUBLIC_KEY_PEM="$keys/restore.pem" \
     "$inject/tools/prepare-beta1-unsigned.sh" "$work/native-unsigned"
+"${release_cli[@]}" verify-release-inject-profile "$work/native-unsigned/voboost-inject"
 
 for file in voboost.rc libimplant-arm64-v8a.so libimplant-armeabi-v7a.so; do
     cp "$work/native-unsigned/$file" "$work/closure/$file"
