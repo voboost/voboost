@@ -58,11 +58,13 @@ test("actual beta1 max serializer fixture fits every resident consumer with fini
   assert.equal(resident.injections.length,budget.observedResidentRows);
   assert.deepEqual(identities(resident.injections), identities(expected));
   const agentsRoot = process.env.VOBOOST_AGENTS_ROOT || new URL("../../../voboost-agents/", import.meta.url).pathname;
-  const metadataRoot = join(agentsRoot, "src/main/java");
-  const metadata = readdirSync(metadataRoot, {recursive:true}).filter(name => /(?:Agent|Executor)\.json$/.test(String(name))).map(name => JSON.parse(readFileSync(join(metadataRoot, String(name)), "utf8"))).filter(entry => entry.status === "stable" || entry.kind === "executor");
+  // Mirror the Gradle producer inventory: javaAgentMetadata (src/main/java) + qnxAgentMetadata (src/main/cpp/agents).
+  // A QNX-only agent keeps its *Agent.json beside the native module and has no Java sources.
+  const metadata = ["src/main/java", "src/main/cpp/agents"].flatMap(directory => readdirSync(join(agentsRoot, directory), {recursive:true}).filter(name => /(?:Agent|Executor)\.json$/.test(String(name))).map(name => JSON.parse(readFileSync(join(agentsRoot, directory, String(name)), "utf8")))).filter(entry => entry.status === "stable" || entry.kind === "executor");
   assert.equal(metadata.filter(entry => entry.status === "stable").length, budget.stableAgents);
   assert.equal(metadata.filter(entry => entry.kind === "executor").length, budget.executors);
-  const authored = metadata.flatMap(entry => (Array.isArray(entry.target) ? entry.target : [entry.target]).map(process => ({id:entry.id,process})));
+  // Gradle targets() yields no Android target for platform qnx; the catalog takes that process from the native agent.json.
+  const authored = metadata.filter(entry => entry.platform !== "qnx").flatMap(entry => (Array.isArray(entry.target) ? entry.target : [entry.target]).map(process => ({id:entry.id,process})));
   const android = catalog.agents.flatMap(agent => agent.targets.filter(target => target.platform !== "qnx").map(target => ({id:agent.id,process:target.process})));
   assert.deepEqual(identities(authored), identities(android), "current pinned agents metadata target growth requires reviewed beta1 budget/fixture update");
   if (process.env.VOBOOST_ENDPOINT197_CATALOG_PATH) assert.deepEqual(reviewedInventory(JSON.parse(readFileSync(process.env.VOBOOST_ENDPOINT197_CATALOG_PATH,"utf8"))), reviewedInventory(catalog), "actual generated catalog inventory differs from reviewed beta1 budget");
