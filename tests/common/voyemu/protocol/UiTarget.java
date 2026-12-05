@@ -84,7 +84,7 @@ public final class UiTarget {
                     selected = node;
                 }
             }
-            if (selected == null) throw new IOException("UI target not observed");
+            if (selected == null) throw new UiEvidence.Unavailable("UI target not observed");
             if (!yes(selected, "visible") || !yes(selected, "enabled") || !(page || canvas || drawer || drawerClose || (scroll ? yes(selected, "scrollable") : drag ? yes(selected, "clickable") || yes(selected, "long_clickable") : yes(selected, "clickable"))))
                 throw new IOException("UI target is not actionable");
             JsonObject window = null;
@@ -119,7 +119,7 @@ public final class UiTarget {
                     .contains(text(selected, "resource_id"));
             if (phoneBinding) requirePhoneBinding(observation, surface, window, selected);
             if (!phoneBinding && (!yes(surface, "complete") || !"ok".equals(text(surface, "status")) || (!scroll && !drag && !page && !canvas && !drawer && !drawerClose && !yes(selected, "actionable_candidate"))))
-                throw new IOException("UI input coverage is incomplete or unsupported for this target");
+                throw new UiEvidence.Unavailable("UI input coverage is incomplete or unsupported for this target");
             JsonObject expected = new JsonObject();
             for (String key : List.of("boot_id", "source_instance", "revision")) {
                 String value = text(observation, key);

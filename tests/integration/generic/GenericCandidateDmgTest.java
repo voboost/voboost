@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import ru.voboost.tests.DeliveryChecks;
 import ru.voboost.tests.HostProcess;
 import ru.voboost.tests.MountSession;
+import ru.voboost.tests.RunFiles;
 import ru.voboost.tests.delivery.DeliveryLayout;
 
 class GenericCandidateDmgTest {
@@ -42,8 +43,7 @@ class GenericCandidateDmgTest {
         Path dmg = input("candidateDmg");
         Path root = input("productPublicRoot");
         Path verifier = Path.of(System.getProperty("releaseVerifier"));
-        Path workRoot = Path.of(System.getProperty("testWorkDir"));
-        Files.createDirectories(workRoot);
+        Path workRoot = RunFiles.directory(Path.of(System.getProperty("testWorkDir")));
         Path work = Files.createTempDirectory(workRoot, "candidate-");
         Path mount = work.resolve("mount");
         MountSession session = new MountSession(work, new MountSession.Backend() {
@@ -97,7 +97,7 @@ class GenericCandidateDmgTest {
                     List.of("--device"), List.of("--mode", "not-a-mode"))) {
                 List<String> command = new java.util.ArrayList<>(List.of(executable.toString())); command.addAll(invalidArguments);
                 HostProcess.Result rejected = run(log, command);
-                assertEquals(1, rejected.exit(), "packaged CLI must reject invalid arguments before device work: " + rejected.output());
+                assertEquals(2, rejected.exit(), "packaged CLI must reject invalid arguments before device work: " + rejected.output());
                 assertFalse(rejected.output().isBlank());
             }
             Path resources = contents.resolve("Resources");
@@ -111,7 +111,7 @@ class GenericCandidateDmgTest {
             List<String> verify = List.of(verifier.toString(), "verify-product-closure", closure.toString(), root.toString());
             HostProcess.Result valid = run(log, verify);
             assertEquals(0, valid.exit(), valid.output());
-            ru.voboost.tests.RunFiles.write(workRoot.resolve("candidate-agents.json"), ru.voboost.tests.RunFiles.read(closure.resolve("agents.json")));
+            RunFiles.write(workRoot.resolve("candidate-agents.json"), RunFiles.read(closure.resolve("agents.json")));
             byte[] publicKey = Files.readAllBytes(root);
             assertEquals(32, publicKey.length, "expected raw public key");
             publicKey[0] ^= 1;

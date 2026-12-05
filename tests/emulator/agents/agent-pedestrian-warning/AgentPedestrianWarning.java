@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
+import ru.voboost.tests.installer.cli.InstallerDriver.PedestrianWarningSession;
 import ru.voboost.tests.installer.cli.InstallerDriver.PedestrianWarningView;
 import ru.voboost.voyemu.EmulatorFixture;
 import ru.voboost.voyemu.EmulatorPreparation;
@@ -17,13 +18,21 @@ import ru.voboost.voyemu.EmulatorPreparation;
 @Order(3)
 @ExtendWith(EmulatorFixture.class)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@ru.voboost.voyemu.CoversAgent("vehicle-drive-pedestrian-warning")
 class AgentPedestrianWarning {
+    private PedestrianWarningSession selection;
     private PedestrianWarningView pw;
 
-    private void prepareCase(EmulatorPreparation prepared) throws Exception {
+    private PedestrianWarningView prepareView(EmulatorPreparation prepared) throws Exception {
         if (prepared == null) throw new IOException("Run emulatorStart before the PW cases");
         Path references = Path.of("tests/emulator/agents/agent-pedestrian-warning").toRealPath();
-        pw = prepared.installer.pedestrianWarningView(prepared.catalog, references, prepared.machineName);
+        selection = prepared.installer.pedestrianWarningSession(prepared.catalog);
+        selection.prepare();
+        return prepared.installer.pedestrianWarningView(prepared.catalog, references, prepared.machineName);
+    }
+
+    private void prepareCase(EmulatorPreparation prepared) throws Exception {
+        pw = prepareView(prepared);
         pw.prepare();
     }
 
@@ -54,12 +63,20 @@ class AgentPedestrianWarning {
     @Test
     @Order(5)
     void keepsOffIconHiddenAfterColdRestart(EmulatorPreparation prepared) throws Exception {
-        prepareCase(prepared);
-        pw.enable();
-        pw.select(false);
-        pw.assertView(PedestrianWarningView.HIDDEN, false);
-        pw.restartBoth();
-        pw.assertView(PedestrianWarningView.HIDDEN, false);
+        try {
+            prepareCase(prepared);
+            pw.enable();
+            pw.select(false);
+            pw.assertView(PedestrianWarningView.HIDDEN, false);
+            pw.restartBoth();
+            pw.assertView(PedestrianWarningView.HIDDEN, false);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        } catch (Exception | AssertionError failure) {
+            captureFailureLogs(failure);
+            throw failure;
+        }
     }
 
     private void checkHideAndRestore() throws Exception {
@@ -74,22 +91,26 @@ class AgentPedestrianWarning {
             Thread.currentThread().interrupt();
             throw interrupted;
         } catch (Exception | AssertionError failure) {
-            try {
-                failure.addSuppressed(new IOException("PW failure logs: " + pw.failureLogs()));
-            } catch (InterruptedException interrupted) {
-                failure.addSuppressed(interrupted);
-            }
+            captureFailureLogs(failure);
             throw failure;
+        }
+    }
+
+    private void captureFailureLogs(Throwable failure) {
+        if (pw == null) return;
+        try {
+            failure.addSuppressed(new IOException("Pedestrian warning failure logs: " + pw.failureLogs()));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            failure.addSuppressed(interrupted);
         }
     }
 
     @Test
     @Order(4)
     void keepsSoundDisabledAndIconsUnchangedAfterMultimediaRestart(EmulatorPreparation prepared) throws Exception {
-        if (prepared == null) throw new IOException("Run emulatorStart before the pedestrian warning case");
-        Path references = Path.of("tests/emulator/agents/agent-pedestrian-warning").toRealPath();
-        pw = prepared.installer.pedestrianWarningView(prepared.catalog, references, prepared.machineName);
         try {
+            pw = prepareView(prepared);
             pw.prepareSound();
             pw.useDrawer();
             pw.enable();
@@ -108,15 +129,27 @@ class AgentPedestrianWarning {
             assertTrue(on.image().samePixels(restored.image()), "Drawer ON icon was not restored");
             System.out.println("Pedestrian warning drawer OFF before restart: " + before.file());
             System.out.println("Pedestrian warning drawer OFF after restart: " + after.file());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw interrupted;
         } catch (Exception | AssertionError failure) {
-            try { failure.addSuppressed(new IOException("Pedestrian warning logs: " + pw.failureLogs())); }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); failure.addSuppressed(interrupted); }
+            captureFailureLogs(failure);
             throw failure;
         }
     }
 
+    @Test
+    @Order(6)
+    void keepsSoundDisabledAfterColdRestart(EmulatorPreparation prepared) throws Exception {
+        if (prepared == null) throw new IOException("Run emulatorStart before the pedestrian warning case");
+        Path proof = prepared.installer.verifyPedestrianWarningSoundAfterColdRestart(prepared.catalog);
+        System.out.println("Pedestrian warning sound cold restart: " + proof);
+    }
+
     @AfterEach
     void restore() throws Exception {
-        if (pw != null) pw.close();
+        try (var originalSelection = selection; var view = pw) {
+            // Close the visual fixture before restoring its agent selection.
+        }
     }
 }

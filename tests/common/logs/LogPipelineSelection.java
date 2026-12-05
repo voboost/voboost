@@ -23,7 +23,7 @@ public final class LogPipelineSelection {
             "committed_state_and_log_with_lost_reply_are_not_resent",
             "lost_configuration_and_batch_ack_preserve_commit_without_reconnecting",
             "wrapper_validation_rejects_targets_and_invalid_batches_before_connecting",
-            "captured_choice_without_ack_keeps_owner_wal_and_never_reconnects");
+            "captured_choice_lost_saved_ack_is_durable_idempotent_and_has_no_auxiliary_wal");
 
     public static Path nativeRegistry(Path productRoot) throws IOException {
         Path registry = productRoot.resolve("../voboost-agents/build/native/registry.rs").normalize();
@@ -51,7 +51,7 @@ public final class LogPipelineSelection {
     }
 
     private static List<String> owner(Path cargo, String test, boolean ignored) {
-        List<String> command = new ArrayList<>(List.of(cargo.toString(), "test", "--locked",
+        List<String> command = new ArrayList<>(List.of(cargo.toString(), "test", "--release", "--locked",
                 "--offline", "-p", "voboost-daemon", "--bin", "voboost-daemon",
                 test, "--", "--exact"));
         if (ignored) {

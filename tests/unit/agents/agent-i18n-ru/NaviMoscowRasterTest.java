@@ -39,4 +39,20 @@ class NaviMoscowRasterTest {
         Path caret = temporary.resolve("caret.png").toAbsolutePath(); javax.imageio.ImageIO.write(bitmap, "png", caret.toFile());
         assertTrue(NaviMoscowRaster.compareMasks(reference, bounds, image(caret), bounds) >= 40);
     }
+
+    @Test void offFramesMustAgreeAndDifferFromTheReviewedCorrectedGlyphs(@TempDir Path temporary) throws Exception {
+        Path original = FIXTURE.resolve("moscow-reference.png");
+        PixelImage corrected = image(original);
+        int[] bounds = reference();
+        var bitmap = javax.imageio.ImageIO.read(original.toFile());
+        bitmap.setRGB(bounds[0], bounds[1], 0xffffffff);
+        Path changed = temporary.resolve("stock.png").toAbsolutePath();
+        javax.imageio.ImageIO.write(bitmap, "png", changed.toFile());
+        PixelImage stock = image(changed);
+        assertTrue(NaviMoscowRaster.compareRollback(stock, bounds, corrected, bounds, stock, bounds) > 0);
+        assertThrows(IOException.class, () -> NaviMoscowRaster.compareRollback(corrected, bounds,
+                corrected, bounds, corrected, bounds));
+        assertThrows(IOException.class, () -> NaviMoscowRaster.compareRollback(stock, bounds,
+                corrected, bounds, corrected, bounds));
+    }
 }

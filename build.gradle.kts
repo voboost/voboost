@@ -22,6 +22,8 @@ dependencies {
 
 java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }
 
+tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8" }
+
 sourceSets {
     main { java.setSrcDirs(listOf("tests/common", "tests/emulator/driver")) }
     test { java.setSrcDirs(listOf("tests/unit")) }
@@ -32,10 +34,15 @@ sourceSets {
     }
     create("emulator") {
         java.setSrcDirs(listOf("tests/emulator"))
-        java.exclude("driver/**", "agents/agent-launcher/app/**")
+        java.exclude("driver/**", "agents/agent-launcher/app/**", "agents/agent-media-apps/app/**")
         compileClasspath += sourceSets.main.get().output + configurations.testCompileClasspath.get()
         runtimeClasspath += output + sourceSets.main.get().output + configurations.testRuntimeClasspath.get()
     }
+}
+
+sourceSets.test {
+    compileClasspath += sourceSets["emulator"].output
+    runtimeClasspath += sourceSets["emulator"].output
 }
 
 tasks.withType<Test>().configureEach {
@@ -99,12 +106,12 @@ val unitCommands = linkedMapOf(
     "unitComponents" to ("voboost-components" to listOf("./gradlew", "testUnit")),
     "unitAgents" to ("voboost-agents" to listOf("./gradlew", "testUnit", "generateNativeRegistry")),
     "unitApp" to ("voboost-app" to listOf("./gradlew", "testUnit")),
-    "unitInject" to ("voboost-inject" to listOf("cargo", "test", "--workspace", "--locked")),
+    "unitInject" to ("voboost-inject" to listOf("cargo", "test", "--release", "--workspace", "--locked")),
     "unitInjectNative" to ("voboost-inject" to listOf("make", "test-injector", "test-implant", "test-cluster-locale-observer", "test-sign-elf")),
     "unitInstaller" to ("voboost-installer" to listOf("npm", "test", "--", "--run")),
     "unitInstallerNode" to ("voboost-installer" to listOf("npm", "run", "test:node")),
     "unitInstallerRust" to ("voboost-installer" to listOf("npm", "run", "test:rust", "--")),
-    "unitRelease" to ("voboost" to listOf("cargo", "test", "--manifest-path", "release/Cargo.toml", "--locked", "--bins")),
+    "unitRelease" to ("voboost" to listOf("cargo", "test", "--release", "--manifest-path", "release/Cargo.toml", "--locked", "--bins")),
     "unitProductTools" to ("voboost" to listOf("npm", "run", "check")),
 )
 var previousUnit: TaskProvider<Task>? = null
@@ -266,7 +273,7 @@ fun registerIntegration(name: String, full: Boolean) = tasks.register<Test>(name
             environment("RUSTC", rustc)
             environment.remove("RUSTC_WRAPPER")
             environment.remove("RUSTC_WORKSPACE_WRAPPER")
-            commandLine(cargo, "build", "--offline", "--locked", "--manifest-path", "release/Cargo.toml", "--target", host, "--target-dir", targetDir, "--bin", "voboost-release", "--message-format=json")
+            commandLine(cargo, "build", "--release", "--offline", "--locked", "--manifest-path", "release/Cargo.toml", "--target", host, "--target-dir", targetDir, "--bin", "voboost-release", "--message-format=json")
             standardOutput = cargoOutput
         }
         val slurper = groovy.json.JsonSlurper()
@@ -326,6 +333,7 @@ val compileEmulatorDriver = tasks.register<Exec>("compileEmulatorDriver") {
     inputs.dir(layout.projectDirectory.dir("../voboost-inject/shared"))
     inputs.dir(layout.projectDirectory.dir("../voboost-inject/contract"))
     inputs.dir(layout.projectDirectory.dir("../voboost-inject/common/contracts"))
+    inputs.dir(layout.projectDirectory.dir("../voboost-inject/common/qconn"))
     inputs.dir(layout.projectDirectory.dir("tests/emulator/driver/adb"))
     inputs.files(installer.file("src-tauri/Cargo.toml"), installer.file("src-tauri/Cargo.lock"),
         installer.file("scripts/cargo-test-with-ephemeral-role-roots.sh"))
@@ -344,6 +352,8 @@ val compileEmulatorDriver = tasks.register<Exec>("compileEmulatorDriver") {
     }
 }
 
+val emulatorLeaseRoot = layout.projectDirectory.dir("../.build-cache/emulator-ownership").asFile.absolutePath
+
 fun registerEmulator(name: String, full: Boolean) = tasks.register<Test>(name) {
     group = "verification"
     description = "Run the existing release acceptance or diagnostic scenario."
@@ -359,6 +369,7 @@ fun registerEmulator(name: String, full: Boolean) = tasks.register<Test>(name) {
         providers.gradleProperty(key).orNull?.let { systemProperty(key, it) }
     }
     systemProperty("testWorkDir", providers.gradleProperty("checkWorkDir").orNull ?: layout.buildDirectory.dir("emulator-work").get().asFile.absolutePath)
+    systemProperty("emulatorLeaseRoot", emulatorLeaseRoot)
     exclude("**/AgentPedestrianWarning.class")
     if (full) {
         include("**/InstallerCliLifecycleTest.class")
@@ -374,6 +385,9 @@ val emulatorFocused = registerEmulator("emulatorFocused", false)
 val emulatorAcceptance = registerEmulator("emulatorAcceptance", true)
 
 abstract class EmulatorTask : JavaExec() {
+    @get:Input
+    abstract val listOnly: Property<Boolean>
+
     @Option(option = "tests", description = "Select a JUnit class or method. Supports *.")
     fun selectTests(pattern: String) {
         systemProperty("emulatorTests", pattern)
@@ -381,6 +395,7 @@ abstract class EmulatorTask : JavaExec() {
 
     @Option(option = "test-dry-run", description = "List matching tests without opening a session.")
     fun listTests() {
+        listOnly.set(true)
         systemProperty("emulatorDryRun", "true")
     }
 }
@@ -392,7 +407,10 @@ dependencies {
 fun emulatorTask(name: String, stage: String, purpose: String) = tasks.register<EmulatorTask>(name) {
     group = "verification"
     description = purpose
-    if (stage != "stop") dependsOn(compileEmulatorDriver)
+    val selected = providers.gradleProperty("suite").orNull
+    listOnly.convention(false)
+    val liveTasks = mutableListOf<String>()
+    if (stage !in setOf("stop", "migrate-owner") && selected != "generic") liveTasks.add(compileEmulatorDriver.name)
     systemProperty("emulatorDriver", emulatorDriverBinary.asFile.absolutePath)
     val emulator = sourceSets["emulator"]
     classpath = emulator.runtimeClasspath
@@ -402,7 +420,7 @@ fun emulatorTask(name: String, stage: String, purpose: String) = tasks.register<
     systemProperty("java.io.tmpdir", temporary.absolutePath)
     environment("TMPDIR", temporary.absolutePath)
     doFirst { temporary.mkdirs() }
-    listOf("voyemu", "machine", "machineName", "candidateDmg", "previousDmg", "prepareExisting").forEach { key ->
+    listOf("voyemu", "machine", "machineName", "candidateDmg", "previousDmg", "prepareExisting", "checkRun", "resumeRun", "productPublicRoot").forEach { key ->
         providers.gradleProperty(key).orNull?.let { systemProperty(key, it) }
     }
     providers.gradleProperty("suite").orNull?.let { systemProperty("emulatorSuite", it) }
@@ -411,12 +429,25 @@ fun emulatorTask(name: String, stage: String, purpose: String) = tasks.register<
     systemProperty("voyemuLocalConfig", file("config/config-voyemu-local.json").absolutePath)
     systemProperty("testWorkDir", providers.gradleProperty("checkWorkDir").orNull
         ?: layout.buildDirectory.dir("emulator-work").get().asFile.absolutePath)
-    val selected = providers.gradleProperty("suite").orNull
+    systemProperty("emulatorLeaseRoot", emulatorLeaseRoot)
+    if (stage == "check") {
+        providers.gradleProperty("checkRunId").orNull?.let { systemProperty("checkRunId", it) }
+    }
+    if (stage in setOf("check", "test") && selected in setOf(null, "all", "agents", "agent-launcher")) {
+        liveTasks.add("buildLauncherFixture")
+        systemProperty("launcherFixture", layout.buildDirectory.file("test-fixtures/launcher/voboost-launcher-fixture.apk").get().asFile.absolutePath)
+    }
+    if (stage in setOf("check", "test") && selected in setOf(null, "all", "agents", "agent-media-apps", "agent-media-popup-external-apps")) {
+        liveTasks.add("buildMediaFixtures")
+        systemProperty("mediaAlphaFixture", layout.buildDirectory.file("test-fixtures/media/alpha/voboost-media-alpha.apk").get().asFile.absolutePath)
+        systemProperty("mediaBravoFixture", layout.buildDirectory.file("test-fixtures/media/bravo/voboost-media-bravo.apk").get().asFile.absolutePath)
+    }
     if (stage in setOf("check", "test") && selected in setOf(null, "all", "installer", "installer-gui")) {
-        dependsOn("compileGuiBridge", "compileGuiLauncher")
+        liveTasks.addAll(listOf("compileGuiBridge", "compileGuiLauncher"))
         systemProperty("guiObserver", layout.buildDirectory.file("gui-tools/observe").get().asFile.absolutePath)
         systemProperty("guiLauncher", layout.buildDirectory.file("gui-tools/launch").get().asFile.absolutePath)
     }
+    dependsOn(listOnly.map { if (it) emptyList() else liveTasks })
 }
 
 val emulatorPrepare = emulatorTask("emulatorPrepare", "prepare", "Prepare persistent state on the selected machine.")
@@ -425,6 +456,7 @@ val emulatorTest = emulatorTask("emulatorTest", "test", "Run selected cases on t
 val emulatorReconcile = emulatorTask("emulatorReconcile", "reconcile", "Observe the retained operation without replaying its inputs.")
 val emulatorStop = emulatorTask("emulatorStop", "stop", "Stop the owned test session and release its mounts.")
 val emulatorCheck = emulatorTask("emulatorCheck", "check", "Prepare, start, test and stop the selected emulator lanes.")
+val emulatorMigrateOwner = emulatorTask("emulatorMigrateOwner", "migrate-owner", "Import an existing machine owner without opening a session.")
 emulatorStart.configure { mustRunAfter(emulatorPrepare) }
 emulatorTest.configure { mustRunAfter(emulatorStart) }
 emulatorStop.configure { mustRunAfter(emulatorTest, emulatorStart) }
@@ -449,9 +481,11 @@ val failedInstallRecovery = registerEmulator("testFailedInstallRecovery", false)
 }
 
 val failedFixtureRetirement = registerEmulator("retireFailedFixture", false).configure {
-    description = "Register an existing stopped FAILED fixture; fresh baseline remains required."
+    description = "Register a stopped or explicitly rebuilt failed test fixture; fresh baseline remains required."
     include("**/FailedFixtureRetirementTest.class")
     systemProperty("retireStoppedFailure", "true")
+    providers.gradleProperty("operatorStopRequest").orNull?.let { systemProperty("operatorStopRequest", it) }
+    providers.gradleProperty("rebuiltFixture").orNull?.let { systemProperty("rebuiltFixture", it) }
 }
 
 val guiLifecycle = registerEmulator("testGuiLifecycle", false).configure {
@@ -473,35 +507,45 @@ tasks.register("prepareCandidateCheck") {
     }
 }
 
-// This APK is a root-owned test input and is never a release component.
-val buildLauncherFixture = tasks.register("buildLauncherFixture") {
+// These APKs are root-owned test inputs and are never release components.
+fun androidFixture(task: String, source: String, manifest: String, output: String, apk: String) = tasks.register(task) {
     group = "verification"
-    description = "Build the minimal first-party launcher fixture using the existing offline Android tools."
-    val fixture = layout.projectDirectory.dir("tests/emulator/agents/agent-launcher/app")
-    val out = layout.buildDirectory.dir("test-fixtures/launcher")
+    description = "Build and verify the first-party Android test fixture $apk."
+    val fixture = layout.projectDirectory.dir(source)
+    val out = layout.buildDirectory.dir(output)
+    val sdkPath = providers.environmentVariable("ANDROID_SDK_ROOT")
+        .orElse(providers.environmentVariable("ANDROID_HOME"))
+    val aaptOverride = providers.gradleProperty("launcherAapt")
     inputs.dir(fixture)
-    outputs.file(out.map { it.file("voboost-launcher-fixture.apk") })
+    inputs.property("sdkPath", sdkPath.orElse(""))
+    inputs.property("aaptOverride", aaptOverride.orElse(""))
+    outputs.file(out.map { it.file(apk) })
     doLast {
-        val local = groovy.json.JsonSlurper().parse(file("config/config-voyemu-local.json")) as Map<*, *>
-        val binary = providers.gradleProperty("voyemu").orNull ?: (local["voyemu"] as? String ?: error("Missing local Voyemu executable mapping"))
-        val root = file(binary).canonicalFile.parentFile
-        val tools = root.resolve(".local/toolchains")
-        val android = tools.resolve("java-sdk/platforms/android-34/android.jar")
-        val buildTools = tools.resolve("java-sdk/build-tools/34.0.0/lib")
-        val aapt = tools.resolve("native-sdk/build-tools/34.0.0/aapt")
-        listOf(android, aapt, buildTools.resolve("d8.jar"), buildTools.resolve("apksigner.jar")).forEach { check(it.isFile) { "Existing Voyemu Android tool missing: $it" } }
+        val sdk = File(sdkPath.orNull ?: error("Select the installed Android SDK with ANDROID_SDK_ROOT"))
+        check(sdk.isAbsolute) { "Android SDK path must be absolute" }
+        val android = sdk.resolve("platforms/android-34/android.jar")
+        val revision = sdk.resolve("build-tools/34.0.0")
+        val buildTools = revision.resolve("lib")
+        val aapt = aaptOverride.orNull?.let { File(it) } ?: revision.resolve("aapt")
+        check(aapt.isAbsolute && aapt.canExecute()) { "Select an installed aapt with -PlauncherAapt=/absolute/aapt" }
+        listOf(android, buildTools.resolve("d8.jar"), buildTools.resolve("apksigner.jar")).forEach {
+            check(it.isFile) { "Existing Android SDK input missing: $it" }
+        }
         val dest = out.get().asFile; dest.mkdirs()
         val classes = dest.resolve("classes"); classes.mkdirs()
         val dex = dest.resolve("dex"); dex.mkdirs()
         val temp = dest.resolve("tmp"); temp.mkdirs()
         val javaHome = javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(17)) }.get().metadata.installationPath.asFile
         fun run(vararg args: String) { exec { commandLine(*args); environment("TMPDIR", temp.absolutePath) }.assertNormalExitValue() }
-        run(javaHome.resolve("bin/javac").absolutePath, "--release", "8", "-classpath", android.absolutePath, "-d", classes.absolutePath,
-            fixture.file("src/ru/voboost/tests/launcherfixture/MainActivity.java").asFile.absolutePath)
+        val sources = fileTree(fixture.dir("src").asFile) { include("**/*.java") }.files.sorted().map { it.absolutePath }
+        check(sources.isNotEmpty()) { "No Android fixture sources in ${fixture.asFile}" }
+        run(javaHome.resolve("bin/javac").absolutePath, "--release", "8", "-classpath", android.absolutePath,
+            "-d", classes.absolutePath, *sources.toTypedArray())
+        val bytecode = fileTree(classes) { include("**/*.class") }.files.sorted().map { it.absolutePath }
         run(javaHome.resolve("bin/java").absolutePath, "-cp", buildTools.resolve("d8.jar").absolutePath, "com.android.tools.r8.D8", "--min-api", "28", "--lib", android.absolutePath,
-            "--output", dex.absolutePath, classes.resolve("ru/voboost/tests/launcherfixture/MainActivity.class").absolutePath)
+            "--output", dex.absolutePath, *bytecode.toTypedArray())
         val unsigned = dest.resolve("unsigned.apk")
-        run(aapt.absolutePath, "package", "-f", "-0", "xml", "-M", fixture.file("AndroidManifest.xml").asFile.absolutePath, "-S", fixture.dir("res").asFile.absolutePath, "-I", android.absolutePath, "-F", unsigned.absolutePath)
+        run(aapt.absolutePath, "package", "-f", "-0", "xml", "-M", fixture.file(manifest).asFile.absolutePath, "-S", fixture.dir("res").asFile.absolutePath, "-I", android.absolutePath, "-F", unsigned.absolutePath)
         exec { workingDir(dex); commandLine(aapt.absolutePath, "add", unsigned.absolutePath, "classes.dex"); environment("TMPDIR", temp.absolutePath) }.assertNormalExitValue()
         val stored = dest.resolve("stored.apk")
         ZipFile(unsigned).use { input -> ZipOutputStream(stored.outputStream()).use { output ->
@@ -515,11 +559,26 @@ val buildLauncherFixture = tasks.register("buildLauncherFixture") {
         } }
         val key = dest.resolve("test-only.p12")
         if (!key.exists()) run(javaHome.resolve("bin/keytool").absolutePath, "-genkeypair", "-keystore", key.absolutePath, "-storetype", "PKCS12", "-storepass", "fixture-only", "-keypass", "fixture-only", "-alias", "fixture", "-dname", "CN=Voboost test fixture only", "-keyalg", "RSA", "-keysize", "2048", "-validity", "3650", "-noprompt")
-        run(javaHome.resolve("bin/java").absolutePath, "-jar", buildTools.resolve("apksigner.jar").absolutePath, "sign", "--v4-signing-enabled", "false", "--ks", key.absolutePath, "--ks-pass", "pass:fixture-only", "--key-pass", "pass:fixture-only", "--out", dest.resolve("voboost-launcher-fixture.apk").absolutePath, stored.absolutePath)
-        run(javaHome.resolve("bin/java").absolutePath, "-jar", buildTools.resolve("apksigner.jar").absolutePath, "verify", dest.resolve("voboost-launcher-fixture.apk").absolutePath)
-        run(aapt.absolutePath, "dump", "badging", dest.resolve("voboost-launcher-fixture.apk").absolutePath)
-        delete(classes, dex, temp, unsigned, stored, key, dest.resolve("voboost-launcher-fixture.apk.idsig"))
+        val signed = dest.resolve(apk).absolutePath
+        run(javaHome.resolve("bin/java").absolutePath, "-jar", buildTools.resolve("apksigner.jar").absolutePath, "sign", "--v4-signing-enabled", "false", "--ks", key.absolutePath, "--ks-pass", "pass:fixture-only", "--key-pass", "pass:fixture-only", "--out", signed, stored.absolutePath)
+        run(javaHome.resolve("bin/java").absolutePath, "-jar", buildTools.resolve("apksigner.jar").absolutePath, "verify", signed)
+        run(aapt.absolutePath, "dump", "badging", signed)
+        delete(classes, dex, temp, unsigned, stored, key, dest.resolve("$apk.idsig"))
     }
+}
+
+val buildLauncherFixture = androidFixture("buildLauncherFixture", "tests/emulator/agents/agent-launcher/app",
+    "AndroidManifest.xml", "test-fixtures/launcher", "voboost-launcher-fixture.apk")
+
+val mediaFixtures = listOf("alpha", "bravo").map { variant ->
+    androidFixture("buildMediaFixture" + variant.replaceFirstChar(Char::uppercaseChar),
+        "tests/emulator/agents/agent-media-apps/app", "$variant/AndroidManifest.xml",
+        "test-fixtures/media/$variant", "voboost-media-$variant.apk")
+}
+tasks.register("buildMediaFixtures") {
+    group = "verification"
+    description = "Build the two first-party Android Media Apps fixtures without launching a device."
+    dependsOn(mediaFixtures)
 }
 
 // Native PW composition needs neither a delivery package nor an emulator.

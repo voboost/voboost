@@ -8,6 +8,7 @@ import ru.voboost.voyemu.EmulatorFixture;
 import ru.voboost.voyemu.EmulatorPreparation;
 
 @ExtendWith(EmulatorFixture.class)
+@ru.voboost.voyemu.CoversAgent("settings-engineering-menu")
 class AgentSettingsEngineeringMenu {
     @Test
     @Tag("emulator-workflow")

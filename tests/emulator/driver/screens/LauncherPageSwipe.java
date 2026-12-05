@@ -2,11 +2,34 @@ package ru.voboost.voyemu;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.Set;
+import ru.voboost.tests.ProductRun;
+import ru.voboost.tests.RunFiles;
 
-/** Exactly one observed-grid horizontal page gesture. The native page receipt must confirm its effect. */
-final class LauncherPageSwipe {
+/** Exactly one observed-grid horizontal page gesture. */
+public final class LauncherPageSwipe {
     private LauncherPageSwipe() {}
+
+    /** The correlated native receipt reports input delivery. The caller observes the page separately. */
+    public static void finishInput(
+            JsonObject receipt, ProductRun.Operation operation, Path before, Path receiptFile)
+            throws IOException {
+        RunFiles.write(receiptFile, receipt);
+        JsonPrimitive yes = new JsonPrimitive(true);
+        if (operation.kind() != ProductRun.Kind.CONFIGURE
+                || !yes.equals(receipt.get("pre_dispatch_fenced"))
+                || !yes.equals(receipt.get("sdk_completed"))
+                || !yes.equals(receipt.get("pointer_released"))
+                || !new JsonPrimitive("primary").equals(receipt.get("screen"))
+                || !new JsonPrimitive(0).equals(receipt.get("sdk_display_id"))) {
+            throw new IOException("Launcher gesture delivery could not be verified: " + receiptFile);
+        }
+        operation.complete(before, receiptFile);
+    }
     static JsonArray points(JsonObject expected,boolean next) {
         JsonObject target=expected.getAsJsonObject("target"),window=expected.getAsJsonObject("window"),b=target.getAsJsonObject("clipped_bounds");
         if(!"com.qinggan.app.launcher".equals(target.get("package").getAsString()) || !"com.qinggan.app.launcher".equals(window.get("package").getAsString())
@@ -23,8 +46,14 @@ final class LauncherPageSwipe {
         return points;
     }
     static void validate(JsonObject request) {
-        if(!request.keySet().equals(Set.of("schema","request_id","op","profile","session","screen","scope","expected","points"))
-                || !"input.gesture".equals(request.get("op").getAsString()) || !"primary".equals(request.get("screen").getAsString()) || !"all_attached".equals(request.get("scope").getAsString())
+        var fields = new HashSet<>(Set.of("schema", "request_id", "op", "profile", "session", "screen", "expected", "points"));
+        if (request.has("scope")) {
+            if (!new JsonPrimitive("all_attached").equals(request.get("scope")))
+                throw new IllegalArgumentException("unsupported Launcher page gesture observation scope");
+            fields.add("scope");
+        }
+        if(!request.keySet().equals(fields)
+                || !"input.gesture".equals(request.get("op").getAsString()) || !"primary".equals(request.get("screen").getAsString())
                 || !request.getAsJsonObject("expected").keySet().equals(Set.of("boot_id","source_instance","revision","window","target"))) throw new IllegalArgumentException("closed Launcher page gesture required");
         if(!points(request.getAsJsonObject("expected"),true).equals(request.get("points")) && !points(request.getAsJsonObject("expected"),false).equals(request.get("points"))) throw new IllegalArgumentException("finite Launcher page trace differs");
     }

@@ -97,8 +97,12 @@ public final class MacGui implements AutoCloseable {
         public Path evidence() { return evidence; }
         public boolean visible(String text) { return nodes.stream().anyMatch(node -> label(node, text)); }
         public Target target(String role, String text) throws IOException {
-            List<JsonObject> matches = nodes.stream().filter(node -> role.equals(MacGui.text(node, "role")) && label(node, text) && yes(node, "enabled") && !yes(node, "redacted")).toList();
-            if (matches.size() != 1) throw new Blocked("unique enabled control not observed: " + role);
+            return target(Set.of(role), text);
+        }
+        public Target target(Set<String> roles, String text) throws IOException {
+            List<JsonObject> matches = nodes.stream().filter(node -> roles.contains(MacGui.text(node, "role"))
+                    && label(node, text) && yes(node, "enabled") && !yes(node, "redacted")).toList();
+            if (matches.size() != 1) throw new Blocked("unique enabled control not observed: " + roles);
             return new Target(this, matches.get(0));
         }
         public String uniqueTextStarting(String prefix) throws IOException {
@@ -112,6 +116,11 @@ public final class MacGui implements AutoCloseable {
         }
         public boolean enabled(String role, String text) {
             return nodes.stream().filter(node -> role.equals(MacGui.text(node, "role")) && label(node, text) && yes(node, "enabled")).count() == 1;
+        }
+        public boolean disabled(String role, String text) {
+            var matches = nodes.stream().filter(node -> role.equals(MacGui.text(node, "role"))
+                    && label(node, text) && !yes(node, "redacted")).toList();
+            return matches.size() == 1 && !yes(matches.get(0), "enabled");
         }
         /** Uses the smallest observed subtree containing every exact dialog anchor; ambiguous controls fail closed. */
         public Target dialogTarget(String title, String body, String button, String cancel) throws IOException {

@@ -12,8 +12,32 @@ public record SettingsCheckbox(String target, boolean checked) {
     public static SettingsCheckbox read(JsonObject observed, String label) throws IOException {
         JsonObject surface = UiEvidence.readable(observed);
         JsonObject found = switchOfRow(surface, label);
+        return observed(found, true);
+    }
+
+    public static SettingsCheckbox readHeader(JsonObject observed, String label) throws IOException {
+        JsonObject surface = UiEvidence.readable(observed);
+        JsonObject title = null;
+        for (JsonElement item : surface.getAsJsonArray("nodes")) {
+            JsonObject node = item.getAsJsonObject();
+            if (OWNER.equals(text(node, "package")) && yes(node, "visible")
+                    && (OWNER + ":id/tv_header_title").equals(text(node, "resource_id"))
+                    && label.equals(text(node, "text"))) {
+                if (title != null) throw new IOException("ambiguous Settings section heading");
+                title = node;
+            }
+        }
+        if (title == null) throw new UiEvidence.Unavailable("Settings section heading not visible");
+        JsonObject toggle = siblingSwitch(surface, title);
+        if (!(OWNER + ":id/header_switcher").equals(text(toggle, "resource_id")))
+            throw new IOException("Settings section heading has the wrong control");
+        return observed(toggle, false);
+    }
+
+    private static SettingsCheckbox observed(JsonObject found, boolean requireEnabled)
+            throws UiEvidence.Unavailable {
         if (!SWITCH.equals(text(found, "class")) || !yes(found, "checkable")
-                || !yes(found, "present") || !yes(found, "visible") || !yes(found, "enabled")
+                || !yes(found, "present") || !yes(found, "visible") || (requireEnabled && !yes(found, "enabled"))
                 || !found.has("checked") || !found.get("checked").isJsonPrimitive() || !found.getAsJsonPrimitive("checked").isBoolean())
             throw new UiEvidence.Unavailable("actual Settings checkbox state is not observable");
         return new SettingsCheckbox(text(found, "id"), found.get("checked").getAsBoolean());

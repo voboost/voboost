@@ -22,6 +22,14 @@ class SettingsCopySourceTest {
         assertThrows(IOException.class,()->SettingsCopySource.readExpected(FIXTURE,"1.0.0-beta2",CATALOG));
         assertThrows(IOException.class,()->SettingsCopySource.readExpected(FIXTURE,RELEASE,""));
     }
+    @Test void loadsOwningCopyDirectlyFromTheSelectedCandidateRelease() throws Exception {
+        var expected = SettingsCopySource.readExpected(RELEASE, CATALOG);
+        assertEquals(FIXTURE, expected.evidence());
+        assertEquals(CATALOG, expected.catalogIdentity());
+        assertFalse(expected.startupDescription("hidden", "en").isBlank());
+        assertThrows(IOException.class, () -> SettingsCopySource.readExpected("1.0.0-beta2", CATALOG));
+        assertThrows(IOException.class, () -> SettingsCopySource.readExpected("../../1.0.0-beta1", CATALOG));
+    }
     @Test void rejectsMissingLanguageAndUnknownDtoFields()throws Exception {
         JsonObject missing=RunFiles.read(FIXTURE);missing.getAsJsonObject("copy").getAsJsonObject("languages").remove("zh");assertThrows(IOException.class,()->decode(missing));
         JsonObject extra=RunFiles.read(FIXTURE);extra.getAsJsonObject("copy").getAsJsonObject("languages").getAsJsonObject("en").addProperty("unexpected",true);assertThrows(IOException.class,()->decode(extra));

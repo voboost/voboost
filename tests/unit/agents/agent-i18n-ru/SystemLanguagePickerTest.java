@@ -13,6 +13,69 @@ class SystemLanguagePickerTest {
             + "{\"id\":\"en\",\"window_id\":\"w\",\"package\":\"com.qinggan.app.setting\",\"resource_id\":\"com.qinggan.app.setting:id/display_language_radio_english\",\"parent\":\"g\",\"visible\":true,\"checkable\":true,\"checked\":true},"
             + "{\"id\":\"zh\",\"window_id\":\"w\",\"package\":\"com.qinggan.app.setting\",\"resource_id\":\"com.qinggan.app.setting:id/display_language_radio_chinese\",\"parent\":\"g\",\"visible\":true,\"checkable\":true,\"checked\":false}]}");
     }
+    @Test void observesRussianAsTheThirdVisibleA9ChoiceAfterEnglish() throws Exception {
+        JsonObject off = ordered(false);
+        SystemLanguagePicker.requireA9Options(off, false);
+        assertThrows(IOException.class, () -> SystemLanguagePicker.requireA9Options(off, true));
+
+        JsonObject on = ordered(true);
+        SystemLanguagePicker.requireA9Options(on, true);
+        assertThrows(IOException.class, () -> SystemLanguagePicker.requireA9Options(on, false));
+    }
+
+    @Test void rejectsRussianBeforeEnglishAndAClippedRussianOption() throws Exception {
+        JsonObject reordered = ordered(true);
+        place(reordered.getAsJsonArray("nodes").get(3).getAsJsonObject(), 120);
+        place(reordered.getAsJsonArray("nodes").get(1).getAsJsonObject(), 240);
+        assertThrows(IOException.class, () -> SystemLanguagePicker.requireA9Options(reordered, true));
+
+        JsonObject clipped = ordered(true);
+        clipped.getAsJsonArray("nodes").get(3).getAsJsonObject()
+                .getAsJsonObject("clipped_bounds").addProperty("width", 60);
+        assertThrows(IOException.class, () -> SystemLanguagePicker.requireA9Options(clipped, true));
+    }
+
+    @Test void incompleteOrUnfocusedObservationCannotProveTheOptionIsAbsent() throws Exception {
+        JsonObject incomplete = ordered(false);
+        incomplete.getAsJsonArray("windows").get(0).getAsJsonObject().addProperty("read_complete", false);
+        assertThrows(IOException.class, () -> SystemLanguagePicker.requireA9Options(incomplete, false));
+
+        JsonObject background = ordered(false);
+        background.getAsJsonArray("windows").get(0).getAsJsonObject().addProperty("input_focused", false);
+        assertThrows(IOException.class, () -> SystemLanguagePicker.requireA9Options(background, false));
+    }
+
+    private JsonObject ordered(boolean includeRussian) throws Exception {
+        JsonObject ui = surface();
+        var window = ui.getAsJsonArray("windows").get(0).getAsJsonObject();
+        for (String flag : java.util.List.of("read_complete", "active", "input_focused")) window.addProperty(flag, true);
+        var nodes = ui.getAsJsonArray("nodes");
+        nodes.get(0).getAsJsonObject().addProperty("present", true);
+        place(nodes.get(1).getAsJsonObject(), 120);
+        place(nodes.get(2).getAsJsonObject(), 0);
+        if (includeRussian) {
+            JsonObject russian = RunFiles.parse("""
+                    {"id":"ru","window_id":"w","package":"com.qinggan.app.setting","parent":"g",
+                     "text":"Русский","visible":true,"checkable":true,"checked":false}
+                    """);
+            place(russian, 240);
+            nodes.add(russian);
+        }
+        return ui;
+    }
+
+    private static void place(JsonObject radio, int x) {
+        JsonObject bounds = new JsonObject();
+        bounds.addProperty("x", x);
+        bounds.addProperty("y", 240);
+        bounds.addProperty("width", 110);
+        bounds.addProperty("height", 70);
+        radio.add("bounds", bounds);
+        radio.add("clipped_bounds", bounds.deepCopy());
+        radio.addProperty("present", true);
+        radio.addProperty("enabled", true);
+    }
+
     @Test void actualGroupDefinesTheOriginalSelectionAndOppositeTarget() throws Exception {
         JsonObject ui = surface(); var picker = SystemLanguagePicker.read(ui);
         assertEquals("en", picker.language()); assertEquals("zh", picker.target("zh"));

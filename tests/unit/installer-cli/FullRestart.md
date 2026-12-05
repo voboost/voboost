@@ -1,0 +1,7 @@
+# Retained full-machine restart
+
+Live completion and reconciliation require a completed `session.restart` receipt for the retained prior Android boot and the current distinct Android boot. The receipt must agree with the current owned Android process and QNX process and generation. Voyemu must acknowledge both guests. The retained operation is not replayed. An unresolved lookup or a mismatched boot leaves its product operation pending.
+
+The product journal records the restart as verified once the owned receipt and live Android/QNX identities agree and the independent boot observation confirms the new Android boot in Enforcing. Android can still be starting at this point. The driver then requires boot completion, primary HOME, both displays and healthy product status for the current test. The full test path also requires a visible Launcher hierarchy and its capture. A missing observation fails that test while subsequent tests and stock cleanup can proceed. Reconciliation proves the mutation without repeating it or turning a prior test outcome into a pass.
+
+`InstallerFullRestartStatusTest` checks current and unrelated boot identities, missing prior evidence, stale QNX generation and absent guest acknowledgment. `OwnedFullRestartTest` covers the original request correlation, lookup recovery without replay, retained ownership on an unknown result and safe continuation after a failed HOME observation.

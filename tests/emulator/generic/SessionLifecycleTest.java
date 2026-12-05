@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import ru.voboost.voyemu.EmulatorFixture;
 import ru.voboost.voyemu.EmulatorPreparation;
+import ru.voboost.voyemu.MachineLease;
 import ru.voboost.voyemu.OwnedSession;
 import ru.voboost.tests.ProductRun;
 import ru.voboost.voyemu.TestConfiguration;
@@ -19,7 +20,7 @@ import ru.voboost.voyemu.VoyemuClient;
 class SessionLifecycleTest {
     @Test void ownsReadyAndroidAndStopsItsSession(EmulatorPreparation prepared) throws Exception {
         if (prepared != null) {
-            prepared.session.verifyAndroidUi();
+            prepared.session.verifyTestUi();
             return;
         }
         TestConfiguration config = TestConfiguration.fromSystemProperties();
@@ -28,7 +29,7 @@ class SessionLifecycleTest {
         Path work = Files.createTempDirectory(workRoot, "session-",
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         VoyemuClient client = VoyemuClient.process(config.voyemu(), work);
-        try (ProductRun run = ProductRun.open(workRoot.resolve("machine-locks"), config.machine(), work)) {
+        try (ProductRun run = ProductRun.open(MachineLease.configuredRoot(), config.machine(), work, workRoot.toAbsolutePath())) {
             OwnedSession session = run.start(client, config.profile(), "fresh".equals(config.scenario()), false);
             session.verifyAndroidUi();
         }

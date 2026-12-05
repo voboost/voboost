@@ -8,7 +8,9 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Observes ordinary installer milestones with independent, cancellation-fenced boot verification. */
 public final class InstallMonitor implements CliProcess.Listener {
@@ -28,6 +30,13 @@ public final class InstallMonitor implements CliProcess.Listener {
     private static final DateTimeFormatter TIMESTAMP = new DateTimeFormatterBuilder().appendInstant(3).toFormatter();
     private static final String CLEAN_PREFLIGHT = "Clean install preflight passed; Android absence verified before staging";
     private static final String CLEAN_VERIFIED = "clean-install-verified ";
+    private static final List<String> STOCK_PREFLIGHT = List.of(
+            "Connecting to the head unit over USB",
+            "Connected to the head unit",
+            "Verifying the installation package",
+            "Removing Voboost and restoring the head unit");
+    private static final Pattern LEGACY_STOCK_READBACK_FAILURE = Pattern.compile(
+            "Install failed: QNX bootstrap helper identity unreadable: /var/voboost-stock-[0-9a-f]{64}");
     private final String manifest;
     private final String initialBoot;
     private final java.util.List<JsonObject> preparationRows = new java.util.ArrayList<>();
@@ -73,6 +82,28 @@ public final class InstallMonitor implements CliProcess.Listener {
     static String retainedTerminalFailure(String manifest, String priorBoot, String stderr) throws IOException {
         InstallMonitor monitor = new InstallMonitor(manifest, priorBoot, null);
         for (String line : stderr.lines().toList()) monitor.observeStderr(line);
+        return monitor.terminalFailure;
+    }
+
+    static boolean reportsLegacyStockReadbackFailure(String stderr) throws IOException {
+        return legacyStockReadbackFailure(stderr) != null;
+    }
+
+    static String legacyStockReadbackFailure(String stderr) throws IOException {
+        List<String> lines = stderr.lines().toList();
+        if (lines.size() != STOCK_PREFLIGHT.size() + 1 || !stderr.endsWith("\n")) return null;
+        InstallMonitor monitor = new InstallMonitor(null, null, null);
+        for (int index = 0; index < lines.size(); index++) {
+            String line = lines.get(index);
+            monitor.observeLog(line);
+            JsonObject row = JsonParser.parseString(line).getAsJsonObject();
+            if (!"desktop".equals(monitor.source) || !row.getAsJsonObject("fields").isEmpty()) return null;
+            String message = text(row, "message");
+            if (index < STOCK_PREFLIGHT.size()) {
+                if (!"info".equals(text(row, "level")) || !STOCK_PREFLIGHT.get(index).equals(message)) return null;
+            } else if (!"error".equals(text(row, "level"))
+                    || !LEGACY_STOCK_READBACK_FAILURE.matcher(message).matches()) return null;
+        }
         return monitor.terminalFailure;
     }
 
@@ -182,12 +213,13 @@ public final class InstallMonitor implements CliProcess.Listener {
         return cleanReceipt.deepCopy();
     }
 
-    public void requireComplete(int exit) throws IOException {
+    public String requireComplete(int exit) throws IOException {
         if (terminalFailure != null) {
             throw new IOException("installer reported terminal failure: " + terminalFailure);
         }
         if (exit != 0 || !completed || !pending.isEmpty() || reboots != 2)
             throw new IOException("installer process lacks verified two-boot terminal completion");
+        return previousBoot;
     }
     private static String text(JsonObject value, String name) {
         return value.has(name) && value.get(name).isJsonPrimitive() && value.getAsJsonPrimitive(name).isString() ? value.get(name).getAsString() : null;

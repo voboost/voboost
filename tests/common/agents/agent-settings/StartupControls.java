@@ -11,19 +11,26 @@ import java.util.Set;
 public record StartupControls(String selected, String language, Map<String, String> targets) {
     public StartupControls { targets = Map.copyOf(targets); }
     private static final String OWNER = "com.qinggan.app.setting";
-    private static final Map<String, String> LABELS = Map.of(
-        "Normal", "interface", "Hidden", "hidden", "Do not start", "none",
-        "Нормально", "interface", "Скрытно", "hidden", "Не запускать", "none",
-        "正常启动", "interface", "隐藏启动", "hidden", "不启动", "none");
+    private static final Map<String, String> ENGLISH = Map.of(
+            "Normal start", "interface", "Normal", "interface", "Hidden", "hidden", "Do not start", "none");
+    private static final Map<String, String> RUSSIAN = Map.of(
+            "Обычный запуск", "interface", "Нормально", "interface", "Скрытно", "hidden", "Не запускать", "none");
+    private static final Map<String, String> CHINESE = Map.of(
+            "正常启动", "interface", "隐藏启动", "hidden", "不启动", "none");
     public static StartupControls read(JsonObject observed) throws IOException {
         JsonObject surface = UiEvidence.readable(observed);
         Map<String, String> targets = new HashMap<>(); String selected = null, language = null, parent = null, window = null;
         for (JsonElement item : surface.getAsJsonArray("nodes")) {
-            JsonObject node = item.getAsJsonObject(); String mode = LABELS.get(text(node, "text"));
-            if (mode == null || !OWNER.equals(text(node, "package")) || !yes(node, "present") || !yes(node, "visible") || !yes(node, "checkable")) continue;
+            JsonObject node = item.getAsJsonObject();
+            if (!OWNER.equals(text(node, "package")) || !yes(node, "present") || !yes(node, "visible") || !yes(node, "checkable")) continue;
             String caption = text(node, "text");
-            String currentLanguage = Set.of("Normal", "Hidden", "Do not start").contains(caption) ? "en"
-                : Set.of("Нормально", "Скрытно", "Не запускать").contains(caption) ? "ru" : "zh";
+            String currentLanguage = ENGLISH.containsKey(caption) ? "en" : RUSSIAN.containsKey(caption) ? "ru" : "zh";
+            String mode = switch (currentLanguage) {
+                case "en" -> ENGLISH.get(caption);
+                case "ru" -> RUSSIAN.get(caption);
+                default -> CHINESE.get(caption);
+            };
+            if (mode == null) continue;
             if (language != null && !language.equals(currentLanguage)) throw new IOException("startup group mixes resource languages");
             language = currentLanguage;
             String id = text(node, "id"), row = text(node, "parent"), currentWindow = text(node, "window_id");

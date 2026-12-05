@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import java.io.IOException;
 import org.junit.jupiter.api.Test;
 import ru.voboost.tests.RunFiles;
+import ru.voboost.voyemu.VoyemuClient;
 
 /**
  * Regression for the OEM Settings page shape observed on the vehicle image: the left menu and the content
@@ -98,5 +99,32 @@ class InstallerDriverSettingsScrollTest {
         JsonObject foreign = node(surface, CONTENT_SCROLL).deepCopy();
         foreign.addProperty("package", "com.qinggan.app.launcher");
         assertFalse(InstallerDriver.isSettingContentScroll(surface, foreign));
+    }
+
+    @Test void tapWaitsForCompleteCoverageOfAnObservedVoboostEntry() throws Exception {
+        var session = VoyemuClient.Session.attached("a".repeat(32));
+        JsonObject tree = RunFiles.parse("""
+            {"format":"voyemu.ui.v1","profile":"profile","session_id":"%s",
+             "boot_id":"boot","source_instance":"source","revision":"1","screens":[{
+             "screen":"primary","status":"partial","complete":false,"width":1920,"height":720,
+             "windows":[{"id":"window","type":1,"layer":3,"bounds":{"x":0,"y":0,"width":1920,"height":720},
+                         "title":"Setting","package":"com.qinggan.app.setting"}],
+             "nodes":[{"id":"row","parent":"","window_id":"window",
+                       "package":"com.qinggan.app.setting","class":"android.widget.RadioButton",
+                       "resource_id":"","text":"Voboost","visible":true,"enabled":true,
+                       "clickable":true,"actionable_candidate":true,
+                       "bounds":{"x":175,"y":494,"width":268,"height":100},
+                       "clipped_bounds":{"x":175,"y":494,"width":268,"height":100}}]}]}
+            """.formatted(session.id()));
+        assertNull(InstallerDriver.settingsTabTarget(tree, "profile", session));
+
+        JsonObject screen = tree.getAsJsonArray("screens").get(0).getAsJsonObject();
+        screen.addProperty("status", "ok");
+        screen.addProperty("complete", true);
+        tree.addProperty("revision", "2");
+        assertNotNull(InstallerDriver.settingsTabTarget(tree, "profile", session));
+
+        screen.getAsJsonArray("nodes").add(screen.getAsJsonArray("nodes").get(0).deepCopy());
+        assertThrows(IOException.class, () -> InstallerDriver.settingsTabTarget(tree, "profile", session));
     }
 }

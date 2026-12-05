@@ -7,11 +7,12 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import ru.voboost.tests.ProductRun;
 import ru.voboost.tests.RunFiles;
+import ru.voboost.voyemu.MachineLease;
 import ru.voboost.voyemu.OwnedSession;
 import ru.voboost.voyemu.TestConfiguration;
 import ru.voboost.voyemu.VoyemuClient;
 
-/** Explicit registration of a real prior stop, never a VM stop/reset or acceptance executor. */
+/** Explicit registration of a prior stop or a replaced disposable fixture. */
 class FailedFixtureRetirementTest {
     private static Path input(String name) throws IOException {
         String value = System.getProperty(name);
@@ -30,15 +31,28 @@ class FailedFixtureRetirementTest {
         if (!"resume".equals(config.scenario())) {
             throw new IOException("retirement registration requires scenario=resume");
         }
-        Path root = input("testWorkDir");
         Path work = input("resumeRun").toRealPath();
-        try (ProductRun run = ProductRun.resumeForRetirement(root.resolve("machine-locks"),
+        try (ProductRun run = ProductRun.resumeForRetirement(MachineLease.configuredRoot(),
                 config.machine(), work)) {
-            Path api = RunFiles.directory(work.resolve("retirement-api-" + UUID.randomUUID()));
-            VoyemuClient client = VoyemuClient.process(config.voyemu(), api);
-            OwnedSession stopped = OwnedSession.resume(client, config.profile(), config.machine(),
-                    work.resolve("session"));
-            Path proof = run.importExistingStop(stopped);
+            Path proof;
+            if (Boolean.getBoolean("rebuiltFixture")) {
+                proof = run.retireRebuiltFixture();
+            } else {
+                Path api = RunFiles.directory(work.resolve("retirement-api-" + UUID.randomUUID()));
+                VoyemuClient client = VoyemuClient.process(config.voyemu(), api);
+                String operatorStop = System.getProperty("operatorStopRequest");
+                if (operatorStop != null) {
+                    proof = run.importInterruptedPreparationStop(
+                            OwnedSession.verifyOperatorStop(client, config.profile(), config.machine(),
+                                    work.resolve("session"), operatorStop));
+                } else {
+                    OwnedSession stopped = run.isStoppedStartupRejection()
+                        ? OwnedSession.verifyStoppedForRetirement(client, config.profile(), config.machine(),
+                                work.resolve("session"))
+                        : OwnedSession.resume(client, config.profile(), config.machine(), work.resolve("session"));
+                    proof = run.importExistingStop(stopped);
+                }
+            }
             if (!Files.isRegularFile(proof)) throw new IOException("retirement was not persisted");
         }
     }

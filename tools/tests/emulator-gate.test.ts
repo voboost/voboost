@@ -652,10 +652,13 @@ async function lifecycle(options: { canonicalProgress?: boolean; residentDiagnos
     installed = false,
     removals = 0, installRebootCount = 0, acceptanceRelease: (() => void) | null = null, statusReads = 0, residentReads = 0, rootProgress = false, rootIssued = false, homeObserved = false;
   let deadlineAttempts = 0, screenAttempts = 0;
+  let stockDockReads: number | null = null, stockDockElapsedMs = 0;
   let recoveryWriterHeld = false, recoveryAck: any = null;
   const heldActions: string[] = [];
   const actualNow = performance.now.bind(performance);
-  const clock = options.secondScreen === "persistent" ? mock.method(performance, "now", () => actualNow() + screenAttempts * 40000) : null;
+  const clock = options.secondScreen === "persistent" || options.readiness
+    ? mock.method(performance, "now", () => actualNow() + stockDockElapsedMs + (options.secondScreen === "persistent" ? screenAttempts * 40000 : 0))
+    : null;
   if (options.secondScreen) {
     const path = join(c.voyemuRoot, "machines", c.voyemuProfile, "machine.json");
     const machine = JSON.parse(readFileSync(new URL("./fixtures/cycle112-second-screen/prepared.json", import.meta.url), "utf8"));
@@ -772,6 +775,13 @@ async function lifecycle(options: { canonicalProgress?: boolean; residentDiagnos
     }
     if (inv.args[0] === "--emulator-check") {
       const req = JSON.parse(readFileSync(inv.args[1], "utf8"));
+      if (options.readiness && req.action === "open-primary-launcher") stockDockReads = 0;
+      if (req.action === "snapshot" && stockDockReads !== null && ++stockDockReads === 2) {
+        // The stock launcher fixture has no dock. Let the first read observe
+        // that absence, then elapse the optional stock capture deadline.
+        stockDockElapsedMs += 5000;
+        stockDockReads = null;
+      }
       if (recoveryWriterHeld) {
         heldActions.push(req.action);
         if (["key", "open-settings"].includes(req.action)) return {exitCode:1, stdout:"", stderr:"device transaction writer lock held"};
@@ -865,8 +875,7 @@ async function lifecycle(options: { canonicalProgress?: boolean; residentDiagnos
       });
     }
     return { exitCode: 1, stdout: "", stderr: "read observation unavailable" };
-  });
-  clock?.mock.restore();
+  }).finally(() => clock?.mock.restore());
   return { e, calls, heldActions, recoveryAck };
 }
 

@@ -205,7 +205,7 @@
     {
       "id": "G01",
       "required": true,
-      "observable": "Welcome, consent and actual device identification"
+      "observable": "Direct Welcome to Connection and actual device identification before explicit installation"
     },
     {
       "id": "G02",

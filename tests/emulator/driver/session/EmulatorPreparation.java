@@ -98,7 +98,7 @@ public final class EmulatorPreparation implements AutoCloseable {
     }
 
     public record Lane(String role, String machineName, TestConfiguration configuration,
-                       boolean agents, boolean pedestrianWarning, boolean cluster) {
+                       boolean agents, boolean cluster) {
         JsonObject identity() {
             JsonObject value = new JsonObject();
             value.addProperty("role", role);
@@ -111,6 +111,29 @@ public final class EmulatorPreparation implements AutoCloseable {
         }
     }
 
+    enum StockPolicy { CONFIGURED, RESTORE_AFTER, REQUIRE_ABSENT }
+
+    record ScheduledLane(Lane lane, StockPolicy stock) {}
+
+    static List<ScheduledLane> schedule(List<Lane> lanes) {
+        if (lanes.size() == 2
+                && lanes.get(0).configuration().machine().equals(lanes.get(1).configuration().machine())) {
+            Lane agents = lanes.get(0).agents() ? lanes.get(0) : lanes.get(1);
+            Lane installer = lanes.get(0).agents() ? lanes.get(1) : lanes.get(0);
+            return List.of(new ScheduledLane(agents, StockPolicy.RESTORE_AFTER),
+                    new ScheduledLane(installer, StockPolicy.REQUIRE_ABSENT));
+        }
+        return lanes.stream().map(lane -> new ScheduledLane(lane, StockPolicy.CONFIGURED)).toList();
+    }
+
+    static List<String> packagedAgents(Candidate candidate) throws IOException {
+        var agents = RunFiles.read(catalog(candidate.app())).getAsJsonArray("agents");
+        return java.util.stream.StreamSupport.stream(agents.spliterator(), false)
+                .map(element -> element.getAsJsonObject())
+                .map(agent -> agent.get("id").getAsString())
+                .sorted().toList();
+    }
+
     public final Path work, app;
     public final ProductRun run;
     public final OwnedSession session;
@@ -120,10 +143,9 @@ public final class EmulatorPreparation implements AutoCloseable {
     private final Lane lane;
     private final Candidate candidate;
     private final VoyemuClient client;
-    private final JsonObject originalAgents;
 
     private EmulatorPreparation(Lane lane, Path work, Candidate candidate, ProductRun run,
-            OwnedSession session, VoyemuClient client, InstallerDriver installer, JsonObject originalAgents)
+            OwnedSession session, VoyemuClient client, InstallerDriver installer)
             throws IOException {
         this.lane = lane;
         this.candidate = candidate;
@@ -135,58 +157,113 @@ public final class EmulatorPreparation implements AutoCloseable {
         this.installer = installer;
         this.catalog = app == null || session.cleanupVerified() ? null : RunFiles.read(catalog(app));
         this.machineName = lane.machineName();
-        this.originalAgents = originalAgents;
     }
 
     public static void prepare(Lane lane, Path work, Path locks, Candidate candidate, String existing)
             throws Exception {
         if (!lane.cluster()) return;
-        lane.configuration().verifyClusterImages();
-        try (ProductRun run = ProductRun.open(locks, lane.configuration().machine(), work)) {
-            var client = client(lane, work);
-            var session = launch(lane, run, client);
-            session.verifyAndroidReady();
-            session.verifyQnxDelivery();
-            var installer = driver(lane, work, candidate, client, run, session);
+        try (var prepared = open(lane, work, locks, candidate, null)) {
+            prepared.preparePackage(existing, null);
+        }
+    }
+
+    void preparePackage(String existing, AndroidCrashObservation crashes) throws Exception {
+        if (!lane.cluster()) return;
+        try (AutoCloseable sample = () -> {
+            if (crashes != null) session.observeCrashes(crashes, AndroidCrashObservation.Boundary.CHECKPOINT);
+        }) {
             if (lane.agents()) installer.prepareAgentPackage(existing);
-            else installer.prepare(existing);
+            else installer.prepare(existing, crashes);
+        }
+    }
+
+    void restoreStock() throws Exception {
+        run.requireTestReady();
+        if (!"absent".equals(field(installer.status(), "route"))) {
+            installer.requireRemovalIdentity();
+            installer.uninstallNormally("final");
+        }
+        installer.requireAbsent();
+    }
+
+    static void reconcileAbsentPreparation(Lane lane, Path work, Path locks, Candidate candidate,
+            Path retainedBinary) throws Exception {
+        ProductRun run = ProductRun.resume(locks, lane.configuration().machine(), work);
+        try {
+            var client = client(lane, work);
+            var session = run.resumeSession(client, lane.configuration().profile());
+            driver(lane, work, candidate, client, run, session).reconcileAbsentPreparation(retainedBinary);
+            run.close();
+        } finally {
+            run.releaseLease();
+        }
+    }
+
+    static void verifyInfrastructure(OwnedSession session, boolean cluster) throws Exception {
+        if (OwnedSession.restoredCheckpoint(session.verifyAndroidReady())) {
+            session.reboot(true);
+            if (OwnedSession.restoredCheckpoint(session.verifyAndroidReady())) {
+                throw new IOException("Owned cold boot still reports a restored Android checkpoint");
+            }
+        }
+        if (cluster) session.verifyQnxDelivery();
+    }
+
+    static EmulatorPreparation open(Lane lane, Path work, Path locks, Candidate candidate,
+            AndroidCrashObservation crashes) throws Exception {
+        return open(lane, work, locks, candidate, crashes, null);
+    }
+
+    static EmulatorPreparation open(Lane lane, Path work, Path locks, Candidate candidate,
+            AndroidCrashObservation crashes, Path stockPublicRoot) throws Exception {
+        if (lane.cluster()) lane.configuration().verifyClusterImages();
+        Path report = Path.of(System.getProperty("testWorkDir")).toAbsolutePath();
+        boolean qualify = stockPublicRoot != null && candidate != null && lane.cluster()
+                && "fresh".equals(lane.configuration().scenario());
+        if (qualify && (!stockPublicRoot.isAbsolute()
+                || !Files.isRegularFile(stockPublicRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || Files.size(stockPublicRoot) != 32)) {
+            throw new IOException("an absolute 32-byte product public root is required");
+        }
+        var client = client(lane, work);
+        ProductRun run = qualify
+                ? ProductRun.openForStockQualification(locks, lane.configuration().machine(), work, report,
+                        candidate.manifest(), client, lane.configuration().profile())
+                : ProductRun.open(locks, lane.configuration().machine(), work, report);
+        try {
+            var session = launch(lane, run, client);
+            verifyInfrastructure(session, lane.cluster());
+            if (crashes != null) session.observeCrashes(crashes, AndroidCrashObservation.Boundary.INITIAL_BASELINE);
+            var installer = candidate == null ? null : driver(lane, work, candidate, client, run, session);
+            if (run.stockQualificationPending()) installer.qualifyStockMachine(stockPublicRoot);
+            return new EmulatorPreparation(lane, work, candidate, run, session, client, installer);
+        } catch (Exception | Error failure) {
+            try { run.close(); }
+            catch (Exception cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
         }
     }
 
     public static EmulatorPreparation start(Lane lane, Path work, Path locks, Candidate candidate)
             throws Exception {
-        ProductRun run = ProductRun.open(locks, lane.configuration().machine(), work);
-        InstallerDriver.PedestrianWarningSession pw = null;
+        var prepared = open(lane, work, locks, candidate, null);
         try {
-            var client = client(lane, work);
-            var session = launch(lane, run, client);
-            session.verifyTestUi();
-            if (lane.cluster()) session.verifyQnxDelivery();
-            InstallerDriver installer = candidate == null ? null : driver(lane, work, candidate, client, run, session);
-            if (lane.agents()) {
-                installer.requireAgentCandidate();
-                var android = session.verifyAndroidReady().getAsJsonObject("deliveries")
-                        .getAsJsonObject("android");
-                // Quick Boot can restore an Android publisher from an earlier QNX boot.
-                if ("restored".equals(field(android.getAsJsonObject("quickboot"), "mode"))) {
-                    installer.restartBothAndVerify();
-                }
-                if (lane.pedestrianWarning()) {
-                    pw = installer.pedestrianWarningSession(RunFiles.read(catalog(candidate.app())));
-                    pw.prepare();
-                }
-            }
-            return new EmulatorPreparation(lane, work, candidate, run, session, client, installer,
-                    pw == null ? null : pw.originalState());
+            prepared.requireAgentReadiness();
+            return prepared;
         } catch (Exception | Error failure) {
-            try {
-                if (pw != null) pw.close();
-            } catch (Exception cleanup) {
-                failure.addSuppressed(cleanup);
-            }
-            try { run.close(); }
+            try { prepared.close(); }
             catch (Exception cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
+        }
+    }
+
+    void requireAgentReadiness() throws Exception {
+        if (!lane.agents()) return;
+        installer.requireAgentCandidate();
+        var android = session.verifyAndroidReady().getAsJsonObject("deliveries").getAsJsonObject("android");
+        // Quick Boot can restore an Android publisher from an earlier QNX boot.
+        if ("restored".equals(field(android.getAsJsonObject("quickboot"), "mode"))) {
+            installer.restartBothForAgentPreparation();
         }
     }
 
@@ -194,7 +271,6 @@ public final class EmulatorPreparation implements AutoCloseable {
         JsonObject value = new JsonObject();
         value.addProperty("work", work.getFileName().toString());
         value.addProperty("session", session.session().id());
-        if (originalAgents != null) value.add("originalAgents", originalAgents);
         return value;
     }
 
@@ -206,6 +282,11 @@ public final class EmulatorPreparation implements AutoCloseable {
     public static EmulatorPreparation claimForStop(Lane lane, Path parent, Path locks, Candidate candidate,
             JsonObject receipt) throws Exception {
         return claim(lane, parent, locks, candidate, receipt, false, true);
+    }
+
+    static EmulatorPreparation claimForInstallReconciliation(Lane lane, Path parent, Path locks,
+            Candidate candidate, JsonObject receipt) throws Exception {
+        return claim(lane, parent, locks, candidate, receipt, true, true);
     }
 
     private static Path sessionWork(Path parent, JsonObject receipt) throws IOException {
@@ -255,8 +336,7 @@ public final class EmulatorPreparation implements AutoCloseable {
             }
             var installer = candidate == null || session.cleanupVerified()
                     ? null : driver(lane, work, candidate, client, run, session);
-            return new EmulatorPreparation(lane, work, candidate, run, session, client, installer,
-                    receipt.getAsJsonObject("originalAgents"));
+            return new EmulatorPreparation(lane, work, candidate, run, session, client, installer);
         } catch (Exception | Error failure) {
             try { run.releaseLease(); }
             catch (IOException cleanup) { failure.addSuppressed(cleanup); }
@@ -273,11 +353,7 @@ public final class EmulatorPreparation implements AutoCloseable {
     }
 
     @Override public void close() throws Exception {
-        try (run) {
-            if (originalAgents != null && run.pending() == null && !session.cleanupVerified()) {
-                installer.restoreAgentSelection(catalog, originalAgents);
-            }
-        }
+        run.close();
     }
 
     private static VoyemuClient client(Lane lane, Path work) throws IOException {

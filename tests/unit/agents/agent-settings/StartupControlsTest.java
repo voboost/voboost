@@ -26,6 +26,33 @@ class StartupControlsTest {
             assertEquals("interface", StartupControls.read(ui).selected());
         }
     }
+    @Test void readsCurrentEnglishCaptionFromA9Settings() throws Exception {
+        // Minimal verbatim excerpt of the primary surface from settings-ui-12971.json (2026-11-28 A9).
+        var ui = RunFiles.parse("""
+            {"status":"ok","complete":true,"screen":"primary","source":"android.ui","scope":"api28_default_display",
+             "windows":[{"id":51812,"package":"com.qinggan.app.setting","type":1}],
+             "nodes":[
+                {"id":"53","parent":"52","window_id":51812,"package":"com.qinggan.app.setting","text":"","visible":true,"enabled":true,"checkable":false,"checked":false},
+                {"id":"54","parent":"53","window_id":51812,"package":"com.qinggan.app.setting","text":"Normal start","visible":true,"enabled":true,"checkable":true,"checked":true},
+                {"id":"55","parent":"53","window_id":51812,"package":"com.qinggan.app.setting","text":"Hidden","visible":true,"enabled":true,"checkable":true,"checked":false},
+                {"id":"56","parent":"53","window_id":51812,"package":"com.qinggan.app.setting","text":"Do not start","visible":true,"enabled":true,"checkable":true,"checked":false}]}
+            """);
+        var result = StartupControls.read(ui);
+        assertEquals("interface", result.selected());
+        assertEquals("en", result.language());
+        assertEquals("55", result.targets().get("hidden"));
+    }
+
+    @Test void readsCurrentRussianCaptionFromSource() throws Exception {
+        var ui = surface();
+        String[] captions = {"Обычный запуск", "Скрытно", "Не запускать"};
+        for (int i = 0; i < captions.length; ++i)
+            ui.getAsJsonArray("nodes").get(i + 1).getAsJsonObject().addProperty("text", captions[i]);
+        var result = StartupControls.read(ui);
+        assertEquals("interface", result.selected());
+        assertEquals("ru", result.language());
+    }
+
     @Test void neverInfersUncheckedFromMissingOrNonbooleanState() throws Exception {
         for (String state : new String[]{"missing", "false", "null"}) {
             var ui = surface(); var node = ui.getAsJsonArray("nodes").get(2).getAsJsonObject();

@@ -92,18 +92,24 @@ public final class OwnedSession implements AutoCloseable {
     /** Reconcile existing API journals without resending any original mutation. */
     public static OwnedSession resume(VoyemuClient client, String profile, Path machine, Path work)
             throws IOException, InterruptedException {
+        return resume(client, profile, machine, work, false);
+    }
+
+    public static OwnedSession verifyStoppedForRetirement(VoyemuClient client, String profile, Path machine,
+            Path work) throws IOException, InterruptedException {
+        return resume(client, profile, machine, work, true);
+    }
+
+    private static OwnedSession resume(VoyemuClient client, String profile, Path machine, Path work,
+            boolean verifyStopped) throws IOException, InterruptedException {
         Path canonical = machine.toRealPath();
         OwnedSession owned = new OwnedSession(client, profile, canonical, work);
         owned.evidencePrefix = "resume-" + id() + "-";
         java.util.List<Path> mutations;
         try (var entries = Files.list(work)) {
-            mutations = entries.filter(path -> path.getFileName().toString().matches("start|(?:reboot|restart|sound|tap|scroll|launch|drag|page|drawer|powerkey)-[1-9][0-9]*|stop(?:-[1-9][0-9]*)?"))
-                .sorted(java.util.Comparator.comparingInt(path -> {
-                    String name = path.getFileName().toString();
-                    if (name.equals("start")) return 0;
-                    if (name.equals("stop")) return Integer.MAX_VALUE;
-                    return Integer.parseInt(name.substring(name.indexOf('-') + 1));
-                })).toList();
+            mutations = entries.filter(path -> path.getFileName().toString().matches("start|(?:reboot|restart|sound|tap|scroll|launch|drag|page|drawer|phone|powerkey|outing-speed)-[1-9][0-9]*|stop(?:-[1-9][0-9]*)?"))
+                .sorted(java.util.Comparator.comparingInt(path -> mutationNumber(path.getFileName().toString())))
+                .toList();
         }
         if (mutations.isEmpty() || !mutations.get(0).getFileName().toString().equals("start"))
             throw new IOException("retained start reservation required");
@@ -118,6 +124,10 @@ public final class OwnedSession implements AutoCloseable {
                     throw new IOException("retained operation scope or order differs");
                 if (!name.equals("start") && !owned.session.equals(original.session()))
                     throw new IOException("retained operation ownership differs");
+                if (name.startsWith("phone-") != VoyemuClient.phoneMutation(original.op()))
+                    throw new IOException("retained phone operation scope differs");
+                if (name.startsWith("outing-speed-") && !"vehicle.set".equals(original.op()))
+                    throw new IOException("retained Outing operation scope differs");
                 boolean terminal = false;
                 for (int query = 0; query < 12; ++query) {
                     VoyemuClient.Attempt lookup = client.lookupReserved(id(), journal, canonical.toString(), original);
@@ -143,6 +153,8 @@ public final class OwnedSession implements AutoCloseable {
                             else throw new IOException("unknown retained vehicle fixture scope");
                         } else if (original.op().equals("input.key.press")) {
                             powerKeyReceipt(result);
+                        } else if (VoyemuClient.phoneMutation(original.op())) {
+                            phoneReceipt(result, original.session());
                         } else if (original.op().equals("session.stop")) {
                             JsonObject cleanup = object(result, "cleanup");
                             if (!owned.session.id().equals(text(result, "session_id")) || !truth(result, "accepted")
@@ -166,15 +178,63 @@ public final class OwnedSession implements AutoCloseable {
                 if (!terminal) throw new IOException("retained API mutation remains unknown; no replay or cleanup permitted");
             }
             if (!name.equals("start") && !name.equals("stop"))
-                owned.mutationSequence = Math.max(owned.mutationSequence, Integer.parseInt(name.substring(name.indexOf('-') + 1)));
+                owned.mutationSequence = Math.max(owned.mutationSequence, mutationNumber(name));
         }
         if (owned.session == null) throw new IOException("retained session ownership unavailable");
         if (!owned.closeAttempted) {
             JsonObject status = owned.read(client.status(id(), profile, owned.session), "status");
-            if (!owned.session.id().equals(text(status, "session_id")) || truth(status, "stopped")
-                    || !canonical.toString().equals(text(status, "machine_seed"))) throw new IOException("retained machine status differs");
+            if (!owned.session.id().equals(text(status, "session_id")))
+                throw new IOException("retained session identity differs");
+            if (verifyStopped) {
+                if (!truth(status, "stopped")) throw new IOException("retained session is still live");
+                owned.close();
+            } else if (truth(status, "stopped")
+                    || !canonical.toString().equals(text(status, "machine_seed"))) {
+                throw new IOException("retained machine status differs");
+            }
         }
         return owned;
+    }
+
+    public static OwnedSession verifyOperatorStop(VoyemuClient client, String profile, Path machine,
+            Path work, String stopRequest) throws IOException, InterruptedException {
+        Path canonical = machine.toRealPath();
+        OwnedSession owned = new OwnedSession(client, profile, canonical, work);
+        owned.evidencePrefix = "operator-retirement-" + id() + "-";
+        try (var journal = voyemu.journal.Journal.open(work.resolve("start"))) {
+            var start = client.reserved(journal, "profile:" + profile, canonical.toString());
+            if (!profile.equals(start.profile()) || !"session.start".equals(start.op()))
+                throw new IOException("retained start scope differs");
+            var query = client.lookupReserved(id(), journal, canonical.toString(), start);
+            var observed = client.execute(query, Duration.ofSeconds(5));
+            if (VoyemuClient.classifyReservedLookup(observed, start) != VoyemuClient.LookupRecord.SUCCESS)
+                throw new IOException("retained start is unverified");
+            owned.observeOwnership(observed, true);
+        }
+        var original = client.stop(stopRequest, profile, owned.session);
+        var reply = client.execute(client.lookup(id(), original, null), Duration.ofSeconds(5));
+        if (VoyemuClient.classifyReservedLookup(reply, original) != VoyemuClient.LookupRecord.SUCCESS)
+            throw new IOException("operator stop is unverified");
+        var record = object(reply.response(), "result");
+        var result = VoyemuClient.reservedLookupResult(reply, original);
+        var cleanup = object(result, "cleanup");
+        if (!original.requestId().equals(text(record, "request_id"))
+                || !"session.stop".equals(text(record, "op"))
+                || !("session:" + owned.session.id()).equals(text(record, "scope"))
+                || !owned.session.id().equals(text(result, "session_id")) || !truth(result, "accepted")
+                || !truth(cleanup, "verified") || !truth(cleanup, "supervisor_endpoint_closed")
+                || !truth(cleanup, "supervisor_lock_released"))
+            throw new IOException("operator stop scope or cleanup differs");
+        owned.save("verified-stop", reply);
+        owned.closeAttempted = owned.cleanupVerified = true;
+        owned.retainedStop = result.deepCopy();
+        return owned;
+    }
+
+    private static int mutationNumber(String name) {
+        if (name.equals("start")) return 0;
+        if (name.equals("stop")) return Integer.MAX_VALUE;
+        return Integer.parseInt(name.substring(name.lastIndexOf('-') + 1));
     }
 
     /** Existing successful stop, freshly correlated through the retained API journal/lookup. */
@@ -188,7 +248,41 @@ public final class OwnedSession implements AutoCloseable {
     }
 
     public VoyemuClient.Session session() { return session; }
+
+    /** Samples crash evidence at a lifecycle boundary without persisting raw diagnostic text. */
+    public void observeCrashes(AndroidCrashObservation observer, AndroidCrashObservation.Boundary boundary)
+            throws InterruptedException {
+        java.util.Objects.requireNonNull(observer);
+        String sessionId = session.id();
+        int pageLimit = 1 + 512 / AndroidCrashObservation.INCIDENT_PAGE_SIZE;
+        for (int i = 0; i < pageLimit; i++) {
+            JsonObject page = crashSnapshot(client.androidIncidents(id(), profile, session,
+                    observer.incidentCursor(sessionId)));
+            if (!observer.recordIncidentPage(sessionId, boundary, page)) break;
+            if (!page.get("has_more").getAsBoolean()) return;
+        }
+        if (observer.incidentCursor(sessionId) == null) {
+            observer.record(sessionId, boundary,
+                    crashSnapshot(client.androidCrashLog(id(), profile, session, 5_000)),
+                    crashSnapshot(client.retainedAnr(id(), profile, session, 5_000)));
+        }
+    }
+
+    private JsonObject crashSnapshot(VoyemuClient.Attempt attempt) throws InterruptedException {
+        try {
+            return successful(client.execute(attempt, Duration.ofSeconds(7)));
+        } catch (IOException unavailable) {
+            // The observation records unavailable coverage without copying the raw API error.
+            return null;
+        }
+    }
     public boolean cleanupVerified() { return cleanupVerified; }
+
+    /** Reject device changes while a previously dispatched session action is unresolved. */
+    public void requireActive() throws IOException {
+        if (session == null || closeAttempted || uncertainMutation)
+            throw new IOException("Owned session closed or mutation unresolved");
+    }
 
     /** One durable reboot; its response does not prove Android or product readiness. */
     public JsonObject reboot() throws IOException, InterruptedException { return reboot(false); }
@@ -231,6 +325,11 @@ public final class OwnedSession implements AutoCloseable {
         JsonObject identity=object(result,"machine_identity");
         if(!machine.toString().equals(text(identity,"seed")))throw new IOException("full restart concrete machine differs");
     }
+    public JsonObject readDriveModeHistory() throws IOException, InterruptedException {
+        if (closeAttempted || session == null) throw new IOException("owned drive-mode session unavailable");
+        return read(client.driveModeHistory(id(), profile, session), "guest-drive-mode-history");
+    }
+
     public JsonObject outingVehicle() throws IOException, InterruptedException {
         if (closeAttempted || session == null) throw new IOException("owned Outing session unavailable");
         return read(client.vehicleRead(id(), profile, session), "outing-vehicle");
@@ -376,6 +475,86 @@ public final class OwnedSession implements AutoCloseable {
         return mutate(client.launch(id(), profile, session, packageName, bootId, screen), "launch");
     }
 
+    public JsonObject configurePhone(VoyemuClient.PhoneFixture fixture) throws IOException, InterruptedException {
+        requirePhoneOwner();
+        return mutate(client.configurePhone(id(), profile, session, fixture), "phone");
+    }
+
+    /** Fixture contacts are persistent guest data, so experiments require the original fresh start admission. */
+    public void requireFreshPhoneFixture() throws IOException {
+        requirePhoneOwner();
+        try (var journal = voyemu.journal.Journal.open(work.resolve("start"))) {
+            var start = client.reserved(journal, "profile:" + profile, machine.toString());
+            JsonObject request = JsonParser.parseString(start.json()).getAsJsonObject();
+            if (!"session.start".equals(start.op()) || !"fresh".equals(text(request, "scenario"))) {
+                throw new IOException("synthetic contacts require a freshly started test session");
+            }
+        }
+    }
+
+    public JsonObject connectPhone() throws IOException, InterruptedException {
+        requirePhoneOwner();
+        return mutate(client.connectPhone(id(), profile, session), "phone");
+    }
+
+    public JsonObject disconnectPhone() throws IOException, InterruptedException {
+        requirePhoneOwner();
+        return mutate(client.disconnectPhone(id(), profile, session), "phone");
+    }
+
+    public JsonObject incomingPhone(VoyemuClient.PhoneFixture fixture) throws IOException, InterruptedException {
+        requirePhoneOwner();
+        return mutate(client.incomingPhone(id(), profile, session, fixture), "phone");
+    }
+
+    public JsonObject hangupPhone() throws IOException, InterruptedException {
+        requirePhoneOwner();
+        return mutate(client.hangupPhone(id(), profile, session), "phone");
+    }
+
+    public JsonObject phoneState() throws IOException, InterruptedException {
+        if (session == null || closeAttempted) throw new IOException("owned phone session unavailable");
+        JsonObject result = read(client.phoneRead(id(), profile, session), "phone-state");
+        phoneReceipt(result, session);
+        return result;
+    }
+
+    private void requirePhoneOwner() throws IOException {
+        if (session == null || closeAttempted || uncertainMutation) {
+            throw new IOException("owned phone session closed or mutation unresolved");
+        }
+    }
+
+    static void phoneReceipt(JsonObject result, VoyemuClient.Session session) throws IOException {
+        if (result == null) throw new IOException("synthetic phone receipt missing");
+        String boot = text(result, "boot_id");
+        JsonElement schema = result.get("schema");
+        JsonElement visible = result.get("visible_effect_verified");
+        if (!session.id().equals(text(result, "session_id")) || boot == null
+                || !boot.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+                || schema == null || !schema.isJsonPrimitive() || !schema.getAsJsonPrimitive().isNumber()
+                || !"1".equals(schema.getAsString()) || !truth(result, "synthetic")
+                || visible == null || !visible.isJsonPrimitive() || !visible.getAsJsonPrimitive().isBoolean()
+                || visible.getAsBoolean() || !truth(object(result, "data"), "ok")) {
+            throw new IOException("confirmed synthetic phone receipt unavailable");
+        }
+        if (phoneReceiptInteger(result, "provider_pid") == 0) throw new IOException("phone provider identity missing");
+        phoneReceiptInteger(result, "sequence");
+    }
+
+    private static long phoneReceiptInteger(JsonObject result, String name) throws IOException {
+        JsonElement field = result.get(name);
+        if (field == null || !field.isJsonPrimitive() || !field.getAsJsonPrimitive().isNumber()
+                || !field.getAsString().matches("0|[1-9][0-9]{0,18}")) {
+            throw new IOException("phone receipt integer missing or invalid: " + name);
+        }
+        try {
+            return Long.parseLong(field.getAsString());
+        } catch (NumberFormatException invalid) {
+            throw new IOException("phone receipt integer out of range: " + name, invalid);
+        }
+    }
+
     public JsonObject closeVehicleDrawer(UiTarget target)throws IOException,InterruptedException {
         if(closeAttempted||uncertainMutation)throw new IOException("owned session closed or mutation unresolved");return mutate(client.closeVehicleDrawer(id(),profile,session,target),"drawer");
     }
@@ -447,6 +626,38 @@ public final class OwnedSession implements AutoCloseable {
         return lastReboot.deepCopy();
     }
 
+    public JsonObject apiInfo() throws IOException, InterruptedException {
+        return read(client.info(id()), "api-info");
+    }
+
+    public JsonObject liveStatus() throws IOException, InterruptedException {
+        if (session == null || closeAttempted) throw new IOException("owned session status unavailable");
+        JsonObject status = read(client.status(id(), profile, session), "live-status");
+        if (!session.id().equals(text(status, "session_id"))
+                || !new com.google.gson.JsonPrimitive(false).equals(status.get("stopped")))
+            throw new IOException("status does not describe the live owned session");
+        return status;
+    }
+
+    JsonObject stockWindowBoot() throws IOException, InterruptedException {
+        requireActive();
+        return read(client.systemRead(id(), profile, session, 5000), "stock-window-boot");
+    }
+
+    JsonObject stockWindowUi() throws IOException, InterruptedException {
+        requireActive();
+        return read(client.multimediaUi(id(), profile, session, List.of("primary"), null, null, null, 5000),
+                "stock-window-ui");
+    }
+
+    static final class SdkBootstrapFailure extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        SdkBootstrapFailure(String reason) {
+            super(reason);
+        }
+    }
+
     /** Requires the Android boot readiness predicate for this session. */
     public JsonObject verifyAndroidReady() throws IOException, InterruptedException {
         JsonObject ready = null;
@@ -457,6 +668,16 @@ public final class OwnedSession implements AutoCloseable {
             if (truth(observed, "stopped")) throw new IOException("owned session stopped before readiness");
             if (!"android.ready".equals(text(ready, "predicate"))) throw new IOException("readiness predicate differs");
             if (truth(ready, "ready")) break;
+            var android = object(object(observed, "deliveries"), "android");
+            var failure = object(android, "transport_failure");
+            JsonElement retry = failure == null ? null : failure.get("root_retry_allowed");
+            String reason = text(failure, "reason");
+            if ("startup_bootstrap".equals(text(failure, "stage"))
+                    && "ANDROID_ROOT: identity deadline exceeded".equals(reason)
+                    && retry != null && retry.isJsonPrimitive() && retry.getAsJsonPrimitive().isBoolean()
+                    && !retry.getAsBoolean()) {
+                throw new SdkBootstrapFailure(reason);
+            }
         }
         if (ready == null || !truth(ready, "ready")) throw new IOException("Android readiness deadline expired");
         return object(ready, "last_observation");
@@ -474,13 +695,17 @@ public final class OwnedSession implements AutoCloseable {
         try {
             verifyAndroidTree();
         } catch (Rejected rejected) {
-            var quickboot = object(object(object(status, "deliveries"), "android"), "quickboot");
-            if (!"TREE_REJECTED".equals(rejected.code) || !"restored".equals(text(quickboot, "mode"))) {
+            if (!"TREE_REJECTED".equals(rejected.code) || !restoredCheckpoint(status)) {
                 throw rejected;
             }
             reboot(true);
             verifyAndroidUi();
         }
+    }
+
+    static boolean restoredCheckpoint(JsonObject status) {
+        var quickBoot = object(object(object(status, "deliveries"), "android"), "quickboot");
+        return "restored".equals(text(quickBoot, "mode"));
     }
 
     private void verifyAndroidTree() throws IOException, InterruptedException {
@@ -543,6 +768,7 @@ public final class OwnedSession implements AutoCloseable {
                 if(domain.equals("restart"))verifyRestart(result,original,text(reply.response(),"operation_id"));
                 if(domain.equals("sound"))verifyPwSound(result,original,work.resolve(directory+"-context.json"));
                 if(domain.equals("powerkey"))powerKeyReceipt(result);
+                if (domain.equals("phone")) phoneReceipt(result, original.session());
                 if (!domain.equals("reboot") || "completed".equals(text(result, "status"))) {
                     uncertainMutation = false;
                     return result;
@@ -572,6 +798,7 @@ public final class OwnedSession implements AutoCloseable {
                     if(domain.equals("restart"))verifyRestart(result,original,text(record,"operation_id"));
                     if(domain.equals("sound"))verifyPwSound(result,original,work.resolve(directory+"-context.json"));
                     if(domain.equals("powerkey"))powerKeyReceipt(result);
+                    if (domain.equals("phone")) phoneReceipt(result, original.session());
                     if (domain.equals("reboot") && !"completed".equals(text(result, "status")))
                         throw new IOException("terminal reboot observation is incomplete; session retained");
                     uncertainMutation = false;
@@ -632,6 +859,7 @@ public final class OwnedSession implements AutoCloseable {
                 || !truth(cleanup, "verified") || !truth(cleanup, "supervisor_endpoint_closed")
                 || !truth(cleanup, "supervisor_lock_released")) throw new IOException("owned session cleanup unverified");
         cleanupVerified = true;
+        retainedStop = stopped.deepCopy();
     }
 
     private void save(String name, VoyemuClient.Reply reply) throws IOException {

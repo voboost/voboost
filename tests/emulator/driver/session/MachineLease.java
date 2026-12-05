@@ -25,6 +25,15 @@ public final class MachineLease implements AutoCloseable {
         this.channel = channel; this.lock = lock; this.directory = directory;
     }
 
+    public static Path configuredRoot() throws IOException {
+        String value = System.getProperty("emulatorLeaseRoot");
+        Path root = value == null ? null : Path.of(value);
+        if (root == null || !root.isAbsolute() || root.getParent() == null)
+            throw new IOException("absolute workspace emulator lease root required");
+        Files.createDirectories(root.getParent());
+        return RunFiles.directory(root);
+    }
+
     public static MachineLease acquire(Path root, Path machine) throws IOException {
         if (!root.isAbsolute() || !machine.isAbsolute()) throw new IOException("absolute lease inputs required");
         Path canonical = machine.toRealPath();

@@ -52,6 +52,31 @@ public final class NaviMoscowRaster {
             return result;
         } catch (RuntimeException malformed) { throw new IOException("malformed Navi Moscow raster", malformed); }
     }
+    public static int compareRollback(NaviRasterCapture.Frame firstOff, NaviRasterCapture.Frame enabled,
+            NaviRasterCapture.Frame lastOff) throws IOException {
+        for (NaviRasterCapture.Frame frame : new NaviRasterCapture.Frame[] {firstOff, enabled, lastOff}) {
+            frame.editor().requirePrefix("Москва");
+            var node = frame.editor().node();
+            if (!node.get("bounds").equals(node.get("clipped_bounds"))) throw invalid("clipped editor");
+        }
+        return compareRollback(firstOff.image(), rect(firstOff.editor().node().getAsJsonObject("bounds")),
+                enabled.image(), rect(enabled.editor().node().getAsJsonObject("bounds")),
+                lastOff.image(), rect(lastOff.editor().node().getAsJsonObject("bounds")));
+    }
+
+    static int compareRollback(PixelImage firstOff, int[] firstRect, PixelImage enabled, int[] enabledRect,
+            PixelImage lastOff, int[] lastRect) throws IOException {
+        compareMasks(firstOff, firstRect, lastOff, lastRect);
+        if (!java.util.Arrays.equals(firstRect, enabledRect) || !java.util.Arrays.equals(firstRect, lastRect))
+            throw invalid("editor moved during the font cycle");
+        int differences = 0;
+        for (int y = firstRect[1]; y < firstRect[1] + firstRect[3]; y++)
+            for (int x = firstRect[0]; x < firstRect[0] + firstRect[2]; x++)
+                if (ink(firstOff.pixel(x, y)) != ink(enabled.pixel(x, y))) differences++;
+        if (differences == 0) throw invalid("enabled glyph raster equals the repeated disabled raster");
+        return differences;
+    }
+
     static int compareMasks(PixelImage reference, int[] expected, PixelImage actual, int[] observed) throws IOException {
         if (expected.length != 4 || observed.length != 4 || expected[2] != observed[2] || expected[3] != observed[3])
             throw invalid("reference/current editor size differs");

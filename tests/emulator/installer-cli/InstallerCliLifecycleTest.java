@@ -24,9 +24,14 @@ import ru.voboost.tests.CaseEvidence;
 import ru.voboost.tests.GateStatus;
 import ru.voboost.tests.RunFiles;
 import ru.voboost.tests.HostProcess;
+import ru.voboost.tests.agents.AgentSettings;
+import ru.voboost.tests.agents.RuntimeObservation;
 import ru.voboost.tests.delivery.DeliveryLayout;
 import ru.voboost.tests.delivery.DeliveryManifest;
+import ru.voboost.voyemu.AdbTarget;
+import ru.voboost.voyemu.MachineLease;
 import ru.voboost.voyemu.OwnedSession;
+import ru.voboost.voyemu.UiEvidence;
 import ru.voboost.voyemu.TestConfiguration;
 import ru.voboost.voyemu.VoyemuClient;
 
@@ -83,35 +88,283 @@ class InstallerCliLifecycleTest {
     @Order(2)
     void updatesFromPreviousRelease(EmulatorPreparation prepared, EmulatorPreparation.Candidate previous)
             throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(previous != null, "Provide -PpreviousDmg for the update case");
+        if (previous == null) throw EmulatorFixture.blocked("A verified previous package is required for offline update (-PpreviousDmg).");
+        Path oldBinary = previous.app().resolve("Contents/Resources/voboost-inject");
+        Path newBinary = prepared.app.resolve("Contents/Resources/voboost-inject");
+        if (Files.mismatch(oldBinary, newBinary) == -1) {
+            throw EmulatorFixture.blocked("The previous signed package must supply a different Android inject binary for this update case.");
+        }
+        JsonObject oldCatalog = RunFiles.read(previous.app().resolve("Contents/Resources/agents.json"));
         var prior = prepared.installer(previous);
+        prior.requireAbsent();
         prior.installForLifecycle("previous");
-        prior.restartBothAndVerify();
         var current = prepared.currentInstaller();
-        current.updateVehiclePackage();
-        current.requireHealthy();
-        current.uninstallNormally("updated");
-        current.requireAbsent();
+        try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, current, "final")) {
+            var initial = runtime(prior);
+            String mode = "interface".equals(initial.startup()) ? "hidden" : "interface";
+            var configured = prior.saveNextBootStartupMode(mode);
+            var originalAgents = AgentSettings.snapshot(oldCatalog, configured);
+            current.updateVehiclePackage();
+            var after = runtime(current);
+            if (!mode.equals(after.startup()) || !originalAgents.equals(AgentSettings.snapshot(oldCatalog, after))) {
+                throw new IOException("Offline update changed the persisted startup mode or agent configuration");
+            }
+            prepared.session.verifyQnxDelivery();
+            current.verifyLogExport();
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
+    void updatesFromPreviousReleaseWithChangedAgentSelection(EmulatorPreparation prepared,
+            EmulatorPreparation.Candidate previous) throws Exception {
+        if (previous == null) throw EmulatorFixture.blocked("A verified previous package is required for offline update (-PpreviousDmg).");
+        JsonObject previousCatalog = RunFiles.read(previous.app().resolve("Contents/Resources/agents.json"));
+        requireLauncher(previousCatalog);
+        var prior = prepared.installer(previous);
+        prior.requireAbsent();
+        prior.installForLifecycle("previous");
+        var current = prepared.currentInstaller();
+        try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, current, "final")) {
+            prior.restartBothAndVerify();
+            RuntimeObservation before = changeLauncherSelection(prior, previousCatalog);
+            current.updateVehiclePackage();
+            RuntimeObservation after = runtime(current);
+            if (!AgentSettings.snapshot(previousCatalog, before).equals(AgentSettings.snapshot(previousCatalog, after))
+                    || !before.startup().equals(after.startup())) {
+                throw new IOException("Offline update changed the saved agent configuration or startup mode");
+            }
+            prepared.session.verifyQnxDelivery();
+            current.verifyLogExport();
+        }
     }
 
     @Test
     @Tag("emulator-workflow")
     @Order(2)
     void updatesAcrossDisconnectedInstaller(EmulatorPreparation prepared, EmulatorPreparation.Candidate previous) throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(previous != null, "Provide -PpreviousDmg for the update case");
+        JsonObject previousCatalog = requireSystemUpdatePredecessor(prepared, previous);
         var prior = prepared.installer(previous); prior.installForLifecycle("previous"); prior.restartBothAndVerify();
-        var current = prepared.currentInstaller(); current.updateAcrossClientDisconnect(false);
+        changeLauncherSelection(prior, previousCatalog);
+        var current = prepared.currentInstaller();
+        current.updateAcrossClientDisconnect(false, prior, previousCatalog);
         current.uninstallNormally("updated"); current.requireAbsent();
+    }
+
+    private static JsonObject requireSystemUpdatePredecessor(EmulatorPreparation prepared,
+            EmulatorPreparation.Candidate previous) throws Exception {
+        if (previous == null) throw EmulatorFixture.blocked("A verified previous package that exercises system activation is required (-PpreviousDmg).");
+        Path previousResources = previous.app().resolve("Contents/Resources");
+        Path currentResources = prepared.app.resolve("Contents/Resources");
+        if (Files.mismatch(previousResources.resolve("voboost.rc"), currentResources.resolve("voboost.rc")) == -1
+                && Files.mismatch(previousResources.resolve("voboost-selinux"), currentResources.resolve("voboost-selinux")) == -1) {
+            throw EmulatorFixture.blocked("The previous package must differ in startup files or SELinux to reach the selected interruption boundary.");
+        }
+        JsonObject previousCatalog = RunFiles.read(previousResources.resolve("agents.json"));
+        requireLauncher(previousCatalog);
+        return previousCatalog;
     }
 
     @Test
     @Tag("emulator-workflow")
     @Order(2)
-    void reappliesAcrossDisconnectedInstaller(EmulatorPreparation prepared, EmulatorPreparation.Candidate previous) throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(previous != null, "Provide -PpreviousDmg for the reapply case");
-        var prior = prepared.installer(previous); prior.installForLifecycle("previous"); prior.restartBothAndVerify();
-        var current = prepared.currentInstaller(); current.updateAcrossClientDisconnect(true);
-        current.uninstallNormally("updated"); current.requireAbsent();
+    void reappliesAcrossDisconnectedInstaller(EmulatorPreparation prepared) throws Exception {
+        requireLauncher(prepared.catalog);
+        var current = prepared.currentInstaller();
+        current.installForLifecycle("first");
+        try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, current, "updated")) {
+            current.restartBothAndVerify();
+            changeLauncherSelection(current, prepared.catalog);
+            current.updateAcrossClientDisconnect(true, current, prepared.catalog);
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
+    void exportsVerifiedLogsFromInstalledProduct(EmulatorPreparation prepared) throws Exception {
+        var installer = prepared.currentInstaller();
+        installer.requireAbsent();
+        installer.installForLifecycle("first");
+        try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, installer, "final")) {
+            System.out.println("Packaged CLI read evidence: " + installer.verifyRepeatedStatusAndObservation());
+            installer.verifyLogExport();
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
+    void reappliesCurrentPackageAndPreservesSettings(EmulatorPreparation prepared) throws Exception {
+        String agent = "launcher";
+        requireLauncher(prepared.catalog);
+        var installer = prepared.currentInstaller();
+        installer.requireAbsent();
+        installer.installForLifecycle("first");
+        try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, installer, "final")) {
+            RuntimeObservation before = changeLauncherSelection(installer, prepared.catalog);
+            JsonObject expected = AgentSettings.snapshot(prepared.catalog, before);
+            Path reapply = installer.reapplyVehiclePackage();
+            RuntimeObservation after = runtime(installer);
+            JsonObject observed = AgentSettings.snapshot(prepared.catalog, after);
+            if (!expected.equals(observed) || !before.startup().equals(after.startup())) {
+                throw new IOException("Reapplication changed the saved agent configuration or startup mode");
+            }
+            prepared.session.verifyQnxDelivery();
+            JsonObject evidence = new JsonObject();
+            evidence.addProperty("changedAgent", agent);
+            evidence.addProperty("configuredRevision", before.revision());
+            evidence.addProperty("afterRevision", after.revision());
+            evidence.add("before", expected);
+            evidence.add("after", observed);
+            evidence.addProperty("startupMode", after.startup());
+            evidence.addProperty("reapply", reapply.toString());
+            RunFiles.write(Files.createTempFile(prepared.work, "same-package-reapply-", ".json"), evidence);
+        }
+    }
+
+    private static void cleanCompletedFixture(EmulatorPreparation prepared, InstallerDriver installer,
+            String phase) throws Exception {
+        if (prepared.run.pending() != null) {
+            throw new IOException("Cannot clean a fixture while its product operation is unresolved");
+        }
+        installer.uninstallNormally(phase);
+        installer.requireAbsent();
+    }
+
+    private static void requireLauncher(JsonObject catalog) throws IOException {
+        if (!AgentSettings.checkboxes(catalog).containsKey("launcher")) {
+            throw EmulatorFixture.blocked("The installed package fixture must expose the stable Launcher checkbox.");
+        }
+    }
+
+    private static RuntimeObservation runtime(InstallerDriver installer) throws Exception {
+        return installer.observeRuntime(installer.status().get("activeGeneration").getAsString());
+    }
+
+    private static RuntimeObservation changeLauncherSelection(InstallerDriver installer, JsonObject catalog) throws Exception {
+        String agent = "launcher";
+        RuntimeObservation original = runtime(installer);
+        boolean enabled = !original.desired(agent);
+        JsonObject selection = new JsonObject();
+        selection.addProperty(agent, enabled);
+        installer.restoreAgentSelection(catalog, selection);
+        RuntimeObservation changed = runtime(installer);
+        JsonObject expected = AgentSettings.transition(catalog, AgentSettings.snapshot(catalog, original), agent, enabled);
+        if (!expected.equals(AgentSettings.snapshot(catalog, changed)) || original.revision().equals(changed.revision())) {
+            throw new IOException("A real persisted Launcher setting change is required");
+        }
+        return changed;
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(4)
+    void installsAcrossAdbTransportLoss(EmulatorPreparation prepared) throws Exception {
+        var installer = prepared.currentInstaller();
+        try {
+            System.out.println("Install ADB loss evidence: " + installer.installAcrossAdbTransportLoss());
+        } catch (AdbTarget.Unavailable | UiEvidence.Unavailable unavailable) {
+            throw EmulatorFixture.blocked(unavailable.getMessage());
+        }
+        cleanCompletedFixture(prepared, installer, "final");
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(4)
+    void uninstallsAcrossAdbTransportLoss(EmulatorPreparation prepared) throws Exception {
+        var installer = prepared.currentInstaller();
+        installer.installForLifecycle("first");
+        try {
+            System.out.println("Uninstall ADB loss evidence: " + installer.uninstallAcrossAdbTransportLoss());
+        } catch (AdbTarget.Unavailable | UiEvidence.Unavailable unavailable) {
+            cleanCompletedFixture(prepared, installer, "final");
+            throw EmulatorFixture.blocked(unavailable.getMessage());
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(4)
+    void updatesAcrossAdbTransportLoss(EmulatorPreparation prepared, EmulatorPreparation.Candidate previous) throws Exception {
+        JsonObject previousCatalog = requireSystemUpdatePredecessor(prepared, previous);
+        var prior = prepared.installer(previous);
+        prior.installForLifecycle("previous");
+        var current = prepared.currentInstaller();
+        try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, current, "final")) {
+            prior.restartBothAndVerify();
+            changeLauncherSelection(prior, previousCatalog);
+            System.out.println("Update ADB loss evidence: " + current.updateAcrossAdbTransportLoss(prior, previousCatalog));
+        } catch (AdbTarget.Unavailable | UiEvidence.Unavailable unavailable) {
+            if (unavailable.getSuppressed().length != 0) throw unavailable;
+            throw EmulatorFixture.blocked(unavailable.getMessage());
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(4)
+    void rollsBackFailedMixedUpdate() {
+        throw EmulatorFixture.blocked("Verified predecessor and mixed APK/native update packages plus a bounded post-admission activation failure are required. Prove recovery of the prior signed APK, system files and saved settings.");
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(3)
+    void uninstallsFromOemSettingsOnAnInstalledProduct(EmulatorPreparation prepared) throws Exception {
+        var installer = prepared.currentInstaller();
+        installer.requireAbsent();
+        installer.installForLifecycle("first");
+        try {
+            installer.uninstallFromSettings();
+            installer.requireAbsent();
+        } catch (Exception | AssertionError failure) {
+            if (prepared.run.pending() == null) {
+                try { cleanCompletedFixture(prepared, installer, "final"); }
+                catch (Exception cleanup) { failure.addSuppressed(cleanup); }
+            }
+            throw failure;
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
+    void installsClusterAfterInstallerDisconnects(EmulatorPreparation prepared) throws Exception {
+        var installer = prepared.currentInstaller();
+        installer.installAcrossClientDisconnect();
+        installer.requireHealthy();
+        installer.uninstallNormally("final");
+        installer.requireAbsent();
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
+    void restoresInstalledPackage(EmulatorPreparation prepared) throws Exception {
+        var installer = prepared.currentInstaller();
+        installer.requireAbsent();
+        installer.installForLifecycle("first");
+        try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, installer, "final")) {
+            installer.restoreInstalledPackage(prepared.catalog);
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
+    void reinstallsAfterInterruptedClusterRemoval(EmulatorPreparation prepared) throws Exception {
+        var installer = prepared.currentInstaller();
+        installer.installForLifecycle("first");
+        installer.requireHealthy();
+        installer.uninstallAcrossClientDisconnect();
+        installer.installForLifecycle("second");
+        installer.requireHealthy();
+        prepared.session.verifyQnxDelivery();
+        installer.uninstallNormally("final");
+        installer.requireAbsent();
     }
 
     /** Packaged reinstall smoke test with signed input bytes and live package registration. */
@@ -120,7 +373,7 @@ class InstallerCliLifecycleTest {
     @Order(3)
     void reinstallsOverPreviousResourceRelease(EmulatorPreparation prepared, EmulatorPreparation.Candidate previous)
             throws Exception {
-        if (previous == null) throw new IOException("Provide -PpreviousDmg for the clean reinstall case");
+        if (previous == null) throw EmulatorFixture.blocked("A verified previous package is required for clean reinstall (-PpreviousDmg).");
         Path priorResources = previous.app().resolve("Contents/Resources");
         Path currentResources = prepared.app.resolve("Contents/Resources");
         var currentArtifacts = DeliveryManifest.verify(currentResources.resolve("voboost.json")).artifacts();
@@ -134,7 +387,7 @@ class InstallerCliLifecycleTest {
                     changedOverlays.add(old.packageName());
             }
         }
-        if (changedOverlays.isEmpty()) throw new IOException("Both fixtures must deliver a common resource APK with different bytes");
+        if (changedOverlays.isEmpty()) throw EmulatorFixture.blocked("Both packages must deliver a common resource APK with different bytes.");
 
         var current = prepared.currentInstaller();
         current.requireAbsent();
@@ -149,7 +402,7 @@ class InstallerCliLifecycleTest {
         current.observeCompletedInstalledOperation();
         current.requireOneRegisteredResource(Set.of(overlay));
         prepared.session.verifyQnxDelivery();
-        current.uninstall("final");
+        current.uninstallNormally("final");
         current.requireAbsent();
     }
 
@@ -159,18 +412,15 @@ class InstallerCliLifecycleTest {
         if (prepared != null) {
             var installer = prepared.installer;
             installer.installForLifecycle("first");
-            installer.requireHealthy();
-            installer.uninstallNormally("cycle");
-            installer.requireAbsent();
+            try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, installer, "cycle")) {
+                installer.verifyInstalledLauncher();
+            }
             installer.installForLifecycle("second");
-            installer.rebootAndVerify();
-            installer.requireHealthy();
-            installer.uninstallFromSettings();
-            installer.requireAbsent();
-            installer.installForLifecycle("after-settings");
-            installer.requireHealthy();
-            installer.uninstallNormally("final");
-            installer.requireAbsent();
+            try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, installer, "final")) {
+                installer.verifyInstalledLauncher();
+                installer.rebootAndVerify();
+                installer.requireHealthy();
+            }
             return;
         }
         TestConfiguration config = TestConfiguration.fromSystemProperties();
@@ -236,8 +486,9 @@ class InstallerCliLifecycleTest {
             String profile = config.profile(), scenario = config.scenario();
             Path ownedWork = ru.voboost.tests.RunFiles.directory(work.resolve("session"));
             VoyemuClient client = VoyemuClient.process(config.voyemu(), ownedWork);
-            try (ProductRun run = resume ? ProductRun.resume(root.resolve("machine-locks"), machine, work)
-                    : ProductRun.open(root.resolve("machine-locks"), machine, work)) {
+            Path locks = MachineLease.configuredRoot();
+            try (ProductRun run = resume ? ProductRun.resume(locks, machine, work)
+                    : ProductRun.open(locks, machine, work, root)) {
                 OwnedSession owned;
                 if (resume) {
                     owned = run.resumeSession(client, profile);
@@ -432,13 +683,17 @@ class InstallerCliLifecycleTest {
                             for(int number:List.of(20,21)){Path layout=driver.verifySettingsLayout(candidateCatalog,number);report.addProperty("settingsLayout"+number,layout.toString());recordFunctionalSource(number,layout);}
                             Path descriptions=driver.verifyStartupDescriptions(candidateCatalog);report.addProperty("startupDescriptionsEvidence",descriptions.toString());recordFunctionalSource(23,descriptions);
                             report.addProperty("i18nSuiteRestoration",driver.finishI18nSuite(candidateCatalog).toString());
-                            Path hidden=driver.verifyHiddenStartup(candidateCatalog,ru.voboost.tests.agents.HiddenTargets.defaultEnabledFixture(candidateCatalog));report.addProperty("hiddenStartupEvidence",hidden.toString());
+                            driver.configureVehicleOnly(candidateCatalog);
+                            Path hidden = driver.verifyHiddenStartup(candidateCatalog, Set.of(
+                                    "vehicle-drive-pedestrian-warning", "vehicle-drive-forced-ev"));
+                            report.addProperty("hiddenStartupEvidence", hidden.toString());
                             Path none=driver.verifyNoneStartup();report.addProperty("noneStartupEvidence",none.toString());
                             if(!completed(work,ProductRun.Kind.REBOOT,null))driver.rebootAndVerify();
                             Path removed=driver.uninstallFromSettings();report.addProperty("settingsUninstallEvidence",removed.toString());
                             guiOwnershipRetained=true;
                             var gui=ru.voboost.tests.installer.gui.GuiScenario.execute(input("guiLauncher"),input("guiObserver"),app,driver,run,owned,work.resolve("native-gui"));
-                            report.addProperty("G01",gui.connected().toString());report.addProperty("G02",gui.installed().toString());report.addProperty("G02Reopened",gui.reopened().toString());report.addProperty("G06",gui.removed().toString());guiOwnershipRetained=false;
+                            report.addProperty("G01",gui.connected().toString());report.addProperty("G02",gui.installed().toString());report.addProperty("G02Reopened",gui.reopened().toString());report.addProperty("G06",gui.removed().toString());
+                            report.addProperty("G03", gui.startupMode().toString());report.addProperty("G05", gui.restored().toString());guiOwnershipRetained=false;
                             Path boots=driver.terminalBootEvidence();report.addProperty("everyGuestBootEvidence",boots.toString());SourceCaseEvidence.record(26,boots);
                             if(System.getProperty("checkRunId")!=null) {
                                 var currentCases=AcceptancePlan.parse(functionalPlan,RunFiles.read(catalogFile)).cases();var registered=new java.util.HashSet<AcceptancePlan.Key>();for(var specification:currentCases)if(specification.registered())registered.add(specification.key());

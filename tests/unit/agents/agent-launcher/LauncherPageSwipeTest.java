@@ -38,6 +38,24 @@ class LauncherPageSwipeTest {
         JsonObject request=RunFiles.parse(client.pageLauncher("c".repeat(32),"profile",SESSION,grid(ui()),true).json());request.getAsJsonArray("points").get(5).getAsJsonObject().addProperty("x",1000);
         assertThrows(IllegalArgumentException.class,()->LauncherPageSwipe.validate(request));
     }
+    @Test void pageInputReobservesTheSameDefaultOrAttachedSource() throws Exception {
+        var client = new VoyemuClient((bytes, timeout) -> { throw new AssertionError("builder cannot dispatch"); });
+        var defaultUi = ui();
+        var defaultSurface = defaultUi.getAsJsonArray("screens").get(0).getAsJsonObject();
+        defaultSurface.addProperty("scope", "api28_default_display");
+        var defaultRequest = RunFiles.parse(client.pageLauncher("c".repeat(32), "profile", SESSION, grid(defaultUi), true).json());
+        assertFalse(defaultRequest.has("scope"));
+        LauncherPageSwipe.validate(defaultRequest);
+
+        var attachedUi = defaultUi.deepCopy();
+        attachedUi.getAsJsonArray("screens").get(0).getAsJsonObject().addProperty("scope", "all_attached");
+        var attachedRequest = RunFiles.parse(client.pageLauncher("d".repeat(32), "profile", SESSION, grid(attachedUi), true).json());
+        assertEquals("all_attached", attachedRequest.get("scope").getAsString());
+        LauncherPageSwipe.validate(attachedRequest);
+
+        attachedRequest.addProperty("scope", "interactive");
+        assertThrows(IllegalArgumentException.class, () -> LauncherPageSwipe.validate(attachedRequest));
+    }
     @Test void retainedPageMovementOnlyAllowsExplicitReadOnlyLookup()throws Exception {
         AtomicInteger reads=new AtomicInteger();VoyemuClient client=new VoyemuClient((bytes,timeout)->{assertEquals("operation.get",RunFiles.parse(bytes).get("op").getAsString());reads.incrementAndGet();return new VoyemuClient.ProcessResult(1,false,"","unavailable");});
         var original=client.pageLauncher("c".repeat(32),"profile",SESSION,grid(ui()),true);String scope="session:"+SESSION.id();Path path=Files.createDirectory(directory.resolve("journal"));

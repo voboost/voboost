@@ -120,6 +120,27 @@ class DaemonRuntimeObservationTest {
         runtimeFile(input).getAsJsonObject("data").getAsJsonArray("injections").get(0).getAsJsonObject().addProperty("state", "waiting");
         assertThrows(IOException.class, () -> RuntimeObservation.read(input, IDENTITY).requireDeferredFrom(before));
     }
+    @Test void deferredStartupCannotChangeSavedAgentOptionsOrSectionState() throws Exception {
+        JsonObject input = observation();
+        JsonObject config = input.getAsJsonObject("data").getAsJsonObject("files")
+                .getAsJsonObject("config").getAsJsonObject("data");
+        config.addProperty("startup", "interface");
+        config.add("groups", RunFiles.parse("{\"interface\":true}"));
+        JsonObject options = config.getAsJsonObject("agents").getAsJsonObject("launcher").getAsJsonObject("options");
+        options.addProperty("grid", 6);
+        runtimeFile(input).getAsJsonObject("data").addProperty("startupMode", "interface");
+        runtimeFile(input).getAsJsonObject("data").getAsJsonArray("injections").get(0)
+                .getAsJsonObject().addProperty("lifecycleGeneration", 123);
+        var before = RuntimeObservation.read(input, IDENTITY);
+        config.addProperty("startup", "hidden");
+        RuntimeObservation.read(input, IDENTITY).requireDeferredFrom(before);
+
+        options.addProperty("grid", 5);
+        assertThrows(IOException.class, () -> RuntimeObservation.read(input, IDENTITY).requireDeferredFrom(before));
+        options.addProperty("grid", 6);
+        config.getAsJsonObject("groups").addProperty("interface", false);
+        assertThrows(IOException.class, () -> RuntimeObservation.read(input, IDENTITY).requireDeferredFrom(before));
+    }
     @Test void rejectsDuplicateTargetRowsAndUnboundedPublisherIdentity() throws Exception {
         JsonObject duplicate = observation(); var rows = runtimeFile(duplicate).getAsJsonObject("data").getAsJsonArray("injections");
         rows.add(rows.get(0).deepCopy());
