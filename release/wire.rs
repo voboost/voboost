@@ -80,6 +80,14 @@ enum StartupMode {
     None,
 }
 
+/// Operator admission of new injection and rebind workers for the running boot.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum InjectionAdmission {
+    Open,
+    Paused,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum DaemonStatus {
@@ -148,6 +156,7 @@ struct StatusDocument {
     catalog_sha256: String,
     startup_mode: StartupMode,
     state: String,
+    injection_admission: InjectionAdmission,
     killed: bool,
     panic: bool,
     injections: Vec<StatusInjection>,
@@ -308,6 +317,7 @@ fn fixtures() -> Result<Vec<Fixture>> {
         catalog_sha256: CATALOG_SHA256.into(),
         startup_mode,
         state: "ready".into(),
+        injection_admission: InjectionAdmission::Open,
         killed,
         panic: false,
         injections: vec![StatusInjection {
@@ -507,6 +517,7 @@ mod tests {
             parse_canonical_json::<StatusDocument>(fixture(&fixtures, "status-interface.json"))
                 .unwrap();
         assert_eq!(interface.startup_mode, StartupMode::Interface);
+        assert_eq!(interface.injection_admission, InjectionAdmission::Open);
         assert!(!interface.killed);
         let none =
             parse_canonical_json::<StatusDocument>(fixture(&fixtures, "status-none.json")).unwrap();
