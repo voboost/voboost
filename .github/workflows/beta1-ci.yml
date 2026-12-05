@@ -23,6 +23,12 @@ concurrency:
   group: beta1-ci-${{ inputs.product_sha }}-${{ inputs.app_sha }}-${{ inputs.agents_sha }}-${{ inputs.inject_sha }}-${{ inputs.installer_sha }}-${{ inputs.logo_sha }}-${{ inputs.codestyle_sha }}
   cancel-in-progress: false
 
+# Every committed package-lock.json resolves tarballs through a private registry host that the
+# runner cannot reach. Let npm serve those exact locked URLs from the default public registry
+# instead; versions and integrity hashes in each lockfile stay authoritative.
+env:
+  npm_config_replace_registry_host: always
+
 jobs:
   admission:
     runs-on: ubuntu-24.04
