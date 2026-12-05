@@ -123,6 +123,11 @@ fn run(arguments: Vec<String>) -> Result<()> {
             exact_arity(&arguments, 3)?;
             publish::verify_uninstall_signer(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
         }
+        "verify-release-inject-profile" => {
+            exact_arity(&arguments, 2)?;
+            verify::verify_release_inject_profile(Path::new(&arguments[1]))?;
+            println!("release injection profile: test-only fault capability absent");
+        }
         "verify-native-executable" => {
             exact_arity(&arguments, 4)?;
             publish::verify_native_executable(
@@ -313,6 +318,7 @@ verify-file <raw-public-key> <input> <raw-signature>\n\n\
 sign-native-executable <daemon|inject|install|restore|uninstall|selinux> <raw-private-key> <unsigned-elf> <signed-elf> [verified-apk]\n\
 verify-uninstall-signer <signed-uninstaller> <verified-apk>\n\n\
 verify-native-executable <daemon|inject|install|restore|uninstall|selinux> <raw-public-key> <signed-elf>\n\
+verify-release-inject-profile <voboost-inject-elf>\n\
 verify-embedded-root <raw-public-key> <signed-native-elf>\n\
 verify-apk-product-root <signed-apk> <raw-product-public-key>\n\
 verify-binary-embedded-root <raw-public-key> <consumer-binary> <expected-count>\n\

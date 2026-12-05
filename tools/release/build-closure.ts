@@ -960,6 +960,7 @@ async function buildClosureReserved(
 
     // 11. Profile verified against the actual bytes.
     verifyProfileMarkers(config.profile, (file) => readFileSync(join(closure, file)));
+    await releaseCli(product, "verify-release-inject-profile", [join(closure, "voboost-inject")]);
     await releaseCli(product, "verify-uninstall-signer", [
       join(closure, "voboost-uninstall"),
       join(closure, "voboost-app.apk"),
