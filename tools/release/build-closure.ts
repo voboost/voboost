@@ -185,9 +185,9 @@ export function agentBuildArguments(config: BuildClosureConfig, qnxAgents: strin
 }
 
 // JSON preserves paths containing spaces as individual Java arguments.
-export function qnxJavaBuildArguments(kind: "product" | "runtime" | "module" | "pw-module", arguments_: string[], llvmBin: string): string[] {
-  const task = kind === "pw-module" ? "runQnxPwModuleBuild" : kind === "product" ? "runQnxProductBuild" : kind === "runtime" ? "runQnxRuntimeBuild" : "runQnxNativeModuleBuild";
-  const property = kind === "pw-module" ? "qnxPwModuleArguments" : kind === "product" ? "qnxProductArguments" : kind === "runtime" ? "qnxRuntimeArguments" : "qnxModuleArguments";
+export function qnxJavaBuildArguments(kind: "product" | "runtime" | "module" | "pw-module" | "minimalist-module", arguments_: string[], llvmBin: string): string[] {
+  const task = kind === "minimalist-module" ? "runQnxMinimalistModuleBuild" : kind === "pw-module" ? "runQnxPwModuleBuild" : kind === "product" ? "runQnxProductBuild" : kind === "runtime" ? "runQnxRuntimeBuild" : "runQnxNativeModuleBuild";
+  const property = kind === "minimalist-module" ? "qnxMinimalistModuleArguments" : kind === "pw-module" ? "qnxPwModuleArguments" : kind === "product" ? "qnxProductArguments" : kind === "runtime" ? "qnxRuntimeArguments" : "qnxModuleArguments";
   return [task, "--no-daemon", "--console=plain", "-P" + property + "=" + JSON.stringify(arguments_), `-PvoboostI18nLlvmBin=${llvmBin}`];
 }
 
@@ -598,6 +598,10 @@ export async function buildClosure(rawConfig: unknown): Promise<void> {
   const app = repositoryDirectory(workspaceRoot, config, "app");
   const agents = repositoryDirectory(workspaceRoot, config, "agents");
   const inject = repositoryDirectory(workspaceRoot, config, "inject");
+  // release/Cargo.toml resolves its path dependency from the product checkout.
+  const cargoInject = join(dirname(realpathSync(product)), "voboost-inject");
+  if (realpathSync(cargoInject) !== realpathSync(inject))
+    failBuild("release CLI Cargo dependency does not use the selected Inject checkout");
   const output = resolve(config.output);
   const authority = config.authorityDir;
 
@@ -611,20 +615,41 @@ export async function buildClosure(rawConfig: unknown): Promise<void> {
     authority: [authority],
     toolchains: [config.androidSdkRoot, config.androidNdkHome],
   });
-  validateAuthorityLayout(authority);
-  // CI uses the audited metadata-only link interface; originals are optional local verification.
-  for (const path of Object.values(config.qnxLibraries ?? {})) {
-    if (!lstatSync(path).isFile()) failBuild(`QNX library input must be a regular file: ${path}`);
-  }
-  validateToolchain(config);
-  const llvmBin = resolveNdkLlvmBin(config.androidNdkHome);
-  await requireCommands(PRODUCTION_HOST_COMMANDS);
-  const toolchain = await captureToolchainIdentity(config);
+  // These producers write fixed paths inside their checkouts. Keep the
+  // markers in per-worktree Git metadata so clean builds cannot erase them
+  // and path aliases still reserve the same checkout.
+  const checkoutMarkers = await Promise.all([app, agents, inject].map(async (directory) => {
+    const gitDirectory = (await gitText(directory, ["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
+    return join(realpathSync(gitDirectory), "voboost-closure-build.owner");
+  }));
+  const claimed: string[] = [];
+  let outputReservation: ReturnType<typeof reserveOutput> | undefined;
 
-  const reservation = reserveOutput(output, "build-closure");
-  // Everything after acquiring the reservation lives inside try/finally so an
-  // early refusal (staging collision, mkdir failure) releases the lease.
   try {
+    for (const marker of new Set(checkoutMarkers)) {
+      try {
+        writeFileSync(marker, `${process.pid}:build-closure ${output}\n`, { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        // A detached producer can outlive its parent. Only the operator can
+        // clear an interrupted build after verifying all children stopped.
+        if ((error as NodeJS.ErrnoException).code === "EEXIST")
+          failBuild(`producer checkout is reserved: ${marker}. After an interruption, confirm the build and its child processes have stopped before removing this marker.`);
+        throw error;
+      }
+      claimed.push(marker);
+    }
+
+    validateAuthorityLayout(authority);
+    // CI uses the audited metadata-only link interface; originals are optional local verification.
+    for (const path of Object.values(config.qnxLibraries ?? {})) {
+      if (!lstatSync(path).isFile()) failBuild(`QNX library input must be a regular file: ${path}`);
+    }
+    validateToolchain(config);
+    const llvmBin = resolveNdkLlvmBin(config.androidNdkHome);
+    await requireCommands(PRODUCTION_HOST_COMMANDS);
+    const toolchain = await captureToolchainIdentity(config);
+
+    outputReservation = reserveOutput(output, "build-closure");
     await buildClosureReserved(
       config,
       workspaceRoot,
@@ -632,7 +657,8 @@ export async function buildClosure(rawConfig: unknown): Promise<void> {
       { product, app, agents, inject, authority, toolchain, llvmBin },
     );
   } finally {
-    reservation.release();
+    outputReservation?.release();
+    for (const marker of claimed) rmSync(marker, { force: true });
   }
 }
 
@@ -710,7 +736,7 @@ async function buildClosureReserved(
         ANDROID_NDK_HOME: config.androidNdkHome, JAVA_HOME: process.env.JAVA_HOME ?? "" },
     });
 
-    // 4. Native build with explicit role/public-root/certificate inputs.
+    // 4. Native build with explicit role and public root inputs.
     await runProcess("make", ["-C", inject, "build-android"], {
       timeoutMs: COMPONENT_BUILD_TIMEOUT_MS,
       env: {
@@ -718,7 +744,6 @@ async function buildClosureReserved(
         RELEASE_CATALOG_PUBLIC_KEY_PEM: join(authority, "product.pem"),
         NATIVE_EXECUTABLE_PUBLIC_KEY_PEM: join(authority, "native-executable.pem"),
         RESTORE_PUBLIC_KEY_PEM: join(authority, "restore.pem"),
-        ANDROID_CERT_SHA256: certSha,
         ANDROID_NDK_HOME: config.androidNdkHome,
         NDK_HOME: config.androidNdkHome,
         NATIVE_REGISTRY: join(agents, "build", "native", "registry.rs"),
@@ -756,6 +781,11 @@ async function buildClosureReserved(
         cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
       });
     }
+    await runProcess(join(agents, "gradlew"), qnxJavaBuildArguments("minimalist-module", [
+      "--agents", agents, "--inject", inject, "--sdk", join(qnxNative, "sdk-v3"),
+      "--ndk", config.androidNdkHome, "--output", qnxAgents], llvmBin), {
+      cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
+    });
     // Compile the inert locale module from current sources; runtime admission remains capability-gated.
     await runProcess(join(agents, "gradlew"), qnxJavaBuildArguments("module", [
       "--agents", agents, "--inject", inject, "--sdk", join(qnxNative, "sdk-v3"),
@@ -839,22 +869,7 @@ async function buildClosureReserved(
       join(closure, "agents.json.sig"),
     ]);
 
-    // 8. Stage and role-sign the native artifacts.
-    for (const file of NON_ELF_FILES) cpSync(join(nativeUnsigned, file), join(closure, file));
-    for (const [role, file] of NATIVE_ROLES) {
-      await releaseCli(product, "sign-native-executable", [
-        role,
-        join(authority, "native-executable.key"),
-        join(nativeUnsigned, file),
-        join(closure, file),
-      ]);
-    }
-    for (const file of ["voboost-cluster-startup.sh", "libvoboost-cluster-inject.so"])
-      cpSync(join(qnxNative, file), join(closure, file));
-    await releaseCli(product, "sign-native-executable", ["daemon", join(authority, "native-executable.key"),
-      join(qnxNative, "voboost-cluster-daemon"), join(closure, "voboost-cluster-daemon")]);
-
-    // 9. Independent verification of the actual APK bytes.
+    // 8. Independent verification of the actual APK bytes.
     const apkEvidencePath = join(work, "apk-evidence.json");
     await releaseCli(product, "inspect-apk", [
       identity.resolvedPath,
@@ -871,6 +886,22 @@ async function buildClosureReserved(
       join(closure, "voboost-app.apk"),
       join(authority, "product.pub"),
     ]);
+
+    // 9. Stage and role-sign the native artifacts.
+    for (const file of NON_ELF_FILES) cpSync(join(nativeUnsigned, file), join(closure, file));
+    for (const [role, file] of NATIVE_ROLES) {
+      await releaseCli(product, "sign-native-executable", [
+        role,
+        join(authority, "native-executable.key"),
+        join(nativeUnsigned, file),
+        join(closure, file),
+        ...(role === "uninstall" ? [join(closure, "voboost-app.apk")] : []),
+      ]);
+    }
+    for (const file of ["voboost-cluster-startup.sh", "libvoboost-cluster-inject.so"])
+      cpSync(join(qnxNative, file), join(closure, file));
+    await releaseCli(product, "sign-native-executable", ["daemon", join(authority, "native-executable.key"),
+      join(qnxNative, "voboost-cluster-daemon"), join(closure, "voboost-cluster-daemon")]);
 
     // 10. Compose, sign, verify — through the Rust authority.
     await releaseCli(product, "produce-restore", [
@@ -953,12 +984,10 @@ async function buildClosureReserved(
 
     // 11. Profile verified against the actual bytes.
     verifyProfileMarkers(config.profile, (file) => readFileSync(join(closure, file)));
-    if (
-      !readFileSync(join(closure, "voboost-uninstall")).includes(
-        Buffer.from(`VOBOOST-ANDROID-CERT-SHA256:${certSha}`, "latin1"),
-      )
-    )
-      failBuild("signed Uninstall does not embed the APK certificate");
+    await releaseCli(product, "verify-uninstall-signer", [
+      join(closure, "voboost-uninstall"),
+      join(closure, "voboost-app.apk"),
+    ]);
     if (readFileSync(join(closure, "voboost.rc")).equals(readFileSync(join(inject, "config/voboost.rc"))) === false)
       failBuild("closure voboost.rc differs from voboost-inject/config/voboost.rc");
 

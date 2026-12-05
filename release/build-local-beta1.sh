@@ -73,19 +73,16 @@ VOBOOST_AGENT_CATALOG_PUBLIC_KEY_PEM="$keys/agent-catalog.pem" \
 VOBOOST_RELEASE_CATALOG_PUBLIC_KEY_PEM="$keys/product.pem" \
 VOBOOST_NATIVE_EXECUTABLE_PUBLIC_KEY_PEM="$keys/native-executable.pem" \
 VOBOOST_RESTORE_PUBLIC_KEY_PEM="$keys/restore.pem" \
-VOBOOST_ANDROID_CERT_SHA256="$android_certificate" \
     make -C "$inject" build-android \
         AGENT_CATALOG_PUBLIC_KEY_PEM="$keys/agent-catalog.pem" \
         RELEASE_CATALOG_PUBLIC_KEY_PEM="$keys/product.pem" \
         NATIVE_EXECUTABLE_PUBLIC_KEY_PEM="$keys/native-executable.pem" \
         RESTORE_PUBLIC_KEY_PEM="$keys/restore.pem" \
-        ANDROID_CERT_SHA256="$android_certificate" \
         NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_SDK_ROOT/ndk/29.0.14206865}"
 VOBOOST_AGENT_CATALOG_PUBLIC_KEY_PEM="$keys/agent-catalog.pem" \
 VOBOOST_RELEASE_CATALOG_PUBLIC_KEY_PEM="$keys/product.pem" \
 VOBOOST_NATIVE_EXECUTABLE_PUBLIC_KEY_PEM="$keys/native-executable.pem" \
 VOBOOST_RESTORE_PUBLIC_KEY_PEM="$keys/restore.pem" \
-VOBOOST_ANDROID_CERT_SHA256="$android_certificate" \
     "$inject/tools/prepare-beta1-unsigned.sh" "$work/native-unsigned"
 
 for file in voboost.rc libimplant-arm64-v8a.so libimplant-armeabi-v7a.so; do
@@ -93,7 +90,12 @@ for file in voboost.rc libimplant-arm64-v8a.so libimplant-armeabi-v7a.so; do
 done
 for pair in daemon:voboost-daemon install:voboost-install restore:voboost-restore uninstall:voboost-uninstall selinux:voboost-selinux; do
     role=${pair%%:*}; file=${pair#*:}
-    "${release_cli[@]}" sign-native-executable "$role" "$keys/native-executable.key" "$work/native-unsigned/$file" "$work/closure/$file"
+    args=()
+    if [[ "$role" == uninstall ]]; then
+        "$android_tools/apksigner" verify "$work/closure/voboost-app.apk"
+        args=("$work/closure/voboost-app.apk")
+    fi
+    "${release_cli[@]}" sign-native-executable "$role" "$keys/native-executable.key" "$work/native-unsigned/$file" "$work/closure/$file" "${args[@]}"
 done
 
 "${release_cli[@]}" inspect-apk "$definition" "$work/closure" "$ANDROID_SDK_ROOT" "$work/apk-evidence.json"

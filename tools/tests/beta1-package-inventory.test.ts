@@ -58,10 +58,20 @@ test("build config checks audited QNX interfaces without private OEM inputs", ()
   const validation = source.indexOf("Validate audited QNX link interfaces before signing authority is materialized");
   assert.ok(validation > 0 && validation < source.indexOf("Admit and materialize CI-only beta signing authority"));
   const gate = source.slice(validation, source.indexOf("      - name:", validation + 1));
-  assert.ok(gate.includes("(cd voboost-agents && ./gradlew verifyQnxLinkInterfaces --offline --no-daemon --console=plain)"));
+  assert.ok(gate.includes("(cd voboost-agents && ./gradlew verifyQnxLinkInterfaces --no-daemon --console=plain)"));
+  assert.doesNotMatch(gate, /--offline\b/u);
   assert.doesNotMatch(gate, /python(?:3)?\b|test_link_interfaces\.py/u);
   assert.doesNotMatch(source, /qnx_libraries|QNX_LIBRARIES_JSON/u);
   assert.ok(source.includes("const config = parseBuildClosureConfig({"));
   assert.ok(source.includes("agentSet: 'release'"));
   assert.doesNotMatch(source, /qnx_libraries_artifact|qnx-libraries\.zip/u);
+});
+
+test("agent preparation runs the resident budget test against the generated release catalog", () => {
+  const source = readFileSync(join(root, ".github/workflows/beta1-ci.yml"), "utf8");
+  const stage = source.split("\n  prepare-agents:\n")[1].split("\n  prepare-native:\n")[0];
+  assert.ok(stage.includes("budget_test=status::tests::current_beta1_inventory_fits_resident_budget"));
+  assert.ok(stage.includes('VOBOOST_ENDPOINT197_CATALOG_PATH="$PWD/build/agents-bundle/agents.json"'));
+  assert.ok(stage.includes('--bin voboost-inject "$budget_test" -- --exact | tee "$budget_log"'));
+  assert.ok(stage.includes('grep -Fx "test $budget_test ... ok" "$budget_log"'));
 });

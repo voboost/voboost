@@ -108,13 +108,20 @@ fn run(arguments: Vec<String>) -> Result<()> {
             )?;
         }
         "sign-native-executable" => {
-            exact_arity(&arguments, 5)?;
+            if arguments.len() != 6 {
+                exact_arity(&arguments, 5)?;
+            }
             publish::sign_native_executable(
                 &arguments[1],
                 Path::new(&arguments[2]),
                 Path::new(&arguments[3]),
                 Path::new(&arguments[4]),
+                arguments.get(5).map(Path::new),
             )?;
+        }
+        "verify-uninstall-signer" => {
+            exact_arity(&arguments, 3)?;
+            publish::verify_uninstall_signer(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
         }
         "verify-native-executable" => {
             exact_arity(&arguments, 4)?;
@@ -303,7 +310,8 @@ verify-wire-fixtures <fixture-directory>\n\n\
 derive-public-key <raw-private-key> <raw-public-key>\n\
 sign-file <raw-private-key> <input> <raw-signature>\n\
 verify-file <raw-public-key> <input> <raw-signature>\n\n\
-sign-native-executable <daemon|inject|install|restore|uninstall|selinux> <raw-private-key> <unsigned-elf> <signed-elf>\n\
+sign-native-executable <daemon|inject|install|restore|uninstall|selinux> <raw-private-key> <unsigned-elf> <signed-elf> [verified-apk]\n\
+verify-uninstall-signer <signed-uninstaller> <verified-apk>\n\n\
 verify-native-executable <daemon|inject|install|restore|uninstall|selinux> <raw-public-key> <signed-elf>\n\
 verify-embedded-root <raw-public-key> <signed-native-elf>\n\
 verify-apk-product-root <signed-apk> <raw-product-public-key>\n\

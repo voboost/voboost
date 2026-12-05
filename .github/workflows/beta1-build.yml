@@ -130,10 +130,11 @@ jobs:
           # QNX compiles core/alloc offline; provision the exact workspace and
           # sysroot dependencies before the signing authority is imported.
           RUSTC_BOOTSTRAP=1 cargo +1.98.0 fetch --locked --manifest-path voboost-inject/Cargo.toml --target aarch64-unknown-nto-qnx700 -Zbuild-std=core,alloc
+          cargo build --release --locked --manifest-path voboost/release/Cargo.toml --bin voboost-release
       - name: Validate audited QNX link interfaces before signing authority is materialized
         run: |
           set -euo pipefail
-          (cd voboost-agents && ./gradlew verifyQnxLinkInterfaces --offline --no-daemon --console=plain)
+          (cd voboost-agents && ./gradlew verifyQnxLinkInterfaces --no-daemon --console=plain)
           node --input-type=module <<'NODE'
           import { writeFileSync } from 'node:fs';
           import { parseBuildClosureConfig } from './voboost/tools/release/build-closure.ts';

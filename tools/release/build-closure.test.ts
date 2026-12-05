@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, strictEqual, throws, rejects } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -279,6 +279,57 @@ test("dry-run plan consumer agrees with the executed plan and freezes identity",
   strictEqual(plan.release, "1.0.0-beta1");
   strictEqual(plan.definitionSha256.length, 64);
   deepStrictEqual(JSON.parse(await planFromConfig(config)), plan, "dry-run invocations do not share frozen inputs");
+});
+
+// A source build claims all producer checkouts before running any tool.
+// Reusing any checkout with a different output must fail without leaving
+// partial reservations. A stale marker fences off detached producer children
+// until the operator verifies that they are gone and removes the marker.
+test("different closure outputs cannot use the same producer checkout simultaneously", async () => {
+  const root = join(WORKSPACE, ".work162");
+  mkdirSync(root, { recursive: true });
+  const workspaceRoot = mkdtempSync(join(root, "closure-owner-"));
+  const repository = (name: string) => {
+    const directory = join(workspaceRoot, name);
+    execFileSync("git", ["init", "--quiet", directory]);
+    return directory;
+  };
+  try {
+    const app = repository("voboost-app");
+    const agents = repository("voboost-agents");
+    const inject = repository("voboost-inject");
+    const injectAlias = join(workspaceRoot, "other-inject");
+    symlinkSync(inject, injectAlias);
+    const authorityDir = join(workspaceRoot, "missing-authority");
+    mkdirSync(join(workspaceRoot, "voboost"));
+    const output = join(workspaceRoot, "voboost", "build");
+    const config = { ...validConfig(), workspaceRoot, authorityDir, output: join(output, "first") };
+    const second = { ...config, output: join(output, "second"), repositories: {
+      app: repository("other-app"), agents: repository("other-agents"), inject: injectAlias,
+    } };
+    const marker = (directory: string) => join(directory, ".git", "voboost-closure-build.owner");
+    const occupied = marker(inject);
+    const owner = "999999999:interrupted-build\n";
+    writeFileSync(occupied, owner);
+
+    await rejects(buildClosure(config), /producer checkout is reserved/);
+    await rejects(buildClosure(second), /producer checkout is reserved/);
+    await rejects(buildClosure({
+      ...second,
+      repositories: { ...second.repositories, inject: repository("different-inject") },
+    }), /release CLI Cargo dependency.*selected Inject checkout/);
+    strictEqual(readFileSync(occupied, "utf8"), owner);
+    for (const directory of [app, agents, second.repositories.app, second.repositories.agents]) {
+      ok(!existsSync(marker(directory)), `partial reservation released in ${directory}`);
+    }
+
+    rmSync(occupied);
+    const missingAuthority = { code: "ENOENT", path: authorityDir };
+    await rejects(buildClosure(second), missingAuthority);
+    await rejects(buildClosure(second), missingAuthority);
+  } finally {
+    rmSync(workspaceRoot, { recursive: true, force: true });
+  }
 });
 
 test("agent set defaults to release and development stays local only", () => {

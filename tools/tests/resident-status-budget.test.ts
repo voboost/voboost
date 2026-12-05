@@ -32,7 +32,7 @@ test("resident status rejects +1 document, truncation and boot changes while boo
   assert.throws(() => inspectionResident(`${prefix}${document(100).slice(0,-3)}\n\n`));
   assert.throws(() => parseBootObservation(`bootCompleted=1\nbootId=${boot}\nenforcing=Enforcing\noperation:\n${"x".repeat(16385)}`));
 });
-test("actual beta1 max serializer fixture fits every resident consumer with finite signed inventory", () => {
+test("actual beta1 max serializer fixture fits every resident consumer with finite release inventory", () => {
   const root = process.env.VOBOOST_INJECT_CONTRACT_ROOT || new URL("../../../voboost-inject/", import.meta.url).pathname;
   const budget = JSON.parse(readFileSync(`${root}/daemon/tests/fixtures/current-endpoint197-beta1-budget.json`, "utf8"));
   assert.equal(budget.residentReadCapBytes, RESIDENT_STATUS_BYTES);

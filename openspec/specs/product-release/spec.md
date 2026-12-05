@@ -299,9 +299,9 @@ Gate contract: Maps: `Beta1 CI separates preparation, protected signing, and sec
 
 Gate contract: Maps: `Beta1 CI separates preparation, protected signing, and secretless verification` and `Exact beta1 sources are admitted`. Preconditions: The source-pinned beta1 trust document and parser are available. Observable result: The named host test accepts the explicit unprovisioned state, accepts a complete distinct-role fixture, and rejects duplicated or missing authority. Evidence boundary: Source document semantics only; no production public or private root has been provisioned.
 
-# Gate: node --test --test-name-pattern="native build dry run binds the exact Android certificate Make input" tools/tests/beta1-product-workflow.test.ts
+# Gate: node --test --test-name-pattern="native preparation is independent of APK signing and final signing binds the app" tools/tests/beta1-product-workflow.test.ts
 
-Gate contract: Maps: `Beta1 CI separates preparation, protected signing, and secretless verification` and `Exact beta1 sources are admitted`. Preconditions: Current inject Makefile and local/CI orchestration source are available. Observable result: The named host test verifies that `build-uninstall` requires Make `ANDROID_CERT_SHA256`, maps it to Cargo `VOBOOST_ANDROID_CERT_SHA256`, and that local/CI Make invocations pass the exact ephemeral or source-pinned value. Evidence boundary: Source contract only; a separate read-only `make -n build-uninstall` smoke confirms expansion and a malformed value fails before build, while no Android binary is built by the named gate.
+Gate contract: Maps: `Beta1 CI separates preparation, protected signing, and secretless verification` and `Exact beta1 sources are admitted`. Preconditions: The Make interface, the local constructor and the beta1 workflow are available. Observable result: The named host test checks that native preparation uses the role public keys and that local and CI final signing bind the verified APK certificate to the signed uninstaller. Evidence boundary: Static build and signing order only. APK handling by Android Package Manager requires emulator lifecycle evidence.
 
 # Gate: cargo test --manifest-path release/Cargo.toml publish::tests::packaged_consumer_root_scan_rejects_missing_duplicate_and_substituted_keys -- --exact
 

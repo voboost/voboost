@@ -68,9 +68,21 @@ pub fn sign_native_executable(
     private_key: &Path,
     input: &Path,
     output: &Path,
+    verified_apk: Option<&Path>,
 ) -> Result<()> {
     let signing = signing_key(private_key)?;
-    let elf = fs::read(input).with_context(|| format!("read {}", input.display()))?;
+    let mut elf = fs::read(input).with_context(|| format!("read {}", input.display()))?;
+    ensure!(
+        (role == "uninstall") == verified_apk.is_some(),
+        "only the uninstall role requires the verified APK"
+    );
+    if let Some(apk) = verified_apk {
+        let bytes = fs::read(apk).context("read verified Voboost APK")?;
+        let certificate = voboost_contract_core::apk_signer::signer_certificate_v2_v3_bytes(&bytes)
+            .map_err(anyhow::Error::msg)?;
+        voboost_contract_core::android_signer::append(&mut elf, certificate)
+            .map_err(anyhow::Error::msg)?;
+    }
     let transcript = native_transcript(role, &elf)?;
     let signature = signing.sign(&transcript);
     let elf_len = elf.len() as u64;
@@ -91,6 +103,21 @@ pub fn verify_native_executable(role: &str, public_key: &Path, input: &Path) -> 
     verifying
         .verify_strict(&native_transcript(role, elf)?, &signature)
         .context("native executable Ed25519 verification failed")
+}
+
+pub fn verify_uninstall_signer(uninstall: &Path, apk: &Path) -> Result<()> {
+    let bytes = fs::read(uninstall).context("read signed uninstall")?;
+    let (payload, _) = parse_signed_native(&bytes)?;
+    let expected =
+        voboost_contract_core::android_signer::certificate(payload).map_err(anyhow::Error::msg)?;
+    let apk_bytes = fs::read(apk).context("read Voboost APK")?;
+    let actual = voboost_contract_core::apk_signer::signer_certificate_v2_v3_bytes(&apk_bytes)
+        .map_err(anyhow::Error::msg)?;
+    ensure!(
+        actual == expected,
+        "uninstall signer authority differs from Voboost APK"
+    );
+    Ok(())
 }
 
 pub fn verify_embedded_root(public_key: &Path, input: &Path) -> Result<()> {
@@ -249,10 +276,10 @@ mod tests {
             [b"\x7fELF".as_slice(), fs::read(&public).unwrap().as_slice()].concat(),
         )
         .unwrap();
-        let roles = ["daemon", "inject", "install", "restore", "uninstall", "selinux"];
+        let roles = ["daemon", "inject", "install", "restore", "selinux"];
         for role in roles {
             let signed = root.path().join(role);
-            sign_native_executable(role, &private, &input, &signed).unwrap();
+            sign_native_executable(role, &private, &input, &signed, None).unwrap();
             verify_native_executable(role, &public, &signed).unwrap();
             verify_embedded_root(&public, &signed).unwrap();
             assert!(verify_native_executable(role, &foreign_public, &signed).is_err());
@@ -261,8 +288,14 @@ mod tests {
             }
         }
         assert!(
-            sign_native_executable("candidate", &private, &input, &root.path().join("bad"))
-                .is_err()
+            sign_native_executable(
+                "candidate",
+                &private,
+                &input,
+                &root.path().join("bad"),
+                None
+            )
+            .is_err()
         );
     }
 
