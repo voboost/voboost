@@ -3353,8 +3353,10 @@ public final class InstallerDriver implements InstallMonitor.Observer {
                 var stock = ru.voboost.voyemu.PixelImage.read(before.resolve("cluster.png"), 1920, 720);
                 var compact = ru.voboost.voyemu.PixelImage.read(after.resolve("cluster.png"), 1920, 720);
                 var rollback = ru.voboost.voyemu.PixelImage.read(restored.resolve("cluster.png"), 1920, 720);
-                requireMinimalistPixels(stock, compact, rollback, 630, 250, 590, 310);
-                requireMinimalistPixels(stock, compact, rollback, 1368, 200, 354, 368);
+                // The Compact Minimalist redraws the stock right block only: the power digit
+                // and unit at x 1368-1719, y 220-615 of the 1920x720 frame. The center and the
+                // speed ring keep the stock drawing, and OFF returns the whole frame byte for byte.
+                requireMinimalistBlock(stock, compact, rollback, 1368, 200, 354, 440);
             } finally {
                 if (productRun.pending() == null) {
                     verifySettingsTab();
@@ -3425,19 +3427,31 @@ public final class InstallerDriver implements InstallMonitor.Observer {
         throw new IOException("Minimalist Point did not confirm " + expected + ": " + diagnostic);
     }
 
-    private static void requireMinimalistPixels(ru.voboost.voyemu.PixelImage stock,
+    /**
+     * ON differs from the stock frame inside the right block and nowhere else; OFF equals the
+     * stock frame everywhere. The Compact Minimalist replaces the stock power ring with the
+     * compact power digit and unit, so the block difference is tens of thousands of pixels
+     * (56,873 in Comfort and 79,893 in Individual on the 1.0.0-beta1 reference frames); a stray
+     * pixel does not pass for the block.
+     */
+    private static void requireMinimalistBlock(ru.voboost.voyemu.PixelImage stock,
             ru.voboost.voyemu.PixelImage compact, ru.voboost.voyemu.PixelImage rollback,
             int x, int y, int width, int height) throws IOException {
-        boolean changed = false;
-        for (int row = y; row < y + height; row++) {
-            for (int col = x; col < x + width; col++) {
+        final long minimumBlockPixels = 1_000;
+        long changed = 0;
+        for (int row = 0; row < stock.height(); row++) {
+            for (int col = 0; col < stock.width(); col++) {
                 int initial = stock.pixel(col, row);
-                changed |= initial != compact.pixel(col, row);
                 if (initial != rollback.pixel(col, row))
                     throw new IOException("Minimalist rollback differs from stock at " + col + "," + row);
+                if (initial != compact.pixel(col, row)) {
+                    if (col < x || col >= x + width || row < y || row >= y + height)
+                        throw new IOException("Minimalist changed the stock drawing outside the right block at " + col + "," + row);
+                    changed++;
+                }
             }
         }
-        if (!changed) throw new IOException("Minimalist did not change the region at " + x + "," + y);
+        if (changed < minimumBlockPixels) throw new IOException("Minimalist did not change the right block at " + x + "," + y + ": " + changed + " pixels");
     }
 
     public void verifyVehicleSectionRemembersAgentSelection(JsonObject candidateCatalog) throws Exception {
