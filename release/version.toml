@@ -10,7 +10,7 @@ installer = "348f9155b35fee99956219a53fe20d179d2ad4f7"
 logo = "48840c44eed7997328944d96fed27100e8f8156f"
 
 [android]
-versionCode = 1000019
+versionCode = 1000022
 
 [compatibility]
 installerProtocol = 1
