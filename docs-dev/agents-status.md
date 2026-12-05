@@ -4,7 +4,7 @@
 
 This page is generated from metadata and applied OpenSpec in the sibling `voboost-agents` repository. There is no second manually maintained status list.
 
-Composition: **18 stable**, **2 unstable**, **0 planned**.
+Composition: **19 stable**, **2 unstable**, **0 planned**.
 
 Applicability notation: chip (`8155` or `nxp`); vehicle (`free` or `dreamer`); Android version; powertrain (`ev` or `hybrid`); market (`china` or `global`).
 
@@ -12,6 +12,7 @@ The Next contribution column shows the number of OpenSpec Unverified requirement
 
 | Agent | Status | Processes | Applicability | Next contribution | Documents |
 | --- | --- | --- | --- | --- | --- |
+| `cluster-theme-minimalist` | `stable` | `point` | 8155; free; A9; ev/hybrid; china | Open checks: 1 | [Document](../../voboost-agents/src/main/cpp/agents/cluster/theme/minimalist/ClusterThemeMinimalistAgent.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-cluster-theme-minimalist/spec.md) |
 | `font-cyrillic` | `stable` | 42 processes; see the documentation for the exact list | 8155/nxp; free/dreamer; A9/11; ev/hybrid; china | Open checks: 4 | [Document](../../voboost-agents/src/main/java/ru/voboost/agents/font/cyrillic/FontCyrillicAgent.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-font-cyrillic/spec.md) |
 | `i18n-en` | `stable` | 4 processes; see the documentation for the exact list | 8155; free; A9/11; ev/hybrid; china | Open checks: 2 | [Document](../../voboost-agents/src/main/java/ru/voboost/agents/i18n/en/I18nEnAgent.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-i18n-en/spec.md) |
 | `i18n-ru` | `stable` | 7 processes; see the documentation for the exact list | 8155; free; A9/11; ev/hybrid; china | Open checks: 5 | [Document](../../voboost-agents/src/main/java/ru/voboost/agents/i18n/ru/I18nRuAgent.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-i18n-ru/spec.md) |
@@ -44,6 +45,10 @@ Executors do work on behalf of agents in stock processes. The runtime manages th
 ## Unverified requirements
 
 Links point to the exact OpenSpec requirements. Titles are not copied here, so the specification remains the wording authority.
+
+### `cluster-theme-minimalist`
+
+- [Unverified requirement 1](../../voboost-agents/openspec/specs/agent-cluster-theme-minimalist/spec.md#unverified-raised-minimalist-edit-in-the-live-qnx-point-process)
 
 ### `font-cyrillic`
 

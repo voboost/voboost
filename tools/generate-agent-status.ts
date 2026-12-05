@@ -67,10 +67,10 @@ type Locale = "ru" | "en";
 type Metadata = {
     id: string;
     status: "stable" | "unstable" | "planned";
-    target: string | string[];
+    target?: string | string[];
     applicability: Record<string, Array<string | number>>;
 };
-type ExecutorMetadata = Pick<Metadata, "id" | "target">;
+type ExecutorMetadata = Pick<Metadata, "id"> & { target: string | string[] };
 
 type Entry = {
     path: string;
@@ -78,6 +78,9 @@ type Entry = {
     metadata: Metadata;
     specPath: string;
     unverified: string[];
+    // Android metadata declares `target`; a QNX-only agent keeps its processes in
+    // the native descriptor beside its metadata and may not declare `target`.
+    processes: string | string[];
 };
 
 function files(directory: string): string[] {
@@ -191,18 +194,35 @@ function openChecks(entries: Entry[], productRoot: string, locale: Locale): stri
 
 const rank = { stable: 0, unstable: 1, planned: 2 } as const;
 
+function processes(path: string, metadata: Metadata): string | string[] {
+    if (metadata.target !== undefined) return metadata.target;
+    const descriptor = join(dirname(path), "agent.json");
+    if (!existsSync(descriptor)) {
+        throw new Error(`agent ${metadata.id} declares neither target nor a native descriptor: ${path}`);
+    }
+    const declared = (JSON.parse(readFileSync(descriptor, "utf8")) as { processes?: unknown }).processes;
+    if (!Array.isArray(declared) || declared.length === 0 || declared.some((item) => typeof item !== "string")) {
+        throw new Error(`agent ${metadata.id} has a native descriptor without a non-empty processes list: ${descriptor}`);
+    }
+    return declared as string[];
+}
+
 function entries(sourceFiles: string[], agentsRoot: string): Entry[] {
     return sourceFiles
         .filter((path) => path.endsWith("Agent.json"))
         .map((path) => {
             const metadata = JSON.parse(readFileSync(path, "utf8")) as Metadata;
             const specPath = join(agentsRoot, `openspec/specs/agent-${metadata.id}/spec.md`);
+            if (!existsSync(specPath)) {
+                throw new Error(`agent ${metadata.id} has no OpenSpec at ${relative(agentsRoot, specPath)}; add it before indexing ${relative(agentsRoot, path)}`);
+            }
             return {
                 path,
                 agentsRoot,
                 metadata,
                 specPath,
                 unverified: unverified(readFileSync(specPath, "utf8")),
+                processes: processes(path, metadata),
             };
         })
         .sort((left, right) => rank[left.metadata.status] - rank[right.metadata.status]
@@ -225,8 +245,14 @@ function executorSection(sourceFiles: string[], productRoot: string, agentsRoot:
     return `\n\n${heading}\n\n${intro}\n\n${table}\n| --- | --- | --- |\n${rows.join("\n")}`;
 }
 
+// Android agents live under src/main/java; QNX-only agents keep their metadata and
+// native descriptor under src/main/cpp/agents. Both are indexed from the same tree.
+function agentSourceFiles(agentsRoot: string): string[] {
+    return ["src/main/java", "src/main/cpp/agents"].flatMap((root) => files(join(agentsRoot, root)));
+}
+
 function generate(productRoot: string, agentsRoot: string, locale: Locale): string {
-    const sourceFiles = files(join(agentsRoot, "src/main/java"));
+    const sourceFiles = agentSourceFiles(agentsRoot);
     const all = entries(sourceFiles, agentsRoot);
     const counts = Object.fromEntries(
         ["stable", "unstable", "planned"].map((status) => [
@@ -234,7 +260,7 @@ function generate(productRoot: string, agentsRoot: string, locale: Locale): stri
             all.filter((entry) => entry.metadata.status === status).length,
         ]),
     );
-    const rows = all.map((entry) => `| \`${entry.metadata.id}\` | \`${entry.metadata.status}\` | ${target(entry.metadata.target, locale)} | ${applicability(entry.metadata.applicability)} | ${contribution(entry, locale)} | ${links(entry, productRoot, locale)} |`);
+    const rows = all.map((entry) => `| \`${entry.metadata.id}\` | \`${entry.metadata.status}\` | ${target(entry.processes, locale)} | ${applicability(entry.metadata.applicability)} | ${contribution(entry, locale)} | ${links(entry, productRoot, locale)} |`);
     const checks = openChecks(all, productRoot, locale);
     const executors = executorSection(sourceFiles, productRoot, agentsRoot, locale);
 

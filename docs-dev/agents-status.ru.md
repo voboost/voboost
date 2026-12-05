@@ -4,7 +4,7 @@
 
 Страница создаётся из метаданных и применённого OpenSpec в соседнем репозитории `voboost-agents`. Ручного второго списка статусов нет.
 
-Состав: **18 stable**, **2 unstable**, **0 planned**.
+Состав: **19 stable**, **2 unstable**, **0 planned**.
 
 Обозначения применимости: chip — процессор `8155` или `nxp`; vehicle — `free` или `dreamer`; версия Android; powertrain — `ev` или `hybrid`; market — `china` или `global`.
 
@@ -12,6 +12,7 @@
 
 | Агент | Статус | Процессы | Применимость | Следующий вклад | Документы |
 | --- | --- | --- | --- | --- | --- |
+| `cluster-theme-minimalist` | `stable` | `point` | 8155; free; A9; ev/hybrid; china | Открытых проверок: 1 | [Документ](../../voboost-agents/src/main/cpp/agents/cluster/theme/minimalist/ClusterThemeMinimalistAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-cluster-theme-minimalist/spec.md) |
 | `font-cyrillic` | `stable` | 42 процессов; точный список — в документации | 8155/nxp; free/dreamer; A9/11; ev/hybrid; china | Открытых проверок: 4 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/font/cyrillic/FontCyrillicAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-font-cyrillic/spec.md) |
 | `i18n-en` | `stable` | 4 процессов; точный список — в документации | 8155; free; A9/11; ev/hybrid; china | Открытых проверок: 2 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/i18n/en/I18nEnAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-i18n-en/spec.md) |
 | `i18n-ru` | `stable` | 7 процессов; точный список — в документации | 8155; free; A9/11; ev/hybrid; china | Открытых проверок: 5 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/i18n/ru/I18nRuAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-i18n-ru/spec.md) |
@@ -44,6 +45,10 @@
 ## Непроверенные требования
 
 Ссылки ведут на точные требования OpenSpec. Названия не копируются в этот файл, поэтому источником формулировки остаётся спецификация.
+
+### `cluster-theme-minimalist`
+
+- [Непроверенное требование 1](../../voboost-agents/openspec/specs/agent-cluster-theme-minimalist/spec.md#unverified-raised-minimalist-edit-in-the-live-qnx-point-process)
 
 ### `font-cyrillic`
 
