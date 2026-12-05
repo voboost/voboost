@@ -103,8 +103,14 @@ export function residentStatusShape(value: any): void {
     if (!row || Array.isArray(row) || typeof row !== "object" || required.some((key) => !Object.hasOwn(row, key)) || Object.keys(row).some((key) => !required.includes(key) && !optional.includes(key))) throw new Error("resident status closed shape differs");
   };
   const unsigned = (item: any) => typeof item === "number" && Number.isInteger(item) && item >= 0 && item <= 18446744073709551615;
-  object(value, ["schemaVersion", "releaseIdentity", "manifestSha256", "generationId", "catalogSha256", "startupMode", "state", "killed", "panic", "injections", "executors"], ["persistentVehicleState", "lastUnsafeNativeFailure", "startupMilestones", "publisher", "processTrace"]);
-  if (value.schemaVersion !== 1 || typeof value.releaseIdentity !== "string" || !["manifestSha256", "generationId", "catalogSha256"].every((key) => digestIdentity(value[key])) || !["interface", "hidden", "none"].includes(value.startupMode) || typeof value.state !== "string" || typeof value.killed !== "boolean" || typeof value.panic !== "boolean" || !Array.isArray(value.injections) || !Array.isArray(value.executors)) throw new Error("resident status typed shape differs");
+  // injectionAdmission is explicit since the operator pause command; a retained older document may omit it.
+  object(value, ["schemaVersion", "releaseIdentity", "manifestSha256", "generationId", "catalogSha256", "startupMode", "state", "killed", "panic", "injections", "executors"], ["persistentVehicleState", "lastUnsafeNativeFailure", "startupMilestones", "publisher", "processTrace", "injectionAdmission"]);
+  if (value.schemaVersion !== 1 || typeof value.releaseIdentity !== "string" || !["manifestSha256", "generationId", "catalogSha256"].every((key) => digestIdentity(value[key])) || !["interface", "hidden", "none"].includes(value.startupMode) || typeof value.state !== "string" || typeof value.killed !== "boolean" || typeof value.panic !== "boolean" || !Array.isArray(value.injections) || !Array.isArray(value.executors)
+    || (Object.hasOwn(value, "injectionAdmission") && !["open", "paused"].includes(value.injectionAdmission as string))
+    // A sound daemon publishes state "paused" only while the admission says "paused" and "ready" only while it
+    // says "open" (or is absent in a retained older document); a fault keeps its own state with either admission.
+    || (value.state === "paused" && value.injectionAdmission !== "paused")
+    || (value.state === "ready" && Object.hasOwn(value, "injectionAdmission") && value.injectionAdmission !== "open")) throw new Error("resident status typed shape differs");
   for (const row of value.injections) {
     object(row, ["id", "process", "state", "reason", "details"], ["documentGeneration", "lifecycleGeneration", "currentEndpoint"]);
     if (!["id", "process", "state", "reason"].every((key) => typeof row[key] === "string") || !row.details || Array.isArray(row.details) || typeof row.details !== "object" || ["documentGeneration", "lifecycleGeneration"].some((key) => Object.hasOwn(row, key) && !(unsigned(row[key]) || revision(row[key])))) throw new Error("resident injection typed shape differs");
