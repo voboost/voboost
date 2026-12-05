@@ -42,7 +42,9 @@ test("general component guides have one paired product home", () => {
 });
 
 test("every agent and executor keeps its paired documentation reachable from the status index", () => {
-    const metadata = files(join(agents, "src/main/java")).filter((file) => /(?:Agent|Executor)\.json$/u.test(file));
+    const metadata = ["src/main/java", "src/main/cpp/agents"]
+        .flatMap((root) => files(join(agents, root)))
+        .filter((file) => /(?:Agent|Executor)\.json$/u.test(file));
     assert.ok(metadata.length > 0);
     for (const language of ["", ".ru"]) {
         const index = `agents-status${language}.md`;
