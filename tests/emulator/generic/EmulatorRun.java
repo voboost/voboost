@@ -60,12 +60,13 @@ public final class EmulatorRun {
             Map.entry("agent-vehicle-restore-seats", List.of("ru.voboost.tests.agents.AgentVehicleRestoreSeats")),
             Map.entry("agent-cluster-theme-minimalist", List.of("ru.voboost.tests.agents.AgentClusterThemeMinimalist")),
             Map.entry("agent-ui-qinggan", List.of("ru.voboost.tests.agents.AgentUiQinggan")));
-    private static final List<String> ORDER = List.of("generic", "installer-cli", "installer-gui",
-            "agent-pedestrian-warning", "agent-vehicle-outing", "agent-forced-ev", "agent-settings",
+    private static final List<String> ORDER = List.of("generic", "installer-cli",
+            "agent-pedestrian-warning", "agent-vehicle-outing", "agent-forced-ev",
             "agent-settings-engineering-menu", "agent-keyboard", "agent-launcher", "agent-i18n-ru",
             "agent-vehicle-display-auto-lift", "agent-phone", "agent-media-apps", "agent-media-popup-external-apps",
             "agent-steering-media-app-switcher", "agent-steering-media-session", "agent-i18n-en", "agent-font-cyrillic",
-            "agent-vehicle-restore-drive", "agent-vehicle-restore-seats", "agent-cluster-theme-minimalist", "agent-ui-qinggan");
+            "agent-vehicle-restore-drive", "agent-vehicle-restore-seats", "agent-cluster-theme-minimalist", "agent-ui-qinggan",
+            "agent-settings");
     private static final String UPDATE = "updatesFromPreviousRelease";
     private static final String REINSTALL = "reinstallsOverPreviousResourceRelease";
 
@@ -177,6 +178,11 @@ public final class EmulatorRun {
         if (Boolean.getBoolean("emulatorDryRun")) {
             plan.cases().forEach(test -> System.out.println(test.name()));
             return;
+        }
+        if ("reinstall-installed".equals(System.getProperty("prepareExisting"))
+                && !("check".equals(args[0]) && System.getProperty("checkRun") == null && plan.cases().size() == 1
+                    && plan.cases().get(0).name().equals("ru.voboost.tests.installer.cli.InstallerCliLifecycleTest.reinstallsSignedProductAfterBoundedInjectionFailure"))) {
+            throw new IOException("reinstall-installed requires a new check of exactly the degraded reinstall case");
         }
         if (plan.stockObservation() && (!"check".equals(args[0]) || System.getProperty("checkRun") != null
                 || !"require-absent".equals(System.getProperty("prepareExisting", "require-absent"))))
@@ -375,7 +381,8 @@ public final class EmulatorRun {
                     }
                 };
                 try (cleanup) {
-                    if (!plan.stockObservation()) session.preparePackage(preparation, crashes);
+                    if (!plan.stockObservation() && !"reinstall-installed".equals(preparation))
+                        session.preparePackage(preparation, crashes);
                     session.requireAgentReadiness();
                     stage = "test";
                     executeMonitored(plan, session, packages.previous(), outcomes, crashes);
@@ -824,8 +831,8 @@ public final class EmulatorRun {
     static Plan select(String suite, String pattern) throws Exception {
         List<String> suites = switch (suite == null ? "all" : suite) {
             case "all" -> ORDER;
-            case "installer" -> ORDER.subList(0, 3);
-            case "agents" -> ORDER.subList(3, ORDER.size());
+            case "installer" -> ORDER.stream().filter(group -> !group.startsWith("agent-")).toList();
+            case "agents" -> ORDER.stream().filter(group -> group.startsWith("agent-")).toList();
             default -> {
                 if (!SUITES.containsKey(suite)) throw new IOException("Unknown emulator suite " + suite);
                 yield List.of(suite);
@@ -839,7 +846,12 @@ public final class EmulatorRun {
                 Class<?> type = Class.forName(name);
                 for (var method : java.util.Arrays.stream(type.getDeclaredMethods())
                         .filter(candidate -> candidate.isAnnotationPresent(Test.class))
-                        .sorted(Comparator.comparing(java.lang.reflect.Method::getName)).toList()) {
+                        .sorted(Comparator.comparingInt((java.lang.reflect.Method candidate) -> {
+                            // Match the explicit last Settings case in JUnit execution.
+                            var order = "agent-settings".equals(group)
+                                    ? candidate.getAnnotation(org.junit.jupiter.api.Order.class) : null;
+                            return order == null ? org.junit.jupiter.api.Order.DEFAULT : order.value();
+                        }).thenComparing(java.lang.reflect.Method::getName)).toList()) {
                     var test = new Case(group, type, method);
                     if (matcher == null || List.of(test.name(), type.getName(), type.getSimpleName(),
                             type.getSimpleName() + "." + method.getName()).stream().anyMatch(value -> matcher.matcher(value).matches())) {

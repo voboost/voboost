@@ -20,6 +20,7 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import ru.voboost.voyemu.AdbRelay;
+import ru.voboost.voyemu.AdbTarget;
 import ru.voboost.voyemu.AndroidCrashObservation;
 import ru.voboost.voyemu.KeyboardCapture;
 import ru.voboost.voyemu.KeyboardInput;
@@ -663,6 +664,47 @@ public final class InstallerDriver implements InstallMonitor.Observer {
         return file;
     }
 
+    /** No CLI confirmation dialog exists. An explicit dry run must leave the installed product unchanged. */
+    public void verifyDeclinedMaintenance() throws Exception {
+        requireHealthy();
+        BootData before = boot(null);
+        requireInstallTerminalAtBoot(before, manifest, before.id());
+        JsonObject installed = status();
+        String generation = text(installed, "activeGeneration");
+        var initial = observeRuntime(generation, null, null, before.id());
+        Path beforeRuntime = lastRuntimeOfficial;
+        for (String action : List.of("Restore", "Uninstall")) {
+            String verb = action.toLowerCase(java.util.Locale.ROOT);
+            // Retain ownership rather than run another mutation if the requested no-op cannot be verified.
+            try (var operation = reserve(ProductRun.Kind.CONFIGURE, "cli-dry-run-" + verb)) {
+                operation.observePriorBoot(before.id());
+                operation.dispatch();
+                var result = run(List.of("--" + verb, "--dry-run"), Duration.ofSeconds(30), null, null);
+                requireDryRun(result, action);
+                BootData after = boot(null);
+                JsonObject unchanged = status();
+                var current = observeRuntime(generation, null, initial.publisher(), before.id());
+                current.requireDeferredFrom(initial);
+                if (!before.id().equals(after.id()) || !after.complete() || !after.enforcing()
+                        || !before.operation().equals(after.operation()) || !installed.equals(unchanged)
+                        || !initial.startup().equals(current.startup()) || !initial.revision().equals(current.revision())) {
+                    throw new IOException(action + " dry run changed the installed candidate");
+                }
+                owned.verifyQnxDelivery();
+                operation.complete(result.out(), result.err(), before.evidence(), after.evidence(),
+                        beforeRuntime, lastRuntimeOfficial);
+            }
+        }
+    }
+
+    private static void requireDryRun(CliProcess.Result result, String operation) throws IOException {
+        if (!output(result).equals(operation
+                + " dry-run completed; no ADB binary was resolved and no device operation was performed.\n")
+                || Files.size(result.err()) != 0) {
+            throw new IOException("CLI did not acknowledge dry run without diagnostics: " + result.out());
+        }
+    }
+
     /** Runs explicit packaged Restore on the freshly installed candidate in the Cluster lane. */
     public void restoreInstalledPackage(JsonObject candidateCatalog) throws Exception {
         BootData before = boot(null);
@@ -1182,16 +1224,39 @@ public final class InstallerDriver implements InstallMonitor.Observer {
     }
 
     private void install(String phase, boolean lifecycle) throws Exception {
+        install(phase, lifecycle, null);
+    }
+
+    /** The terminal user sees live progress before the completion receipt is available. */
+    public boolean installWithLiveProgress() throws Exception {
+        String connecting = "Connecting to the head unit over USB";
+        String starting = "Starting installation on the head unit; progress will continue through restarts";
+        List<String> seen = new ArrayList<>();
+        long[] pid = {0};
+        install("first", true, (stream, line, control) -> {
+            for (String message : List.of(connecting, starting)) {
+                if (!installerInfo(stream, line, message)) continue;
+                long running = control.runningPid();
+                if (pid[0] != 0 && pid[0] != running) throw new IOException("another process reported install progress");
+                pid[0] = running;
+                seen.add(message);
+            }
+            return null;
+        });
+        return seen.equals(List.of(connecting, starting));
+    }
+
+    private void install(String phase, boolean lifecycle, CliProcess.Listener live) throws Exception {
         requireInstallPhase(phase);
         lifecycleInstall = lifecycle;
         try (ProductRun.Operation operation = reserve(ProductRun.Kind.INSTALL, phase)) {
-            install(operation, lifecycle && !"reinstall".equals(phase));
+            install(operation, lifecycle && !"reinstall".equals(phase), live);
         } finally {
             lifecycleInstall = false;
         }
     }
 
-    private void install(ProductRun.Operation operation, boolean requireFreshFixture) throws Exception {
+    private void install(ProductRun.Operation operation, boolean requireFreshFixture, CliProcess.Listener live) throws Exception {
         BootData before = requireFreshFixture ? inReadyBoot(() -> boot(null), current -> {
             requireAbsentEvidence(current.id());
             return current;
@@ -1203,7 +1268,11 @@ public final class InstallerDriver implements InstallMonitor.Observer {
         boolean reinstall = "reinstall".equals(text(operation.input(), "phase"));
         CliProcess.Result result;
         try {
-            result = run(List.of("--install"), Duration.ofMinutes(reinstall ? 25 : 10), monitor, null);
+            CliProcess.Listener listener = live == null ? monitor : (stream, line, control) -> {
+                live.line(stream, line, control);
+                return monitor.line(stream, line, control);
+            };
+            result = run(List.of("--install"), Duration.ofMinutes(reinstall ? 25 : 10), listener, null);
         } catch (IOException failure) {
             if (lifecycleInstall && !Thread.currentThread().isInterrupted() && operation.input().has("process")) {
                 try {
@@ -1650,6 +1719,129 @@ public final class InstallerDriver implements InstallMonitor.Observer {
                 throw new IOException("resumed installer did not acknowledge the same completed install");
             }
             operation.complete(firstOut, firstErr, evidence, resumed.out(), resumed.err());
+        }
+    }
+
+    private void requireDirectAdb() throws Exception {
+        var backend = ru.voboost.tests.HostProcess.run(work.resolve("transport-backend-" + (++counter) + ".log"),
+                List.of(binary.toString(), "--adb-backend"), 10_000);
+        if (backend.exit() != 0 || !"direct".equals(backend.output().strip())) {
+            throw new UiEvidence.Unavailable("this scenario requires the packaged direct ADB backend");
+        }
+    }
+
+    private CliProcess.Result statusAt(String serial, Duration timeout, CliProcess.Listener listener) throws Exception {
+        AdbTarget.validateSerial(serial);
+        int index = ++counter;
+        return CliProcess.run(List.of(binary.toString(), "--status", "--device", serial),
+                work.resolve("selection-" + index + ".out"), work.resolve("selection-" + index + ".err"),
+                timeout, listener);
+    }
+
+    private BootData requireSameStock(BootData before, JsonObject original) throws Exception {
+        requireOwnedStatus(owned.liveStatus());
+        BootData after = boot(null);
+        if (productRun == null || productRun.pending() != null || !before.id().equals(after.id())
+                || !after.complete() || !after.enforcing() || !before.operation().equals(after.operation())
+                || !original.equals(status())) {
+            throw new IOException("read-only CLI probe changed the owned stock device, boot or operation");
+        }
+        requireAbsentEvidence(before.id());
+        return after;
+    }
+
+    /** An unavailable explicit target must not fall back to the independently observed live guest. */
+    public Path verifyExactDeviceSelectionOnStock() throws Exception {
+        requireDirectAdb();
+        BootData before = boot(null);
+        JsonObject original = status();
+        requireSameStock(before, original);
+        try (var unavailable = AdbTarget.open(device)) {
+            boolean[] contacted = {false};
+            var result = statusAt(unavailable.serial(), Duration.ofMinutes(6), (stream, line, control) -> {
+                if (!contacted[0] && installerInfo(stream, line, "Connecting to the head unit over USB")) {
+                    unavailable.requireConnectionAttempt();
+                    contacted[0] = true;
+                }
+                return null;
+            });
+            if (!contacted[0]) throw new IOException("CLI did not open the explicitly selected ADB transport");
+            requireDesktopRejection(result, 1, Set.of(
+                    "Status failed: selected device is not connected and authorized",
+                    "Status failed: no authorized device became available"));
+            BootData after = requireSameStock(before, original);
+            var proof = new JsonObject();
+            proof.addProperty("device", device);
+            proof.addProperty("unavailableSerial", unavailable.serial());
+            proof.addProperty("observedAdbCommand", "CNXN");
+            proof.add("stockStatus", original);
+            proof.addProperty("before", before.evidence().toString());
+            proof.addProperty("after", after.evidence().toString());
+            proof.addProperty("stdout", result.out().toString());
+            proof.addProperty("stderr", result.err().toString());
+            Path evidence = work.resolve("exact-device-selection.json");
+            RunFiles.write(evidence, proof);
+            return evidence;
+        }
+    }
+
+    /** Fresh status runs observe stock before and after a cut; one process waits on the cut transport. */
+    public Path verifyReadOnlyAdbReconnect() throws Exception {
+        requireDirectAdb();
+        BootData before = boot(null);
+        JsonObject original = status();
+        requireSameStock(before, original);
+        try (var relay = AdbRelay.open(device)) {
+            JsonObject expected = original.deepCopy();
+            expected.addProperty("deviceSerial", relay.serial());
+            var connected = statusAt(relay.serial(), Duration.ofSeconds(30), (stream, line, control) -> null);
+            if (!expected.equals(json(output(connected)))) throw new IOException("relay status did not identify stock");
+            relay.disconnect();
+            Path[] during = {null};
+            long[] pid = {0};
+            var recovered = statusAt(relay.serial(), Duration.ofSeconds(75), (stream, line, control) -> {
+                if (during[0] == null && installerInfo(stream, line, "Connecting to the head unit over USB")) {
+                    pid[0] = control.runningPid();
+                    relay.awaitReconnectAttempt(Duration.ofSeconds(15));
+                    during[0] = requireSameStock(before, original).evidence();
+                    if (pid[0] != control.runningPid()) throw new IOException("CLI exited during its ADB retry");
+                    relay.reconnect();
+                }
+                return null;
+            });
+            if (during[0] == null || !expected.equals(json(output(recovered)))) {
+                throw new IOException("CLI did not recover the exact stock status after a witnessed ADB retry");
+            }
+            BootData after = requireSameStock(before, original);
+            var proof = new JsonObject();
+            proof.addProperty("device", device);
+            proof.addProperty("relay", relay.serial());
+            proof.addProperty("retryingCliPid", pid[0]);
+            proof.addProperty("before", before.evidence().toString());
+            proof.addProperty("during", during[0].toString());
+            proof.addProperty("after", after.evidence().toString());
+            proof.addProperty("connected", connected.out().toString());
+            proof.addProperty("recovered", recovered.out().toString());
+            proof.addProperty("retryLog", recovered.err().toString());
+            Path evidence = work.resolve("read-only-adb-reconnect.json");
+            RunFiles.write(evidence, proof);
+            return evidence;
+        }
+    }
+
+    private static void requireDesktopRejection(CliProcess.Result result, int exit, Set<String> messages)
+            throws IOException {
+        if (result.exit() != exit || Files.size(result.out()) != 0 || Files.size(result.err()) > 65536) {
+            throw new IOException("unexpected CLI rejection channels; evidence: " + result.err());
+        }
+        var lines = Files.readAllLines(result.err());
+        if (lines.isEmpty()) throw new IOException("CLI rejection lacks a diagnostic: " + result.err());
+        var record = json(lines.get(lines.size() - 1));
+        var source = object(record, "source");
+        if (integer(record, "schemaVersion") != 1 || !"installer".equals(text(source, "kind"))
+                || !"desktop".equals(text(source, "id")) || !"error".equals(text(record, "level"))
+                || !messages.contains(text(record, "message"))) {
+            throw new IOException("CLI rejected for an unexpected reason; evidence: " + result.err());
         }
     }
 
@@ -4845,6 +5037,25 @@ public final class InstallerDriver implements InstallMonitor.Observer {
             try { java.nio.file.Files.writeString(marker, unavailable + "\n"); } catch (Exception unwritable) { unavailable.addSuppressed(unwritable); }
             return marker;
         }
+    }
+
+    public Path verifyLogDestinationOptIn() throws Exception {
+        requireHealthy();
+        BootData before = boot(null);
+        JsonObject installed = status();
+        Path destination = Files.createTempDirectory(work, "declined-log-export-");
+        requireDryRun(run(List.of("--logs", destination.toString(), "--dry-run"), Duration.ofSeconds(30), null, null), "Logs");
+        requireDesktopRejection(run(List.of("--logs", "relative-directory"), Duration.ofSeconds(30), null, null), 2,
+                Set.of("--logs requires an absolute directory without control characters"));
+        try (var files = Files.list(destination)) {
+            if (files.findAny().isPresent()) throw new IOException("CLI dry run wrote to the export destination");
+        }
+        BootData after = boot(null);
+        if (!before.id().equals(after.id()) || !after.complete() || !after.enforcing()
+                || !before.operation().equals(after.operation()) || !installed.equals(status())) {
+            throw new IOException("declined log export changed the installed candidate");
+        }
+        return verifyLogExport();
     }
 
     public Path verifyLogExport() throws Exception {

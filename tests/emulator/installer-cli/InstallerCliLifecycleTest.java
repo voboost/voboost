@@ -183,6 +183,63 @@ class InstallerCliLifecycleTest {
     @Test
     @Tag("emulator-workflow")
     @Order(2)
+    void selectsExactDeviceInstallsReopensAndMaintains(EmulatorPreparation prepared) throws Exception {
+        var installer = prepared.currentInstaller();
+        try {
+            System.out.println("CLI device selection evidence: " + installer.verifyExactDeviceSelectionOnStock());
+        } catch (AdbTarget.Unavailable | UiEvidence.Unavailable unavailable) {
+            throw EmulatorFixture.blocked(unavailable.getMessage());
+        }
+        installer.installForLifecycle("first");
+        try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, installer, "final")) {
+            // A fresh driver and fresh headless invocations must rediscover the installed device.
+            var reopened = prepared.currentInstaller();
+            reopened.requireHealthy();
+            reopened.observeCompletedInstalledOperation();
+            prepared.session.verifyQnxDelivery();
+            reopened.verifyInstallerStartupRoundTrip();
+            reopened.verifyDeclinedMaintenance();
+            reopened.restoreInstalledPackage(prepared.catalog);
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
+    void exportsLogsOnlyWithAnExplicitDestination(EmulatorPreparation prepared) throws Exception {
+        var installer = prepared.currentInstaller();
+        installer.installForLifecycle("first");
+        try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, installer, "final")) {
+            System.out.println("CLI log destination evidence: " + installer.verifyLogDestinationOptIn());
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
+    void retriesReadOnlyStatusAfterAdbLossOnStock(EmulatorPreparation prepared) throws Exception {
+        try {
+            System.out.println("CLI stock reconnect evidence: " + prepared.currentInstaller().verifyReadOnlyAdbReconnect());
+        } catch (AdbTarget.Unavailable | UiEvidence.Unavailable unavailable) {
+            throw EmulatorFixture.blocked(unavailable.getMessage());
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
+    void streamsLiveInstallProgressSeparatelyFromTheReceipt(EmulatorPreparation prepared) throws Exception {
+        var installer = prepared.currentInstaller();
+        boolean progressObserved = installer.installWithLiveProgress();
+        try (AutoCloseable cleanup = () -> cleanCompletedFixture(prepared, installer, "final")) {
+            if (!progressObserved) throw new IOException("expected two ordered live install diagnostics on stderr");
+            prepared.session.verifyQnxDelivery();
+        }
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
     void exportsVerifiedLogsFromInstalledProduct(EmulatorPreparation prepared) throws Exception {
         var installer = prepared.currentInstaller();
         installer.requireAbsent();
@@ -308,6 +365,24 @@ class InstallerCliLifecycleTest {
     @Order(4)
     void rollsBackFailedMixedUpdate() {
         throw EmulatorFixture.blocked("Verified predecessor and mixed APK/native update packages plus a bounded post-admission activation failure are required. Prove recovery of the prior signed APK, system files and saved settings.");
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(2)
+    void distinguishesEmptyUnauthorizedAndIncompatibleAdbTargets(EmulatorPreparation prepared) throws Exception {
+        var binary = prepared.app.resolve("Contents/MacOS/voboost-installer");
+        Path evidence = Files.createTempDirectory(prepared.work, "adb-probe-");
+        ru.voboost.voyemu.AdbProbeFixture.verify(binary, evidence);
+        System.out.println("Packaged CLI discovery evidence: " + evidence);
+    }
+
+    @Test
+    @Tag("emulator-workflow")
+    @Order(3)
+    void reinstallsSignedProductAfterBoundedInjectionFailure(EmulatorPreparation prepared) throws Exception {
+        // The case is driven through the injection pause; its driver arrives with the pause commands.
+        throw EmulatorFixture.blocked("The reinstall case through the injection pause is not implemented yet");
     }
 
     @Test
