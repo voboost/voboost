@@ -20,7 +20,6 @@ This page lists changes visible to users. Internal refactoring, tests, and renam
 - Third-party apps in the stock launcher on Chinese-market vehicles
 - Forced EV restoration after switching to Electric or rebooting
 - Restoration of a confirmed disabled pedestrian-warning choice after a CAN restart, with a later manual enable canceling restoration
-- Unstable `logs` agent with a Logs tab in the Unstable section
 - One log stream for the app, `voboost-daemon`, and agents
 - Diagnostic log downloads through `voboost-installer`
 - Automatic app and agent updates without a reboot

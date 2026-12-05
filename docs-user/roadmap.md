@@ -2,23 +2,13 @@
 
 **English** | [Русский](roadmap.ru.md)
 
-This roadmap describes areas of work but does not promise dates or versions. A new feature becomes available only after its activation, operation, deactivation, and complete removal have been verified.
+The sections below describe areas of work. The current build contents and compatibility for each agent are in the [agent catalog](../docs-dev/agents-status.md).
 
 ## beta1
 
-beta1 includes seven stable agents:
+The release build includes the `stable` agents. Development builds can also include `unstable` agents for testing.
 
-- `settings` adds the Voboost tab to the vehicle settings
-- `font-cyrillic` fixes Cyrillic text in the stock semibold font on Chinese-market vehicles
-- `keyboard-ru` replaces the Chinese and English layouts with Russian and English layouts
-- `keyboard-en` keeps only the English layout
-- `launcher-apps` shows third-party apps in the stock launcher on Chinese-market vehicles
-- `vehicle-drive-forced-ev` restores the selected Forced EV mode after switching to Electric or rebooting
-- `vehicle-drive-pedestrian-warning` restores a confirmed disabled pedestrian-warning choice after a CAN restart and accepts a later manual enable as the new choice
-
-The unstable `logs` agent is also included in beta1. It adds a Logs tab for development and diagnostics and appears in the Unstable section.
-
-beta1 covers computer-based installation, automatic updates, installed-product management, restoration after a stock firmware update, log downloads, and complete removal.
+beta1 covers computer-based installation, updates, management of the installed product, restoration after a stock firmware update, log downloads, and complete removal.
 
 ## Launcher and home screen
 
@@ -72,7 +62,7 @@ beta1 covers computer-based installation, automatic updates, installed-product m
 
 ## When a feature becomes available
 
-A planned agent is not included in the build and is not shown to users. To become `stable`, it must:
+Before an agent can be marked `stable` and included in a release, it must:
 
 1. Detect compatibility through available stock app capabilities
 2. Turn on and off safely
@@ -82,10 +72,8 @@ A planned agent is not included in the build and is not shown to users. To becom
 6. Pass all required device checks
 7. Confirm the result in a vehicle
 
-Until every condition is met, the agent remains planned.
-
 ## How to help
 
-Developers can choose a task on the [Agent Status](../docs-dev/agents-status.md) page and begin with [Contributing](../docs-dev/contributing.md).
+Developers can use the catalog to find open checks and get started with the [contribution guide](../docs-dev/contributing.md).
 
 When reporting a problem, include the Voboost version, vehicle model, and action performed, and attach the [log archive](logs.md).

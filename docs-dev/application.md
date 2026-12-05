@@ -80,6 +80,8 @@ After protected signing in a committed checkout, `./gradlew apkEvidence -Pvoboos
 
 Protected packaging requires an external signing keystore and an absolute HTTPS `VOBOOST_CHANNEL_URL` ending in `/channel.json`. Signing material and `local.properties` are never repository inputs.
 
-Cluster delivery uses an independent persisted JobScheduler job and a platform-permission-protected wake receiver. It relays only root-leased opaque signed bytes and observations over paired mutual TLS; root and QNX retain signature, generation and replay admission. Host tests do not establish Android descriptor interoperability or QNX runtime readiness.
+Cluster delivery uses an independent persisted JobScheduler job and a platform-permission-protected wake receiver. The courier retries a busy or unavailable local lease request after 250 ms and 750 ms, then returns control to JobScheduler if it still cannot acquire a lease. After an unacknowledged result, the courier closes the previous lease and can acquire a fresh one in the same run. An empty mailbox after an unacknowledged result requests another run. The courier relays root-issued signed data over paired mutual TLS. The Android and QNX daemons verify signatures, generations and replay protection. Android descriptor transfer and QNX readiness require runtime verification.
+
+The Cluster LocalSocket has a two-second connection deadline and an eight-second reply read timeout. The socket itself and the courier's reply reader use the same read limit, leaving time for the daemon's peer verification.
 
 Cluster delivery exports verified read-only copies through the authenticated OTA socket. Copies receive the dedicated `voboost_cluster_lease_file` label and are unlinked before descriptor transfer. The Android courier may use received daemon descriptors and read that type; it cannot open or write those copies or read the original data and generation files. The existing signed payload and lease checks remain in force.

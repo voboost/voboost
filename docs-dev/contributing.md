@@ -2,13 +2,13 @@
 
 **English** | [Русский](contributing.ru.md)
 
-A change must preserve user-visible behavior, trust boundaries, and complete removal. Start with the user documentation and the applied OpenSpec, not with a convenient place in the code.
+Start with the user documentation and any contract that covers the affected behavior. Preserve trust boundaries and complete removal.
 
 ## Choosing a task
 
-For an agent, open [agent status](agents-status.md): it lists status, processes, applicability, OpenSpec Unverified items, and the next contribution.
+Use the generated [agent status page](agents-status.md) to find the agent's status, target processes, applicability, documentation, and open checks.
 
-beta1 consists of 7 stable agents, the unstable `logs` agent, and 35 planned agents. Changing a status requires changes to metadata, the agent catalog, Settings projection, documentation, OpenSpec, and composition checks.
+The [release profile](../../voboost-agents/release-profile.json) lists the stable agents for release builds and the candidates for development builds. Internal executors ship in both sets. When changing an agent's status, update its metadata and the release profile, regenerate the status page, and verify catalog composition, visibility in Setting, and the affected contracts and documentation.
 
 For a system component, first identify its owner:
 
@@ -22,26 +22,18 @@ For a system component, first identify its owner:
 
 1. Read the feature's user page
 2. Read the component's developer page
-3. Read the complete OpenSpec requirement
+3. Read the relevant contract, if one exists
 4. Find the source description and its generator
 5. Check uncommitted changes and do not disturb someone else's work
 6. Reproduce the defect or define the new observable behavior
 
-## OpenSpec
+## Change contracts
 
-A behavioral change starts with one scoped change:
+For a small, localized fix such as wording, layout, or a default value, change the code and run focused checks. An OpenSpec change directory is optional.
 
-1. `proposal` — why and what changes
-2. `design` — decisions and boundaries
-3. `tasks` — verifiable steps
-4. `delta spec` — added, changed, and removed requirements
-5. strict validation
-6. implementation
-7. named Gates
-8. application and archival
-9. repeated strict validation
+For a change to a protocol, trust boundary, or persistent operation such as update or rollback, write or update a short contract beside the tests before implementation. Describe the observable result, what happens after failure or restart, and which tests prove those guarantees. The [update and rollback contract](../../voboost-inject/daemon/src/product_candidate.test.md) is an example.
 
-Only a rebaseline of the current state may proceed without the change flow, and only by an explicit decision of the project owner.
+Keep existing requirements accurate where they cover the affected behavior. Validate changes to OpenSpec artifacts with the repository's strict check.
 
 ## New agent
 

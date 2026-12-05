@@ -21,121 +21,47 @@
 
 ## Статусы
 
-Исходники и выпуск beta1 содержат ровно семь stable-агентов и исполнитель ui-qinggan только для Settings. Отложенные features и их metadata находятся за пределами репозитория исходников.
+[Профиль выпуска](../../voboost-agents/release-profile.json) задаёт состав агентов. В сборку `release` входят `stableAgents`. В сборку `development` также входят агенты со статусом `unstable` из `developmentCandidates`. Статус `planned` означает, что работа запланирована. На сгенерированной [странице статусов агентов](agents-status.ru.md) указаны целевые процессы, применимость, документация и открытые проверки. Для запуска в целевом процессе агент должен подтвердить свой контракт.
 
-## Набор beta1 со статусом `stable`
-
-| ID | Раздел | Целевой процесс | Применимость |
-| --- | --- | --- | --- |
-| `settings` | Voboost | `com.qinggan.app.setting` | Free/Dreamer, 8155/NXP, Android 9/11, China/global |
-| `font-cyrillic` | Интерфейс | 42 точных процесса | Free/Dreamer, 8155/NXP, Android 9/11, China |
-| `keyboard-ru` | Интерфейс | QGIME и его второй процесс | Free/Dreamer, 8155/NXP, Android 9/11, China |
-| `keyboard-en` | Интерфейс | QGIME и его второй процесс | Free/Dreamer, 8155/NXP, Android 9/11, China |
-| `launcher-apps` | Интерфейс | `com.qinggan.app.launcher` | Free/Dreamer, 8155/NXP, Android 9/11, China |
-| `vehicle-drive-forced-ev` | Автомобиль | `com.qinggan.systemservice` | Free/Dreamer, 8155, Android 9/11, hybrid, China/global |
-| `vehicle-drive-pedestrian-warning` | Автомобиль | `com.qinggan.systemservice` | Free/Dreamer, 8155/NXP, Android 9/11, EV/hybrid, China/global |
-
-Применимость выбирает кандидата, а не доказывает поддержку. Например, `vehicle-drive-forced-ev` допускает семейство Free/Dreamer, но конкретный процесс начнёт работу только при полном совпадении Java-контракта.
+Внутренний исполнитель `ui-qinggan` входит в оба набора и запускается в Setting и VehicleSetting. Он отображает интерфейс, который предоставляют агенты, и доступен без отдельного пользовательского переключателя. Подробнее в [документации исполнителя Qinggan](../../voboost-agents/src/main/java/ru/voboost/ui/qinggan/QingganExecutor.ru.md).
 
 ## Метаданные
 
-Каждый агент содержит `<Name>Agent.json`. Пример:
-
-```json
-{
-    "id": "vehicle-drive-forced-ev",
-    "category": "vehicle",
-    "status": "stable",
-    "order": 23,
-    "class": "ru.voboost.agents.vehicle.drive.forcedev.VehicleDriveForcedEvAgent",
-    "target": "com.qinggan.systemservice",
-    "activation": {
-        "type": "checkbox",
-        "default": false
-    },
-    "title": {
-        "en": "Forced EV mode",
-        "ru": "Принудительный режим EV"
-    },
-    "description": {
-        "en": "Keeps electric drive mode requested when the vehicle allows it.",
-        "ru": "Удерживает запрос электрического режима движения, когда автомобиль его допускает."
-    },
-    "applicability": {
-        "chip": [
-            "8155"
-        ],
-        "vehicle": [
-            "free",
-            "dreamer"
-        ],
-        "android": [
-            9,
-            11
-        ],
-        "powertrain": [
-            "hybrid"
-        ],
-        "market": [
-            "china",
-            "global"
-        ]
-    }
-}
-```
+Файл `<Name>Agent.json` лежит рядом с реализацией агента. [Метаданные лаунчера](../../voboost-agents/src/main/java/ru/voboost/agents/launcher/apps/LauncherAgent.json) показывают, как объявить переключатель и несколько целевых процессов.
 
 Метаданные задают:
 
 - стабильный ID
 - категорию и место в Settings
 - статус
+- приоритет запуска
 - входной класс
 - точные целевые процессы
 - способ включения
 - локализованные название и описание
 - применимость по chip, vehicle, Android, powertrain и market
 - необходимые UI-ресурсы
-- описание отдельной вкладки Settings, если агент её предоставляет
 - конфликты и типизированные параметры, если они есть
 
 Метаданные не содержат отдельный пакет, путь APK, сертификат, хеш штатного APK или список прошивок.
 
-`<Name>Agent.json` проверяется до компиляции. Корень принимает только `activation`, `applicability`, `category`, `class`, `description`, `disables`, `id`, `options`, `order`, `requiresArtifacts`, `settingsTab`, `status`, `target` и `title`; неизвестные поля запрещены.
+[Валидатор сборки](../../voboost-agents/build.gradle.kts) проверяет `<Name>Agent.json` до компиляции и отклоняет неизвестные поля. `id` — уникальное имя в kebab-case. `class` — точный FQCN входного класса. `target` — точное имя процесса или непустой массив таких имён. Локализованные строки содержат `en` и `ru`. `order` задаёт уникальное место каждой отображаемой записи. Служебный агент `settings` использует отрицательное значение.
 
-`id` — уникальное имя в kebab-case, `class` — точный FQCN входного класса, `target` — строка или непустой массив точных процессов, а локализованные строки содержат `en` и `ru`. `order` задаёт сортировку и уникальное место отображаемой записи; служебный `settings` использует отрицательное значение, а остальные показываемые агенты не могут использовать совпадающее место.
+Для пользовательского переключателя укажите `checkbox` с булевым `default`. Служебный агент `settings` использует `config` с точными `key` и `value`. Для агентов со статусом `planned` укажите `disabled`.
 
-Исходники beta1 принимают только stable metadata. Каталог использует `checkbox` с булевым `default` и служебный Settings `config` с точными `key` и `value`.
-
-Исходный валидатор metadata находится в `voboost-agents/build.gradle.kts`. Форматы создаваемого поколения задают `contracts/agent-generation/agents.schema.json`, `agent-entry-abi.json` и `README.md`. Сборка генерирует каталог и Java-реестр только из прошедших проверку metadata; ручной параллельный список агентов запрещён.
+Сборка генерирует каталог и Java-реестр из проверенных метаданных. [ABI AgentEntry](../../voboost-agents/src/main/resources/agent-entry-abi.json) задаёт точки входа среды выполнения.
 
 ## Отдельная вкладка Settings
 
-Агент, которому нужна отдельная вкладка в настройках машины, объявляет её в подписанных метаданных. В beta1 это делает `logs`:
-
-```json
-{
-    "settingsTab": {
-        "tag": "logs",
-        "order": 1,
-        "menuLayout": "menu_logs",
-        "fragmentLayout": "fragment_logs"
-    }
-}
-```
-
-`tag` уникален среди выбранных агентов и не равен `voboost`. `order` задаёт положение после Voboost. Имена layout должны быть безопасными Android resource names и присутствовать во всех ABI ресурсов, заявленных агентом. Сборка переносит эти поля в подписанный каталог и проверяет XML до создания DEX.
-
-Во время запуска агент регистрирует фабрику Fragment через `AgentContext.settingsTabs()`. Среда сама связывает регистрацию с ID агента и принятыми `settingsTab`; произвольный `ownerId`, другой тег или layout не принимаются. Агент `settings` получает только общий упорядоченный снимок реестра и не содержит специальных условий для конкретного расширения.
-
-Регистрация не включает `settings` и не меняет `voboost-startup`. В режиме `hidden` выбранное состояние агента сохраняется, но вкладка не показывается; при возврате в `interface` активный `settings` восстанавливает её из реестра. Остановка агента обязана закрыть регистрацию и освободить контроллер содержимого.
+Чтобы добавить вкладку в Setting, укажите его процесс в целях агента. Вызовите `show("settings", tab)` через `AgentContext.ui()` с идентификатором вкладки, задайте позицию и локализованный заголовок, затем опубликуйте панель. Исполнитель добавит её в Setting. При остановке агент закрывает публикацию. См. [реализацию вкладки Applications](../../voboost-agents/src/main/java/ru/voboost/agents/launcher/apps/LauncherApplicationsAgent.java).
 
 ## Целевой процесс и пакет
 
-`target` называет точный Android process. Каталог агентов содержит только:
+`target` задаёт точное имя процесса Android. Сгенерированный каталог записывает это имя в `process` и добавляет поля для размещения и загрузки модуля.
 
 ```json
 {
-    "process": "com.qinggan.systemservice",
+    "process": "com.qinggan.app.setting",
     "boot": false
 }
 ```

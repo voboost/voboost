@@ -67,10 +67,10 @@ type Locale = "ru" | "en";
 type Metadata = {
     id: string;
     status: "stable" | "unstable" | "planned";
-    class: string;
     target: string | string[];
     applicability: Record<string, Array<string | number>>;
 };
+type ExecutorMetadata = Pick<Metadata, "id" | "target">;
 
 type Entry = {
     path: string;
@@ -83,7 +83,8 @@ type Entry = {
 function files(directory: string): string[] {
     return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
         const path = join(directory, entry.name);
-        return entry.isDirectory() ? files(path) : [path];
+        if (entry.isDirectory() && /\.(?:test|screenshots)$/u.test(entry.name)) return [];
+        return entry.isDirectory() ? files(path) : entry.isFile() ? [path] : [];
     });
 }
 
@@ -95,8 +96,8 @@ function target(value: string | string[], locale: Locale): string {
     const values = Array.isArray(value) ? value : [value];
     if (values.length > 3) {
         return locale === "ru"
-            ? `${values.length} процессов; точный список — в документе агента`
-            : `${values.length} processes; see the agent document for the exact list`;
+            ? `${values.length} процессов; точный список — в документации`
+            : `${values.length} processes; see the documentation for the exact list`;
     }
     return values.map((item) => `\`${item}\``).join(", ");
 }
@@ -130,21 +131,21 @@ function relativeFromDeveloper(productRoot: string, path: string): string {
     return relative(join(productRoot, "docs-dev"), path).replaceAll("\\", "/");
 }
 
-function canonicalOwnerPath(entry: Entry, productRoot: string, sourcePath: string): string {
+function canonicalOwnerPath(agentsRoot: string, productRoot: string, sourcePath: string): string {
     const canonicalRoot = resolve(productRoot, "../voboost-agents");
-    return join(canonicalRoot, relative(entry.agentsRoot, sourcePath));
+    return join(canonicalRoot, relative(agentsRoot, sourcePath));
+}
+
+function documentLink(metadataPath: string, productRoot: string, agentsRoot: string, locale: Locale): string {
+    const path = metadataPath.replace(/\.json$/u, locale === "ru" ? ".ru.md" : ".md");
+    const document = canonicalOwnerPath(agentsRoot, productRoot, path);
+    const label = locale === "ru" ? "Документ" : "Document";
+    return `[${label}](${relativeFromDeveloper(productRoot, document)})`;
 }
 
 function links(entry: Entry, productRoot: string, locale: Locale): string {
-    const simple = entry.metadata.class.slice(entry.metadata.class.lastIndexOf(".") + 1);
-    const agentDocument = join(
-        dirname(entry.path),
-        `${simple}.${locale === "ru" ? "ru." : ""}md`,
-    );
-    const canonicalDocument = canonicalOwnerPath(entry, productRoot, agentDocument);
-    const canonicalSpec = canonicalOwnerPath(entry, productRoot, entry.specPath);
-    const agentLabel = locale === "ru" ? "Документ" : "Document";
-    return `[${agentLabel}](${relativeFromDeveloper(productRoot, canonicalDocument)}) · `
+    const canonicalSpec = canonicalOwnerPath(entry.agentsRoot, productRoot, entry.specPath);
+    return `${documentLink(entry.path, productRoot, entry.agentsRoot, locale)} · `
         + `[OpenSpec](${relativeFromDeveloper(productRoot, canonicalSpec)})`;
 }
 
@@ -170,7 +171,7 @@ function openChecks(entries: Entry[], productRoot: string, locale: Locale): stri
         .map((entry) => {
             const spec = relativeFromDeveloper(
                 productRoot,
-                canonicalOwnerPath(entry, productRoot, entry.specPath),
+                canonicalOwnerPath(entry.agentsRoot, productRoot, entry.specPath),
             );
             const checks = entry.unverified.map((title, index) => {
                 const label = locale === "ru"
@@ -190,9 +191,8 @@ function openChecks(entries: Entry[], productRoot: string, locale: Locale): stri
 
 const rank = { stable: 0, unstable: 1, planned: 2 } as const;
 
-function entries(agentsRoot: string): Entry[] {
-    const sourceRoot = join(agentsRoot, "src/main/java/ru/voboost/agents");
-    return files(sourceRoot)
+function entries(sourceFiles: string[], agentsRoot: string): Entry[] {
+    return sourceFiles
         .filter((path) => path.endsWith("Agent.json"))
         .map((path) => {
             const metadata = JSON.parse(readFileSync(path, "utf8")) as Metadata;
@@ -209,8 +209,25 @@ function entries(agentsRoot: string): Entry[] {
             || left.metadata.id.localeCompare(right.metadata.id));
 }
 
+function executorSection(sourceFiles: string[], productRoot: string, agentsRoot: string, locale: Locale): string {
+    const executors = sourceFiles
+        .filter((path) => path.endsWith("Executor.json"))
+        .map((path) => ({ path, metadata: JSON.parse(readFileSync(path, "utf8")) as ExecutorMetadata }))
+        .sort((left, right) => left.metadata.id.localeCompare(right.metadata.id));
+    if (executors.length === 0) return "";
+
+    const heading = locale === "ru" ? "## Внутренние исполнители" : "## Internal executors";
+    const intro = locale === "ru"
+        ? "Исполнители выполняют работу агентов в штатных процессах. Их подключением управляет среда выполнения."
+        : "Executors do work on behalf of agents in stock processes. The runtime manages their activation.";
+    const table = locale === "ru" ? "| Исполнитель | Процессы | Документ |" : "| Executor | Processes | Document |";
+    const rows = executors.map(({ path, metadata }) => `| \`${metadata.id}\` | ${target(metadata.target, locale)} | ${documentLink(path, productRoot, agentsRoot, locale)} |`);
+    return `\n\n${heading}\n\n${intro}\n\n${table}\n| --- | --- | --- |\n${rows.join("\n")}`;
+}
+
 function generate(productRoot: string, agentsRoot: string, locale: Locale): string {
-    const all = entries(agentsRoot);
+    const sourceFiles = files(join(agentsRoot, "src/main/java"));
+    const all = entries(sourceFiles, agentsRoot);
     const counts = Object.fromEntries(
         ["stable", "unstable", "planned"].map((status) => [
             status,
@@ -219,6 +236,7 @@ function generate(productRoot: string, agentsRoot: string, locale: Locale): stri
     );
     const rows = all.map((entry) => `| \`${entry.metadata.id}\` | \`${entry.metadata.status}\` | ${target(entry.metadata.target, locale)} | ${applicability(entry.metadata.applicability)} | ${contribution(entry, locale)} | ${links(entry, productRoot, locale)} |`);
     const checks = openChecks(all, productRoot, locale);
+    const executors = executorSection(sourceFiles, productRoot, agentsRoot, locale);
 
     if (locale === "en") {
         return `# Agent status
@@ -235,7 +253,7 @@ The Next contribution column shows the number of OpenSpec Unverified requirement
 
 | Agent | Status | Processes | Applicability | Next contribution | Documents |
 | --- | --- | --- | --- | --- | --- |
-${rows.join("\n")}
+${rows.join("\n")}${executors}
 
 ${checks}
 
@@ -261,7 +279,7 @@ After a change, run the generator and the complete agent checks. The generated p
 
 | Агент | Статус | Процессы | Применимость | Следующий вклад | Документы |
 | --- | --- | --- | --- | --- | --- |
-${rows.join("\n")}
+${rows.join("\n")}${executors}
 
 ${checks}
 

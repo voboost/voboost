@@ -4,7 +4,7 @@
 
 Страница создаётся из метаданных и применённого OpenSpec в соседнем репозитории `voboost-agents`. Ручного второго списка статусов нет.
 
-Состав: **18 stable**, **0 unstable**, **0 planned**.
+Состав: **18 stable**, **2 unstable**, **0 planned**.
 
 Обозначения применимости: chip — процессор `8155` или `nxp`; vehicle — `free` или `dreamer`; версия Android; powertrain — `ev` или `hybrid`; market — `china` или `global`.
 
@@ -12,12 +12,12 @@
 
 | Агент | Статус | Процессы | Применимость | Следующий вклад | Документы |
 | --- | --- | --- | --- | --- | --- |
-| `font-cyrillic` | `stable` | 42 процессов; точный список — в документе агента | 8155/nxp; free/dreamer; A9/11; ev/hybrid; china | Открытых проверок: 4 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/font/cyrillic/FontCyrillicAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-font-cyrillic/spec.md) |
-| `i18n-en` | `stable` | 4 процессов; точный список — в документе агента | 8155; free; A9/11; ev/hybrid; china | Открытых проверок: 2 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/i18n/en/I18nEnAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-i18n-en/spec.md) |
-| `i18n-ru` | `stable` | 7 процессов; точный список — в документе агента | 8155; free; A9/11; ev/hybrid; china | Открытых проверок: 5 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/i18n/ru/I18nRuAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-i18n-ru/spec.md) |
+| `font-cyrillic` | `stable` | 42 процессов; точный список — в документации | 8155/nxp; free/dreamer; A9/11; ev/hybrid; china | Открытых проверок: 4 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/font/cyrillic/FontCyrillicAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-font-cyrillic/spec.md) |
+| `i18n-en` | `stable` | 4 процессов; точный список — в документации | 8155; free; A9/11; ev/hybrid; china | Открытых проверок: 2 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/i18n/en/I18nEnAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-i18n-en/spec.md) |
+| `i18n-ru` | `stable` | 7 процессов; точный список — в документации | 8155; free; A9/11; ev/hybrid; china | Открытых проверок: 5 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/i18n/ru/I18nRuAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-i18n-ru/spec.md) |
 | `keyboard-en` | `stable` | `com.qinggan.app.qgime`, `com.qinggan.app.qgime.second` | 8155/nxp; free/dreamer; A9/11; ev/hybrid; china | Открытых проверок: 4 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/keyboard/en/KeyboardEnAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-keyboard-en/spec.md) |
 | `keyboard-ru` | `stable` | `com.qinggan.app.qgime`, `com.qinggan.app.qgime.second` | 8155/nxp; free/dreamer; A9/11; ev/hybrid; china | Открытых проверок: 4 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/keyboard/ru/KeyboardRuAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-keyboard-ru/spec.md) |
-| `launcher` | `stable` | 4 процессов; точный список — в документе агента | 8155/nxp; free/dreamer; A9/11; ev/hybrid; china | Открытых проверок: 11 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/launcher/apps/LauncherAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-launcher/spec.md) |
+| `launcher` | `stable` | 4 процессов; точный список — в документации | 8155/nxp; free/dreamer; A9/11; ev/hybrid; china | Открытых проверок: 11 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/launcher/apps/LauncherAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-launcher/spec.md) |
 | `login-activation-skip` | `stable` | `com.qinggan.app.login` | 8155; free/dreamer; A9/11; ev/hybrid; china | Открытых проверок: 1 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/login/activationskip/LoginActivationSkipAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-login-activation-skip/spec.md) |
 | `media-apps` | `stable` | `com.qinggan.app.launcher`, `com.qinggan.media` | 8155; free; A9/11; hybrid; china/global | Открытых проверок: 1 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/media/apps/MediaAppsAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-media-apps/spec.md) |
 | `media-popup-external-apps` | `stable` | `com.qinggan.app.islandapp` | 8155; free/dreamer; A9/11; ev/hybrid; china/global | Открытых проверок: 3 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/media/popupexternalapps/MediaPopupExternalAppsAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-media-popup-external-apps/spec.md) |
@@ -30,6 +30,16 @@
 | `vehicle-drive-forced-ev` | `stable` | `com.qinggan.app.vehiclesetting`, `com.qinggan.app.launcher`, `com.qinggan.canbus.service` | 8155; free; A9/11; hybrid; china/global | Открытых проверок: 18 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/vehicle/drive/forcedev/VehicleDriveForcedEvAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-vehicle-drive-forced-ev/spec.md) |
 | `vehicle-drive-outing` | `stable` | `com.qinggan.app.vehicle`, `com.qinggan.app.vehiclesetting` | 8155; free/dreamer; A9/11; ev/hybrid; china/global | Открытых проверок: 3 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/vehicle/drive/outing/VehicleDriveOutingAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-vehicle-drive-outing/spec.md) |
 | `vehicle-drive-pedestrian-warning` | `stable` | `com.qinggan.app.vehiclesetting`, `com.qinggan.app.launcher`, `com.qinggan.canbus.service` | 8155; free; A9/11; ev/hybrid; china/global | Открытых проверок: 13 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/vehicle/drive/pedestrianwarning/VehicleDrivePedestrianWarningAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-vehicle-drive-pedestrian-warning/spec.md) |
+| `vehicle-restore-drive` | `unstable` | `com.qinggan.canbus.service`, `com.qinggan.app.vehiclesetting` | 8155/nxp; free; A9/11; ev/hybrid; china/global | Открытых проверок: 2 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/vehicle/restore/drive/VehicleRestoreDriveAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-vehicle-restore-drive/spec.md) |
+| `vehicle-restore-seats` | `unstable` | `com.qinggan.app.vehicle` | 8155/nxp; free; A9/11; ev/hybrid; china/global | Открытых проверок: 2 | [Документ](../../voboost-agents/src/main/java/ru/voboost/agents/vehicle/restore/seats/VehicleRestoreSeatsAgent.ru.md) · [OpenSpec](../../voboost-agents/openspec/specs/agent-vehicle-restore-seats/spec.md) |
+
+## Внутренние исполнители
+
+Исполнители выполняют работу агентов в штатных процессах. Их подключением управляет среда выполнения.
+
+| Исполнитель | Процессы | Документ |
+| --- | --- | --- |
+| `ui-qinggan` | `com.qinggan.app.setting`, `com.qinggan.app.vehiclesetting` | [Документ](../../voboost-agents/src/main/java/ru/voboost/ui/qinggan/QingganExecutor.ru.md) |
 
 ## Непроверенные требования
 
@@ -172,6 +182,16 @@
 - [Непроверенное требование 11](../../voboost-agents/openspec/specs/agent-vehicle-drive-pedestrian-warning/spec.md#unverified-current-timing-runtime-acceptance)
 - [Непроверенное требование 12](../../voboost-agents/openspec/specs/agent-vehicle-drive-pedestrian-warning/spec.md#unverified-installed-pedestrian-warning-role-acceptance)
 - [Непроверенное требование 13](../../voboost-agents/openspec/specs/agent-vehicle-drive-pedestrian-warning/spec.md#unverified-oem-input-during-owner-or-lifecycle-transitions)
+
+### `vehicle-restore-drive`
+
+- [Непроверенное требование 1](../../voboost-agents/openspec/specs/agent-vehicle-restore-drive/spec.md#unverified-guest-selection-and-daemon-persistence-in-the-target)
+- [Непроверенное требование 2](../../voboost-agents/openspec/specs/agent-vehicle-restore-drive/spec.md#unverified-oem-guest-cold-start-drive-sequence)
+
+### `vehicle-restore-seats`
+
+- [Непроверенное требование 1](../../voboost-agents/openspec/specs/agent-vehicle-restore-seats/spec.md#unverified-injected-oem-seat-memory-panel)
+- [Непроверенное требование 2](../../voboost-agents/openspec/specs/agent-vehicle-restore-seats/spec.md#unverified-oem-guest-position-storage-and-cold-recall)
 
 ## Как изменить статус
 

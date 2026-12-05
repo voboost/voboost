@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 
 const product = resolve(import.meta.dirname, "../..");
@@ -16,6 +16,7 @@ function markdown(file: string): string {
 function files(directory: string): string[] {
     return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
         const file = join(directory, entry.name);
+        if (entry.isDirectory() && /\.(?:test|screenshots)$/u.test(entry.name)) return [];
         return entry.isDirectory() ? files(file) : entry.isFile() ? [file] : [];
     });
 }
@@ -40,15 +41,21 @@ test("general component guides have one paired product home", () => {
     if (existsSync(oldInstaller)) assert.deepEqual(readdirSync(oldInstaller).filter((name) => name.endsWith(".md")), []);
 });
 
-test("every agent keeps its exact documentation pair beside metadata and code", () => {
-    const metadata = files(join(agents, "src/main/java/ru/voboost/agents")).filter((file) => file.endsWith("Agent.json"));
+test("every agent and executor keeps its paired documentation reachable from the status index", () => {
+    const metadata = files(join(agents, "src/main/java")).filter((file) => /(?:Agent|Executor)\.json$/u.test(file));
     assert.ok(metadata.length > 0);
-    for (const input of metadata) {
-        for (const language of ["", ".ru"]) {
+    for (const language of ["", ".ru"]) {
+        const index = `agents-status${language}.md`;
+        const indexLinks = new Set(links(markdown(join(product, "docs-dev", index))));
+        for (const input of metadata) {
             const file = input.replace(/\.json$/, `${language}.md`);
             assert.ok(existsSync(file), file);
             assert.equal(existsSync(join(product, "docs-dev", basename(file))), false);
-            for (const href of links(markdown(file))) {
+            const link = `../../voboost-agents/${relative(agents, file).replaceAll("\\", "/")}`;
+            assert.ok(indexLinks.has(link), `${index}: missing ${link}`);
+            const document = markdown(file);
+            assert.notEqual(document.trim(), "", file);
+            for (const href of links(document)) {
                 if (href.startsWith("#") || /^[a-z][a-z\d+.-]*:/i.test(href)) continue;
                 const target = resolve(dirname(file), decodeURIComponent(href.split(/[?#]/, 1)[0]));
                 assert.ok(existsSync(target), `${file}: ${href}`);

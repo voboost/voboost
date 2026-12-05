@@ -6,28 +6,30 @@ The Voboost tab in the vehicle settings controls agents and startup mode. Choose
 
 ## Tab sections
 
-- **Voboost** — version and startup mode
-- **Localization** — Russian and English translation agents
+- **English localization** — English translation and English-only keyboard
+- **Russian localization** — Russian translation, Russian and English keyboard, and the Cyrillic font fix
 - **Vehicle** — driving features and vehicle settings
-- **Interface** — font, keyboard, and launcher features
+- **Interface** — launcher and phone features
 - **Unstable** — features for development and verification
-- **Removal** — complete Voboost removal
+- **Media** — media app and steering-wheel controls
+- **System** — activation and engineering menu features
+- **Uninstall** — complete Voboost removal
 
-A section appears only when the installed catalog contains relevant agents. Localization is the first feature section, above Vehicle.
+Startup options appear at the top of the tab. Feature sections depend on the installed build. See the [agent catalog](../docs-dev/agents-status.md) for each feature’s compatibility.
 
 ## Turning features on and off
 
-After a switch is pressed, it waits for a Saved receipt from `voboost-daemon`. On failure, the choice remains visible for retry and a notification explains the problem. Saving the choice and applying the feature are verified separately.
+A checkbox shows your selection immediately and stays disabled while Voboost saves the change. If saving fails, a notification explains the problem and the checkbox keeps your latest selection so you can retry. Voboost confirms separately whether the selected feature is running.
 
-Turning an agent off stops its actions and returns the feature it manages to its saved state. It does not affect other agents.
+Turning a section off stops all agents in it while keeping their individual selections. Turn the section back on to run only the agents you had selected.
 
-## beta1 features
+## Feature examples
 
 ### Localization
 
-`i18n-ru` adds Russian translation with English for untranslated text. `i18n-en` translates remaining Chinese text into English and repairs the stock English fallback for unknown locales. Available agents appear under Localization.
+The Russian localization agent adds Russian with English for untranslated text. The English localization agent translates supported Chinese text that remains in the English interface.
 
-Both checkboxes can be enabled together. Disabling one preserves the other. They enable agents without changing the current language: select it separately in the stock settings. The actual system language determines what is displayed.
+You can turn on both localization agents. Choose the display language separately in the vehicle’s stock settings.
 
 ### Cyrillic in the semibold font
 
@@ -41,7 +43,7 @@ These agents are mutually exclusive: enabling one disables the other. If both fe
 
 ### Third-party apps in the launcher
 
-`launcher-apps` shows installed apps that can be opened from the stock launcher on Chinese-market vehicles. The list updates automatically after an app is installed, removed, or updated.
+`launcher` shows installed apps that can be opened from the stock launcher on Chinese-market vehicles. The list updates automatically after an app is installed, removed, or updated.
 
 ### Forced EV
 
@@ -49,21 +51,17 @@ These agents are mutually exclusive: enabling one disables the other. If both fe
 
 ### Pedestrian warning sound
 
-`vehicle-drive-pedestrian-warning` preserves only a confirmed choice to disable the pedestrian warning sound. After the CAN transport goes down and comes back, it restores that disabled choice if the stock system enabled the sound. A normal later manual enable is accepted as the new choice and cancels restoration.
-
-### Logs
-
-The unstable `logs` agent adds a Logs tab below the Voboost tab. It is intended for development and diagnostics and does not affect the other agents.
+The pedestrian warning agent remembers a confirmed choice to turn the warning sound off and restores it when the vehicle starts. Turning the sound back on cancels restoration.
 
 ## Startup modes
 
 The Voboost mode can be changed at the top of the tab:
 
-- **Interface** — selected agents run and the Voboost tab is visible
+- **Normal start** — selected agents run and the Voboost tab is visible
 - **Hidden** — selected agents run and the Voboost tab is hidden
-- **Disabled** — Voboost and its agents do not start
+- **Do not start** — Voboost and its agents do not start
 
-To restore the tab from Hidden or Disabled mode, use `voboost-installer` and select Interface mode.
+To restore the tab, select **With the Voboost tab** in the installer.
 
 ## Managing an installed release from a computer
 
@@ -73,11 +71,11 @@ If the installer contains the same version, management actions remain available 
 
 ## After a reboot
 
-Voboost preserves the startup mode and agent selections. `voboost-daemon` starts only enabled and compatible agents, and the tab shows their confirmed state.
+Voboost remembers the startup mode and your agent selections. In **Normal start**, the tab shows whether selected features are running.
 
 ## Next steps
 
 - [how Voboost updates](updates.md)
-- [viewing and downloading logs](logs.md)
+- [downloading logs](logs.md)
 - [restoring Voboost after a stock firmware update](restore.md)
 - [removing Voboost completely](uninstall.md)

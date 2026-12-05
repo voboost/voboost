@@ -14,15 +14,15 @@ On the normal desktop path, the GUI asks for confirmation. The installer invokes
 /data/voboost/voboost-inject --request-desktop-uninstall
 ```
 
-Both entry points publish a durable request on Android. The installed software uses the installation inventory and original files recorded on Android and QNX. If QNX is provisioned, Android runs the installed version's Cluster removal helper. When signed completion is unavailable but a complete recovery snapshot can be retained, independent Android cleanup proceeds with that snapshot preserved. Init resumes the Android transaction across reboots. The desktop observes progress and independently checks Android absence after the final boot. Disconnecting the desktop after admission leaves the request and journals on the device.
+Both entry points publish a durable request on Android. The installed software uses the installation inventory and original files recorded on Android and QNX. If QNX is provisioned, the installed Android service delivers the original signed request over pinned mTLS. Android can remove the package and its overlays while QNX is unavailable. The protected request, journal, and bootable recovery runtime stay in place through that wait. Init resumes the Android transaction across reboots. The desktop observes progress and independently checks Android absence after the final boot. Disconnecting the desktop after admission leaves the request and journals on the device.
 
 The desktop selects this route via the installed program's `--uninstall-protocol` response. It uses the existing recovery path for older installations and when the installed program is missing or cannot execute. Recovery relies on device probes and retained evidence for each object.
 
 An explicit fresh installation also supports a vehicle already removed through Settings while the computer was disconnected. It first proves complete Android absence and the stock QNX surfaces. If old host credentials remain, their exact private directory is preserved under its original basename followed by `-unconfirmed-<boot-id>-<nonce>`. Each preservation selects a new random nonce, so an earlier archive from the same boot remains intact. The active slot is then available for a fresh pairing. This preserves recovery material without claiming a signed removal result for the old pairing. An installed product, unknown surface, changed directory, or collision at the newly selected preservation destination blocks this path.
 
-## Unavailable QNX and partial outcome
+## Recovery after Android runtime removal
 
-Recovery inputs remain inside `/data/voboost/recovery/<transactionId>`: private pairing material, the original signed request and recovery components. They are removed last. An unavailable QNX does not prove its absence and does not authorize discarding these inputs.
+If an earlier teardown has already removed the Android runtime, recovery inputs remain inside `/data/voboost/recovery/<transactionId>`: private pairing material, the original signed request and recovery components. They are removed last. An unavailable QNX does not prove its absence and does not authorize discarding these inputs.
 
 After Android cleanup and a new boot, the installer verifies all ordinary Android surfaces except the retained root and separately verifies the allowed inert recovery contents. Successful checks yield `partial`, containing `android-clean` and the pending `cluster` domain. The installer preserves pairing and refuses a fresh installation on that result. Full completion still requires complete absence, including recovery.
 
@@ -36,7 +36,7 @@ Offline continuation requires the retained protected desktop pairing. Missing pa
 
 ## Preparation and ownership transfer
 
-`voboost-inject` first attempts signed Cluster removal while keeping its courier available. A pending request permits Android cleanup only after its private recovery inputs have been retained. It then freezes generation activation, stops injection jobs, clears pending retries, and drains Launcher cache writers. This preparation does not remove every in-process hook or stop every injected agent. The terminal reboot removes the injected code; subsequent absence checks verify the result.
+`voboost-inject` queues the signed Cluster request and starts the device-owned delivery worker. A positively identified pending request allows package and overlay cleanup, with the installed runtime available for recovery after reboot. It then freezes generation activation, stops injection jobs, clears pending retries, and drains Launcher cache writers. This preparation does not remove every in-process hook or stop every injected agent. The terminal reboot removes the injected code; subsequent absence checks verify the result.
 
 After preparation, `voboost-inject` creates `recovery/<transactionId>/uninstall-journal.json`, publishes the root `operation.json`, and starts the fixed no-argument `/data/voboost/voboost-uninstall`. The program accepts ownership only from an allowed parent, with UID 0, a fixed `root:root 0700` executable, an `uninstall` role signature, and consistent journal and `operation.json`.
 
@@ -47,6 +47,12 @@ Before the first deletion, the operation verifies the persistent inventory, curr
 An object is not changed when Voboost ownership is unproven, its path or inode changed, a link is present, a bound is exceeded, original data is missing, or current bytes do not match the installed boundary.
 
 The APK is observed twice with the same `ru.voboost` package name, user 0, `versionCode`, v2/v3 certificate, dynamic path, inode, and size. A change between observations stops the operation before system cleanup.
+
+## Normal removal with a paired cluster
+
+1. Android records the removal request and starts QNX restoration. QNX restores its original startup files, reboots once, checks that the previous boot and Voboost processes are gone, and removes its own files. Android verifies and retains the signed QNX receipt. An Android preparation error leaves the QNX request active.
+2. Android removes the application and the managed localization overlays, then reboots. The uninstaller resumes from its journal and checks the new boot, Enforcing mode, and package and overlay absence. While QNX is pending, Android can restart the frozen removal service in another boot. The uninstaller verifies the final QNX receipt before removing that service and the remaining runtime.
+3. Android restores the original SELinux policy and verifies its own teardown. With QNX already confirmed, the uninstaller removes the remaining recovery data and its own executable, then requests the second Android reboot. The connected installer verifies the final boot after the removal program has gone.
 
 ## States and conditional reboots
 

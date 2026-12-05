@@ -6,9 +6,11 @@
 
 ## Startup routing
 
-Before Welcome, the installer performs bounded device inspection. An active operation opens Current Operation. A healthy installed product opens management actions. A recoverable degraded product offers Restore and Uninstall. Unknown or unrecoverable state disables mutation and shows exact diagnostics. Only an absent product enters the installation flow.
+Desktop CLI commands run the shared backend directly. Only the graphical installer enters the window event loop, so a terminal command can complete without an OS window restoration prompt.
 
-Installed management offers startup mode, Restore, logs, Uninstall, and Upgrade only when the embedded installer release is newer and compatibility permits it. It does not manage individual agents or offer downgrade.
+Before Welcome, the installer performs a bounded inspection of the selected device. An active or failed operation opens **Current operation** before the installer compares release versions. While the operation is running or waiting for a reboot, the screen polls the device status. The device owns execution. A failed Install, Restore or Uninstall can offer **Retry**. Before retrying, the installer checks the operation type, transaction ID and status sequence. Retrying Install also requires the original signed package. For Update, the screen displays the status without a Retry action.
+
+A healthy installation opens Management with startup mode, Restore, logs and Uninstall as supported by device inspection. A degraded installation with recovery authority offers Restore and Uninstall. An unknown or unrecoverable state shows diagnostics and disables changes. An absent product enters the installation flow.
 
 The startup selector saves intent for the next vehicle boot. Its canonical receipt confirms durable configuration, not immediate runtime activation. The current boot keeps its existing startup session; saving does not restart inject or wait for its status. The storage daemon remains resident even when the selected startup mode is `none`.
 
@@ -21,7 +23,7 @@ The WebView sends only a validated ADB serial, closed operation enum, or startup
 | Platform | Package | Product/ADB storage |
 | --- | --- | --- |
 | Windows 10/11 x86-64 | `voboost-installer-<release>.exe` | product closure and official ADB trio embedded in one portable PE |
-| macOS arm64+x86_64 | `voboost-installer-<release>.dmg` | separate arm64/x86_64 apps, linked direct ADB, flat closure once in Resources, CLI symlink |
+| macOS arm64 and x86_64 | `voboost-installer-<release>-<arch>.dmg` | separate arm64/x86_64 apps, linked direct ADB, flat closure once in Resources, CLI symlink |
 | Linux x86-64 | `voboost-installer-<release>.tar.bz2` | one mode-`0755` CLI-only ELF entry with embedded closure; system ADB from fixed protected backend locations |
 
 The macOS DMG contains no source archives or source trees. Packaging verifies a separate corresponding-source delivery (`corresponding-source.tar.gz`, `corresponding-source.json`, `BUILD-MODIFIED.md`) but does not export it beside the DMG; the local builder retains it in its work directory. Readable licenses remain in the application. See [modified builds](build-modified.md).
@@ -34,7 +36,7 @@ The common core reads package bytes through one closed `ArtifactSource`: exact l
 
 ## Version handling
 
-The installer resumes any active operation before Welcome, regardless of the version that started it. Restore and Uninstall use the installed machine authority. Upgrade uses the closure embedded in the running installer and appears only when that release is strictly newer and compatibility permits the transition. An older installer never offers downgrade. A schema it cannot interpret permits only bounded diagnostics, Retry, and logs when the fixed endpoint is available.
+Restore and Uninstall use recovery authority from the installed product. Management offers **Update** when the installation is healthy, its recovery status is `managed` or `recoverable`, and device inspection reports `upgradeCompatible: true`. The embedded release must have the same or a newer SemVer and a different verified product manifest. Changed package contents at the same version can therefore qualify. Before staging an update, the installer verifies the installed signed manifest and checks the transition and activation plan. A schema it cannot interpret permits only bounded diagnostics, Retry inspection and logs when the fixed endpoint is available.
 
 ## Related pages
 
@@ -64,7 +66,7 @@ voboost-installer --uninstall [--device SERIAL]
 
 The main packaged executable also accepts `voboost-installer --device SERIAL` without a headless action to open the GUI for that exact target. It uses the CLI device parser and retains the target across discovery, operations, child helpers and reconnect. An unavailable selected device does not fall back to another device. Without `--device`, existing default discovery remains unchanged.
 
-Normal uninstall retains the committed pristine policy identity before teardown. After the device-owned reboot, stock init cache inputs may prove policy removal when the loaded-policy read is permission denied; all nine absence checks remain required, and this verification keeps SELinux Enforcing.
+Normal uninstall retains the committed pristine policy identity before teardown. After the device-owned reboot, stock init inputs may prove policy removal when the loaded-policy read is denied. The verification keeps SELinux Enforcing. The ten required absence checks, in order, are `root`, `app-data`, `init-file`, `package`, `app-op`, `mounts`, `processes`, `init-services`, `localization-overlays` and `policy`. The overlay check covers Voboost overlay files, cached idmaps and package and overlay registrations.
 
 If the Cluster connection drops during removal, rerun `--uninstall` on the same device. The installer checks the retained transaction and its prepared finalizer before continuing. Completion requires a signed QNX absence receipt and the external Android absence checks.
 
@@ -73,8 +75,6 @@ If normal uninstall fails, its existing diagnostic reports the SELinux context, 
 Installation does not display a mandatory license screen or ask for license acceptance. License texts and third-party notices remain available in the distribution.
 
 All three builds also provide CLI `--status` and `--mode interface|hidden|none`; Windows and macOS expose the same controls on the graphical Management screen. On Windows and macOS, adding `--dry-run` to a headless operation validates its arguments without starting the GUI runtime, resolving ADB, contacting a vehicle, or writing logs; Install also validates the embedded signed product closure.
-
-The installer inspects the connected vehicle before Welcome. It resumes an active operation immediately; an installed product opens Management with startup mode, Restore, logs, Uninstall, and Upgrade only when the embedded release is newer and compatible.
 
 `voboost-installer-1.0.0-beta1.exe` is one portable Windows x86-64 executable. Its GUI requires Microsoft Edge WebView2 Runtime, while CLI commands work without WebView2. It extracts only `adb.exe`, `AdbWinApi.dll`, and `AdbWinUsbApi.dll` into a private temporary directory.
 
@@ -85,7 +85,7 @@ Packaging verifies corresponding source as an internal build input; it does not 
 Install and Restore perform only the reboots required by the current verified phase. Uninstall completes after an external observer verifies that Voboost is absent.
 
 
-The CLI supports install, update, restore, uninstall, status, startup mode, logs, help and package verification on all supported platforms. `--update` applies the embedded verified release to an installed product and preserves its settings. The installed application can also initiate an update. Windows and macOS additionally support `--dry-run`, `--diagnostics` and `--emulator-check`. Windows provides `--licenses`. Record runtime acceptance separately for each tested platform.
+The CLI supports install, update, restore, uninstall, status, startup mode, logs, help and package verification on all supported platforms. `--update` applies the embedded verified release to an installed product and preserves its settings. The installed application can also initiate an update. Windows and macOS additionally support `--dry-run` and `--diagnostics`. Windows provides `--licenses`. Record runtime acceptance separately for each tested platform.
 
 `--observe --device SERIAL` reads fixed retained files without changing guest state. Native macOS and standalone Linux share one encoded-response and parser limit of 100 MiB (104,857,600 bytes), including HEX expansion and framing. Overflow returns `unavailable`; a truncated response is never accepted. The decoded runtime publication follows the resident owner’s 1 MiB limit; other fixed files retain their 32 KiB limits. Observe stderr and ordinary text commands keep their separate 64 KiB bounds. These limits do not establish runtime or vehicle readiness.
 
@@ -110,7 +110,7 @@ The Rust test helper supplies `VOBOOST_PRODUCT_VERSION` from the product-owned `
 
 Detailed contracts are maintained in [`voboost/docs-dev`](). User instructions are maintained in [`voboost/docs-user`](../docs-user).
 
-The emulator acceptance adapter is `--emulator-check /absolute/request.json --device emulator-PORT`. It accepts only closed UI, reboot, diagnostic and approved fixture actions, verifies QEMU and Enforcing before root access, and never accepts shell or ADB arguments. The functional gate uses the packaged CLI for every device operation and Voyemu CLI for profile lifecycle; its results do not establish physical vehicle acceptance.
+The product test suite builds a separate emulator driver for UI, reboot, diagnostic and fixture operations. It uses the packaged CLI for installer operations and Voyemu for the emulator session. Release installers omit the emulator driver. See [Testing](testing.md) for the emulator stages and their verification scope.
 
 The closed `inspect`, `snapshot` and `screenshot` actions may observe an active installation through an already-rooted, Enforcing connection without provisioning root or taking its writer lock. `inspect` reports boot completion; the fixed `sleep` and `wake` keys exercise the emulator power transition. These observations do not establish physical vehicle ACC behavior.
 
@@ -126,4 +126,4 @@ The canonical English and Russian Voboost licenses and original bundled-componen
 
 Protected resource-file transactions capture the exact block-device identity and original read-only flag before durably publishing the remount journal. For ext4/f2fs, writable remounts use the shared protected-block path. Normal completion and watchdog recovery restore the filesystem to read-only before restoring its original block flag. Recovery compares the retained journal with the inherited transaction, target, mount topology and original flags; incomplete authority or restoration failure retains the journal and blocks further writes. The journal requires the current schema and explicit original flags; it does not infer protection from the device after an interrupted unlock.
 
-An interrupted update is resumed by its retained transaction when its protected proposal identifies the same verified installation package, including `--install --force`. Resumption observes the existing operation instead of uploading the package again. A failed protected-system step publishes a failed operation with its reason while retaining the recovery journal; it must not remain indefinitely reported as running.
+When Windows or macOS finds an unfinished update whose protected proposal identifies the embedded package, `--update` and `--install --force` can follow the retained transaction without uploading the package again. The standalone Linux CLI rejects `--install --force` while an operation is active or failed. If a protected-system step fails, the device publishes the failure and its reason and retains the recovery journal.
