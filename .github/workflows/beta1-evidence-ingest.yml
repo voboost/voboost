@@ -56,7 +56,6 @@ jobs:
           printf '%s' "$EVIDENCE_PUBLIC_KEY_HEX" | xxd -r -p > "$RUNNER_TEMP/evidence.pub"
           cargo run --manifest-path release/Cargo.toml --locked -- verify-file "$RUNNER_TEMP/evidence.pub" "$RUNNER_TEMP/payload.json" "$RUNNER_TEMP/payload.sig"
           workflow_blob=$(git rev-parse "$GITHUB_SHA:.github/workflows/beta1-evidence-ingest.yml")
-          ci_workflow_blob=$(git rev-parse "$GITHUB_SHA:.github/workflows/beta1-ci.yml")
           source_definition_sha=$(sha256sum release/1.0.0-beta1.toml | cut -d ' ' -f1)
           trust_document_sha=$(sha256sum release/1.0.0-beta1-trust.json | cut -d ' ' -f1)
           product_tree=$(git rev-parse "$GITHUB_SHA^{tree}")
@@ -64,6 +63,7 @@ jobs:
           if test "$KIND" = ci-vehicle; then artifact_name=beta1-ci-vehicle-evidence; fi
           jq -cS --arg repository "$GITHUB_REPOSITORY" --arg workflowCommitSha "$GITHUB_SHA" --arg workflowBlobSha "$workflow_blob" --arg ref "$GITHUB_REF" --arg runId "$GITHUB_RUN_ID" --arg runAttempt "$GITHUB_RUN_ATTEMPT" --arg artifactName "$artifact_name" '. + {producer:{repository:$repository,workflowPath:".github/workflows/beta1-evidence-ingest.yml",workflowCommitSha:$workflowCommitSha,workflowBlobSha:$workflowBlobSha,ref:$ref,runId:$runId,runAttempt:$runAttempt,job:"ingest",artifactName:$artifactName}}' "$RUNNER_TEMP/payload.json" > evidence.json
           if test "$KIND" = local; then
+            ci_workflow_blob=$(git rev-parse "$GITHUB_SHA:.github/workflows/beta1-ci.yml")
             jq -cn --arg workflowCommitSha "$GITHUB_SHA" --arg workflowBlobSha "$workflow_blob" --arg runId "$GITHUB_RUN_ID" --arg runAttempt "$GITHUB_RUN_ATTEMPT" --arg commit "$GITHUB_SHA" --arg tree "$product_tree" --arg ciWorkflowBlobSha "$ci_workflow_blob" --arg definition "$source_definition_sha" --arg trust "$trust_document_sha" --slurpfile evidence evidence.json '{producer:{workflowCommitSha:$workflowCommitSha,workflowBlobSha:$workflowBlobSha,runId:$runId,runAttempt:$runAttempt},product:{commit:$commit,tree:$tree,workflowBlobSha:$ciWorkflowBlobSha,sourceDefinitionSha256:$definition,trustDocumentSha256:$trust},sources:$evidence[0].sources}' > "$RUNNER_TEMP/expected.json"
             for name in app agents inject installer logo; do
               commit=$(jq -r ".sources.$name.commit" evidence.json)
@@ -73,24 +73,22 @@ jobs:
             done
             node tools/beta1-evidence.ts local evidence.json "$RUNNER_TEMP/expected.json"
           else
+            source .github/scripts/beta1-release-artifacts.sh
+            check_publication_roots
+            ci_workflow_blob=$(git rev-parse "$GITHUB_SHA:.github/workflows/beta1-build.yml")
             ci_run=$(jq -r .ci.runId evidence.json)
+            [[ "$ci_run" =~ ^[1-9][0-9]*$ ]]
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_run" > "$RUNNER_TEMP/ci-run.json"
-            test "$(jq -r .path "$RUNNER_TEMP/ci-run.json")" = .github/workflows/beta1-ci.yml
-            test "$(jq -r .head_sha "$RUNNER_TEMP/ci-run.json")" = "$GITHUB_SHA"
-            test "$(jq -r .conclusion "$RUNNER_TEMP/ci-run.json")" = success
+            check_build_run "$RUNNER_TEMP/ci-run.json" "$ci_run" "$GITHUB_SHA" "$GITHUB_REPOSITORY"
+            test "$(jq -r .ci.runAttempt evidence.json)" = "$(jq -r .run_attempt "$RUNNER_TEMP/ci-run.json")"
             for row in finalClosure:beta1-final-signed-closure:closure installerPackages:beta1-installer-packages:packages; do
               key=${row%%:*}; tail=${row#*:}; expected_name=${tail%%:*}; directory=${tail#*:}
               id=$(jq -r ".ci.$key.id" evidence.json); digest=$(jq -r ".ci.$key.digest" evidence.json); payload=$(jq -r ".ci.$key.payloadSha256" evidence.json)
-              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$RUNNER_TEMP/$directory-meta.json"
-              test "$(jq -r .name "$RUNNER_TEMP/$directory-meta.json")" = "$expected_name"
-              test "$(jq -r .workflow_run.id "$RUNNER_TEMP/$directory-meta.json")" = "$ci_run"
-              test "$(jq -r .digest "$RUNNER_TEMP/$directory-meta.json")" = "$digest"
-              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/$directory.zip"
-              test "sha256:$(sha256sum "$RUNNER_TEMP/$directory.zip" | cut -d ' ' -f1)" = "$digest"
-              mkdir "$RUNNER_TEMP/$directory"
-              unzip -q "$RUNNER_TEMP/$directory.zip" -d "$RUNNER_TEMP/$directory"
-              test "$(tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP/$directory" -cf - . | sha256sum | cut -d ' ' -f1)" = "$payload"
+              download_build_artifact "$RUNNER_TEMP/$directory" "$id" "$ci_run" "$expected_name" "$digest" "$payload"
             done
+            check_installer_set "$RUNNER_TEMP/packages"
+            printf '%s' "$(jq -r .roots.productPublicKeyHex release/1.0.0-beta1-trust.json)" | xxd -r -p > "$RUNNER_TEMP/product.pub"
+            verify_release_closure "$RUNNER_TEMP/closure" "$RUNNER_TEMP/product.pub"
             node tools/beta1-evidence.ts inventory "$RUNNER_TEMP/closure" "$RUNNER_TEMP/packages" "$RUNNER_TEMP/artifact-set.json"
             jq -cn --arg workflowCommitSha "$GITHUB_SHA" --arg workflowBlobSha "$workflow_blob" --arg runId "$GITHUB_RUN_ID" --arg runAttempt "$GITHUB_RUN_ATTEMPT" --arg commit "$GITHUB_SHA" --arg ciWorkflowBlobSha "$ci_workflow_blob" --arg definition "$source_definition_sha" --arg trust "$trust_document_sha" --slurpfile evidence evidence.json --slurpfile inventory "$RUNNER_TEMP/artifact-set.json" '{producer:{workflowCommitSha:$workflowCommitSha,workflowBlobSha:$workflowBlobSha,runId:$runId,runAttempt:$runAttempt},product:{commit:$commit,workflowBlobSha:$ciWorkflowBlobSha,sourceDefinitionSha256:$definition,trustDocumentSha256:$trust},ci:$evidence[0].ci,artifactSet:$inventory[0]}' > "$RUNNER_TEMP/expected.json"
             node tools/beta1-evidence.ts ci evidence.json "$RUNNER_TEMP/expected.json"

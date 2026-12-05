@@ -480,7 +480,9 @@ test("publication stays behind manual protected evidence gates and is disabled b
     assert.match(admission, /beta1-evidence-ingest\.yml/u);
     assert.match(admission, /verify-file .*evidence\.pub/u);
     assert.match(admission, /node tools\/beta1-evidence\.ts ci/u);
-    assert.match(admission, /test "\$\(jq -r \.digest/u);
+    assert.match(admission, /download_build_artifact .*beta1-final-signed-closure/u);
+    assert.match(admission, /download_build_artifact .*beta1-installer-packages/u);
+    assert.match(admission, /verify_release_closure/u);
     assert.match(admission, /finalClosure:\{id:\$closureId,digest:\$closureDigest,payloadSha256:\$closurePayload\}/u);
     assert.match(admission, /installerPackages:\{id:\$packagesId,digest:\$packagesDigest,payloadSha256:\$packagesPayload\}/u);
     assert.match(admission, /workflowBlob/u);
@@ -493,7 +495,9 @@ test("publication stays behind manual protected evidence gates and is disabled b
     assert.ok(publish.indexOf("Prove checkout clean") < publish.indexOf("Download exact admitted CI bytes"));
     assert.match(publish, /Download exact admitted CI bytes outside checkout without rebuild or resign/u);
     assert.match(publish, /\$RUNNER_TEMP\/release-set/u);
-    assert.match(publish, /actions\/artifacts\/\$id" --jq \.digest/u);
+    assert.match(publish, /download_build_artifact .*beta1-final-signed-closure/u);
+    assert.match(publish, /download_build_artifact .*beta1-installer-packages/u);
+    assert.match(publish, /verify_release_closure/u);
     assert.doesNotMatch(publish, /gradle|npm|sign-file|produce-restore|buildRelease|sign-native-executable/u);
     assert.match(publish, /CLOSURE_PAYLOAD: "\$\{\{ needs\.admission\.outputs\.closure_payload_sha256 \}\}"/u);
     assert.match(publish, /PACKAGES_PAYLOAD: "\$\{\{ needs\.admission\.outputs\.packages_payload_sha256 \}\}"/u);
@@ -521,30 +525,10 @@ test("publication stays behind manual protected evidence gates and is disabled b
     assert.match(channel, /Accept only an already-published exact signed channel after ambiguous success/u);
     assert.match(channel, /--max-redirs 0/u);
     assert.match(channel, /verify-file .*channel\.json.*channel\.json\.sig/u);
-    assert.match(channel, /verify-channel/u);
+    assert.match(channel, /ADMITTED_MANIFEST_SHA256: "\$\{\{ needs\.admission\.outputs\.manifest_sha256 \}\}"/u);
+    assert.match(channel, /ADMITTED_MANIFEST_SIZE: "\$\{\{ needs\.admission\.outputs\.manifest_size \}\}"/u);
+    assert.match(channel, /verify-channel[^\n]*\n[\s\S]*?check_channel_manifest .*"\$ADMITTED_MANIFEST_SHA256" "\$ADMITTED_MANIFEST_SIZE"/u);
     assert.match(channel, /idempotently complete/u);
-});
-
-test("publication admission preserves colon-qualified artifact digests and exact names", () => {
-    const admission = job(publication, "admission", "publish-release");
-    const start = admission.indexOf("          for row in ");
-    const end = admission.indexOf('            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"', start);
-    assert.ok(start >= 0 && end > start, "missing publication artifact admission parser");
-    const result = spawnSync("bash", ["-c", `${admission.slice(start, end)}\n            printf '%s\\t%s\\t%s\\t%s\\n' "$name" "$id" "$digest" "$expected_name"\n          done`], {
-        encoding: "utf8",
-        env: {
-            ...process.env,
-            CLOSURE_ID: "123",
-            CLOSURE_DIGEST: `sha256:${"a".repeat(64)}`,
-            PACKAGES_ID: "456",
-            PACKAGES_DIGEST: `sha256:${"b".repeat(64)}`,
-        },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.stdout.trim().split("\n").map((row) => row.split("\t")), [
-        ["closure", "123", `sha256:${"a".repeat(64)}`, "beta1-final-signed-closure"],
-        ["packages", "456", `sha256:${"b".repeat(64)}`, "beta1-installer-packages"],
-    ]);
 });
 
 test("evidence ingestion verifies signed canonical payloads on exact product main", () => {

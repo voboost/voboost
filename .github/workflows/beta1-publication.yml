@@ -4,7 +4,7 @@ run-name: beta1-publication ci-${{ inputs.ci_run_id }} closure-${{ inputs.final_
 on:
   workflow_dispatch:
     inputs:
-      ci_run_id: {description: Successful exact beta1 CI run ID, required: true, type: string}
+      ci_run_id: {description: Successful exact beta1-build.yml dispatch run ID, required: true, type: string}
       final_closure_artifact_id: {description: Exact beta1-final-signed-closure artifact ID, required: true, type: string}
       final_closure_artifact_digest: {description: "Actions artifact digest sha256:...", required: true, type: string}
       final_closure_payload_sha256: {description: Canonical extracted closure SHA-256, required: true, type: string}
@@ -38,6 +38,8 @@ jobs:
       trust_document_sha256: ${{ steps.verify.outputs.trust_document_sha256 }}
       closure_payload_sha256: ${{ steps.verify.outputs.closure_payload_sha256 }}
       packages_payload_sha256: ${{ steps.verify.outputs.packages_payload_sha256 }}
+      manifest_sha256: ${{ steps.verify.outputs.manifest_sha256 }}
+      manifest_size: ${{ steps.verify.outputs.manifest_size }}
     steps:
       - name: Set up pinned Rust
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # pinned
@@ -51,6 +53,7 @@ jobs:
           test "$ENABLED" = true
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: {ref: "${{ github.workflow_sha }}", fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/checkout-release-contract
       - id: verify
         name: Verify CI identity, exact artifacts, and trusted clean vehicle evidence
         env:
@@ -67,26 +70,21 @@ jobs:
           EVIDENCE_SIGNATURE_SHA256: "${{ inputs.vehicle_evidence_signature_sha256 }}"
         run: |
           set -euo pipefail
+          source .github/scripts/beta1-release-artifacts.sh
           test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
           [[ "$CI_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           for id in "$CLOSURE_ID" "$PACKAGES_ID" "$EVIDENCE_ID"; do [[ "$id" =~ ^[1-9][0-9]*$ ]]; done
           for digest in "$CLOSURE_DIGEST" "$PACKAGES_DIGEST"; do [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; done
           for digest in "$CLOSURE_PAYLOAD" "$PACKAGES_PAYLOAD" "$EVIDENCE_JSON_SHA256" "$EVIDENCE_SIGNATURE_SHA256"; do [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; done
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" > "$RUNNER_TEMP/ci-run.json"
-          test "$(jq -r .status "$RUNNER_TEMP/ci-run.json")" = completed
-          test "$(jq -r .conclusion "$RUNNER_TEMP/ci-run.json")" = success
-          test "$(jq -r .event "$RUNNER_TEMP/ci-run.json")" = workflow_dispatch
-          test "$(jq -r .head_branch "$RUNNER_TEMP/ci-run.json")" = main
-          test "$(jq -r .path "$RUNNER_TEMP/ci-run.json")" = .github/workflows/beta1-ci.yml
-          product_sha=$(jq -r .head_sha "$RUNNER_TEMP/ci-run.json")
-          [[ "$product_sha" =~ ^[0-9a-f]{40}$ ]]
-          test "$GITHUB_WORKFLOW_SHA" = "$product_sha"
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/beta1-ci.yml?ref=$product_sha" > "$RUNNER_TEMP/workflow.json"
-          workflow_blob=$(jq -r .sha "$RUNNER_TEMP/workflow.json")
-          gh api "repos/$GITHUB_REPOSITORY/contents/release/1.0.0-beta1.toml?ref=$product_sha" --jq .content | tr -d '\n' | base64 --decode > "$RUNNER_TEMP/source-definition.toml"
-          source_definition_sha=$(sha256sum "$RUNNER_TEMP/source-definition.toml" | cut -d ' ' -f1)
+          product_sha=$GITHUB_WORKFLOW_SHA
+          check_build_run "$RUNNER_TEMP/ci-run.json" "$CI_RUN_ID" "$product_sha" "$GITHUB_REPOSITORY"
+          workflow_blob=$(git rev-parse "$product_sha:.github/workflows/beta1-build.yml")
+          cmp release/version.toml release/1.0.0-beta1.toml
+          source_definition_sha=$(sha256sum release/1.0.0-beta1.toml | cut -d ' ' -f1)
           cargo run --manifest-path release/Cargo.toml --locked -- check-trust-roots release/1.0.0-beta1-trust.json
-          test "$(jq -r .state release/1.0.0-beta1-trust.json)" = provisioned
+          check_publication_roots
           trust_document_sha=$(sha256sum release/1.0.0-beta1-trust.json | cut -d ' ' -f1)
           EVIDENCE_PUBLIC_KEY_HEX=$(jq -r .roots.evidencePublicKeyHex release/1.0.0-beta1-trust.json)
           [[ "$EVIDENCE_PUBLIC_KEY_HEX" =~ ^[0-9a-f]{64}$ ]]
@@ -96,20 +94,11 @@ jobs:
           echo "trust_document_sha256=$trust_document_sha" >> "$GITHUB_OUTPUT"
           echo "closure_payload_sha256=$CLOSURE_PAYLOAD" >> "$GITHUB_OUTPUT"
           echo "packages_payload_sha256=$PACKAGES_PAYLOAD" >> "$GITHUB_OUTPUT"
-          for row in "closure|$CLOSURE_ID|$CLOSURE_DIGEST|beta1-final-signed-closure" "packages|$PACKAGES_ID|$PACKAGES_DIGEST|beta1-installer-packages"; do
-            IFS='|' read -r name id digest expected_name <<< "$row"
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$RUNNER_TEMP/$name-meta.json"
-            test "$(jq -r .name "$RUNNER_TEMP/$name-meta.json")" = "$expected_name"
-            test "$(jq -r .expired "$RUNNER_TEMP/$name-meta.json")" = false
-            test "$(jq -r .workflow_run.id "$RUNNER_TEMP/$name-meta.json")" = "$CI_RUN_ID"
-            test "$(jq -r .digest "$RUNNER_TEMP/$name-meta.json")" = "$digest"
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/$name.zip"
-            test "sha256:$(sha256sum "$RUNNER_TEMP/$name.zip" | cut -d ' ' -f1)" = "$digest"
-            mkdir "$RUNNER_TEMP/$name"
-            unzip -q "$RUNNER_TEMP/$name.zip" -d "$RUNNER_TEMP/$name"
-          done
-          test "$(tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP/closure" -cf - . | sha256sum | cut -d ' ' -f1)" = "$CLOSURE_PAYLOAD"
-          test "$(tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP/packages" -cf - . | sha256sum | cut -d ' ' -f1)" = "$PACKAGES_PAYLOAD"
+          download_build_artifact "$RUNNER_TEMP/closure" "$CLOSURE_ID" "$CI_RUN_ID" beta1-final-signed-closure "$CLOSURE_DIGEST" "$CLOSURE_PAYLOAD"
+          download_build_artifact "$RUNNER_TEMP/packages" "$PACKAGES_ID" "$CI_RUN_ID" beta1-installer-packages "$PACKAGES_DIGEST" "$PACKAGES_PAYLOAD"
+          check_installer_set "$RUNNER_TEMP/packages"
+          printf '%s' "$(jq -r .roots.productPublicKeyHex release/1.0.0-beta1-trust.json)" | xxd -r -p > "$RUNNER_TEMP/product.pub"
+          verify_release_closure "$RUNNER_TEMP/closure" "$RUNNER_TEMP/product.pub"
           node tools/beta1-evidence.ts inventory "$RUNNER_TEMP/closure" "$RUNNER_TEMP/packages" "$RUNNER_TEMP/artifact-set.json"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$EVIDENCE_ID" > "$RUNNER_TEMP/evidence-meta.json"
           test "$(jq -r .name "$RUNNER_TEMP/evidence-meta.json")" = beta1-ci-vehicle-evidence
@@ -131,6 +120,10 @@ jobs:
           cargo run --manifest-path release/Cargo.toml --locked -- verify-file "$RUNNER_TEMP/evidence.pub" "$RUNNER_TEMP/payload.json" "$signature"
           jq -cn --arg workflowCommitSha "$product_sha" --arg workflowBlobSha "$(git rev-parse "$product_sha:.github/workflows/beta1-evidence-ingest.yml")" --arg runId "$ingest_run" --arg runAttempt "$(jq -r .run_attempt "$RUNNER_TEMP/ingest-run.json")" --arg commit "$product_sha" --arg ciWorkflowBlob "$workflow_blob" --arg definition "$source_definition_sha" --arg trust "$trust_document_sha" --arg ciRun "$CI_RUN_ID" --arg ciAttempt "$(jq -r .run_attempt "$RUNNER_TEMP/ci-run.json")" --arg closureId "$CLOSURE_ID" --arg closureDigest "$CLOSURE_DIGEST" --arg closurePayload "$CLOSURE_PAYLOAD" --arg packagesId "$PACKAGES_ID" --arg packagesDigest "$PACKAGES_DIGEST" --arg packagesPayload "$PACKAGES_PAYLOAD" --slurpfile inventory "$RUNNER_TEMP/artifact-set.json" '{producer:{workflowCommitSha:$workflowCommitSha,workflowBlobSha:$workflowBlobSha,runId:$runId,runAttempt:$runAttempt},product:{commit:$commit,workflowBlobSha:$ciWorkflowBlob,sourceDefinitionSha256:$definition,trustDocumentSha256:$trust},ci:{runId:$ciRun,runAttempt:$ciAttempt,finalClosure:{id:$closureId,digest:$closureDigest,payloadSha256:$closurePayload},installerPackages:{id:$packagesId,digest:$packagesDigest,payloadSha256:$packagesPayload}},artifactSet:$inventory[0]}' > "$RUNNER_TEMP/expected.json"
           node tools/beta1-evidence.ts ci "$evidence" "$RUNNER_TEMP/expected.json"
+          manifest_sha=$(sha256sum "$RUNNER_TEMP/closure/voboost.json" | cut -d ' ' -f1)
+          manifest_size=$(stat -c '%s' "$RUNNER_TEMP/closure/voboost.json")
+          echo "manifest_sha256=$manifest_sha" >> "$GITHUB_OUTPUT"
+          echo "manifest_size=$manifest_size" >> "$GITHUB_OUTPUT"
 
   publish-release:
     needs: admission
@@ -147,11 +140,13 @@ jobs:
         with: {node-version: '24.13.0'}
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: {ref: "${{ needs.admission.outputs.product_sha }}", fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/checkout-release-contract
       - name: Prove checkout clean before external bytes are downloaded
         run: test -z "$(git status --porcelain)"
       - name: Download exact admitted CI bytes outside checkout without rebuild or resign
         env:
           GH_TOKEN: "${{ github.token }}"
+          CI_RUN_ID: "${{ inputs.ci_run_id }}"
           CLOSURE_ID: "${{ inputs.final_closure_artifact_id }}"
           CLOSURE_DIGEST: "${{ inputs.final_closure_artifact_digest }}"
           PACKAGES_ID: "${{ inputs.installer_packages_artifact_id }}"
@@ -160,34 +155,20 @@ jobs:
           PACKAGES_PAYLOAD: "${{ needs.admission.outputs.packages_payload_sha256 }}"
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/release-set" "$RUNNER_TEMP/closure-now" "$RUNNER_TEMP/packages-now"
-          for row in closure:$CLOSURE_ID:$CLOSURE_DIGEST packages:$PACKAGES_ID:$PACKAGES_DIGEST; do
-            name=${row%%:*}; tail=${row#*:}; id=${tail%%:*}; digest=${tail#*:}
-            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --jq .digest)" = "$digest"
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/$name.zip"
-            test "sha256:$(sha256sum "$RUNNER_TEMP/$name.zip" | cut -d ' ' -f1)" = "$digest"
-            unzip -q "$RUNNER_TEMP/$name.zip" -d "$RUNNER_TEMP/$name-now"
-          done
-          test "$(tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP/closure-now" -cf - . | sha256sum | cut -d ' ' -f1)" = "$CLOSURE_PAYLOAD"
-          test "$(tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP/packages-now" -cf - . | sha256sum | cut -d ' ' -f1)" = "$PACKAGES_PAYLOAD"
-          test "$(find "$RUNNER_TEMP/packages-now" -type f | wc -l | tr -d ' ')" = 4
-          test "$(find "$RUNNER_TEMP/packages-now" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; | sort | tr '\n' ' ')" = "voboost-installer-1.0.0-beta1-arm64.dmg voboost-installer-1.0.0-beta1-x86_64.dmg voboost-installer-1.0.0-beta1.exe voboost-installer-1.0.0-beta1.tar.bz2 "
+          source .github/scripts/beta1-release-artifacts.sh
+          download_build_artifact "$RUNNER_TEMP/closure-now" "$CLOSURE_ID" "$CI_RUN_ID" beta1-final-signed-closure "$CLOSURE_DIGEST" "$CLOSURE_PAYLOAD"
+          download_build_artifact "$RUNNER_TEMP/packages-now" "$PACKAGES_ID" "$CI_RUN_ID" beta1-installer-packages "$PACKAGES_DIGEST" "$PACKAGES_PAYLOAD"
+          check_installer_set "$RUNNER_TEMP/packages-now"
           cargo run --manifest-path release/Cargo.toml --locked -- check-trust-roots release/1.0.0-beta1-trust.json
           test "$(sha256sum release/1.0.0-beta1-trust.json | cut -d ' ' -f1)" = "${{ needs.admission.outputs.trust_document_sha256 }}"
           printf '%s' "$(jq -r .roots.productPublicKeyHex release/1.0.0-beta1-trust.json)" | xxd -r -p > "$RUNNER_TEMP/product.pub"
-          cargo run --manifest-path release/Cargo.toml --locked -- verify-file "$RUNNER_TEMP/product.pub" "$RUNNER_TEMP/closure-now/voboost.json" "$RUNNER_TEMP/closure-now/voboost.json.sig"
-          mkdir "$RUNNER_TEMP/device-now"
-          jq -r '.artifacts[].file' "$RUNNER_TEMP/closure-now/voboost.json" | while IFS= read -r file; do cp "$RUNNER_TEMP/closure-now/$file" "$RUNNER_TEMP/device-now/"; done
-          cargo run --manifest-path release/Cargo.toml --locked -- verify-manifest "$RUNNER_TEMP/closure-now/voboost.json" "$RUNNER_TEMP/device-now"
-          cp -R "$RUNNER_TEMP/closure-now/." "$RUNNER_TEMP/release-set/"
-          cp -R "$RUNNER_TEMP/packages-now/." "$RUNNER_TEMP/release-set/"
-          test -f "$RUNNER_TEMP/release-set/voboost.json"
-          test -f "$RUNNER_TEMP/release-set/voboost.json.sig"
-          test -f "$RUNNER_TEMP/release-set/voboost-installer-1.0.0-beta1.exe"
-          test -f "$RUNNER_TEMP/release-set/voboost-installer-1.0.0-beta1-arm64.dmg"
-          test -f "$RUNNER_TEMP/release-set/voboost-installer-1.0.0-beta1-x86_64.dmg"
-          test -f "$RUNNER_TEMP/release-set/voboost-installer-1.0.0-beta1.tar.bz2"
-          ! find "$RUNNER_TEMP/release-set" -type f \( -name '*.key' -o -name '*.jks' -o -name '*.pem' \) | grep .
+          verify_release_closure "$RUNNER_TEMP/closure-now" "$RUNNER_TEMP/product.pub"
+          mkdir "$RUNNER_TEMP/release-set"
+          cp -p "$RUNNER_TEMP/closure-now/"* "$RUNNER_TEMP/packages-now/"* "$RUNNER_TEMP/release-set/"
+          if find "$RUNNER_TEMP/release-set" -type f \( -name '*.key' -o -name '*.jks' -o -name '*.pem' \) | grep .; then
+            echo 'Private signing material is forbidden in the release set' >&2
+            exit 1
+          fi
       - name: Resume or create exact tag and draft through authenticated GitHub APIs
         env:
           GH_TOKEN: "${{ github.token }}"
@@ -196,8 +177,15 @@ jobs:
           PACKAGES_PAYLOAD: "${{ needs.admission.outputs.packages_payload_sha256 }}"
         run: |
           set -euo pipefail
-          test "$(tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP/closure-now" -cf - . | sha256sum | cut -d ' ' -f1)" = "$CLOSURE_PAYLOAD"
-          test "$(tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP/packages-now" -cf - . | sha256sum | cut -d ' ' -f1)" = "$PACKAGES_PAYLOAD"
+          source .github/scripts/beta1-release-artifacts.sh
+          closure_sha=$(payload_sha256 "$RUNNER_TEMP/closure-now")
+          packages_sha=$(payload_sha256 "$RUNNER_TEMP/packages-now")
+          test "$closure_sha" = "$CLOSURE_PAYLOAD"
+          test "$packages_sha" = "$PACKAGES_PAYLOAD"
+          inputs=("$RUNNER_TEMP/closure-now/"* "$RUNNER_TEMP/packages-now/"*)
+          staged=("$RUNNER_TEMP/release-set/"*)
+          test "${#inputs[@]}" = "${#staged[@]}"
+          for path in "${inputs[@]}"; do cmp "$path" "$RUNNER_TEMP/release-set/${path##*/}"; done
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1.0.0-beta1" > "$RUNNER_TEMP/tag-ref.json" 2>/dev/null; then
             tag_object=$(jq -r .object.sha "$RUNNER_TEMP/tag-ref.json")
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" --jq .object.sha)" = "$PRODUCT_SHA"
@@ -252,12 +240,15 @@ jobs:
         with: {node-version: '24.13.0'}
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: {ref: "${{ needs.admission.outputs.product_sha }}", persist-credentials: false}
+      - uses: ./.github/actions/checkout-release-contract
       - name: Accept only an already-published exact signed channel after ambiguous success
         env:
           CHANNEL_URL: "${{ inputs.channel_url }}"
           CHANNEL_SIGNATURE_URL: "${{ inputs.channel_signature_url }}"
           CHANNEL_SHA256: "${{ inputs.channel_json_sha256 }}"
           CHANNEL_SIGNATURE_SHA256: "${{ inputs.channel_signature_sha256 }}"
+          ADMITTED_MANIFEST_SHA256: "${{ needs.admission.outputs.manifest_sha256 }}"
+          ADMITTED_MANIFEST_SIZE: "${{ needs.admission.outputs.manifest_size }}"
         run: |
           set -euo pipefail
           [[ "$CHANNEL_URL" =~ ^https:// ]]
@@ -273,5 +264,6 @@ jobs:
           printf '%s' "$(jq -r .roots.productPublicKeyHex release/1.0.0-beta1-trust.json)" | xxd -r -p > "$RUNNER_TEMP/product.pub"
           cargo run --manifest-path release/Cargo.toml --locked -- verify-file "$RUNNER_TEMP/product.pub" "$RUNNER_TEMP/channel.json" "$RUNNER_TEMP/channel.json.sig"
           cargo run --manifest-path release/Cargo.toml --locked -- verify-channel "$RUNNER_TEMP/channel.json"
-          test "$(jq -r .releaseIdentity "$RUNNER_TEMP/channel.json")" = 1.0.0-beta1
+          source .github/scripts/beta1-release-artifacts.sh
+          check_channel_manifest "$RUNNER_TEMP/channel.json" "$ADMITTED_MANIFEST_SHA256" "$ADMITTED_MANIFEST_SIZE"
           echo "exact signed channel already exists; channel publication is idempotently complete"
