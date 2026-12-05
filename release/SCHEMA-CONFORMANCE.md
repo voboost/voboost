@@ -10,6 +10,7 @@ The schemas enforce the JSON value contract that another language can implement 
 - positive compatibility numbers, sizes, and lowercase SHA-256
 - complete required product inventory
 - exact fixed filename, role, activation, and ABI relationships
+- exact Android English resource profile names, owner, locale, target and overlay packages, APK package, and coverage ledger filename
 - mandatory `packageName`, `versionCode` in `1..=2100000000`, and `certificateSha256` for `voboost-app.apk`
 - signature size and role-specific bounds
 - at least one target `agent-*.dex`
@@ -20,6 +21,7 @@ Some requirements cannot be represented by Draft 2020-12 over an already parsed 
 - reject duplicate object keys before normal JSON parsing
 - require canonical compact UTF-8 bytes with one final LF and canonical field/artifact order
 - require artifact filename uniqueness even when two rows differ in other fields
+- match every Android resource APK descriptor to one declared resource ledger by filename, size, and digest, and require unique overlay packages
 - hash actual artifact bytes and compare exact size/SHA-256 with the manifest
 - compare every agent DEX identity with the separately signed `agents.json`
 - verify raw Ed25519 signatures over exact document bytes
