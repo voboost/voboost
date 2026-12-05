@@ -64,6 +64,9 @@ test("build-only workflow isolates signing from three secretless packaging jobs"
     assert.match(workflow, /permissions: \{contents: read\}/u);
     assert.match(workflow, /sourceMode: 'exact-source'/u);
     assert.match(workflow, /profile: 'machine'/u);
+    const releaseToolBuild = workflow.indexOf("cargo build --release --locked --manifest-path voboost/release/Cargo.toml --bin voboost-release");
+    const authorityImport = workflow.indexOf("Admit and materialize CI-only beta signing authority");
+    assert.ok(releaseToolBuild >= 0 && releaseToolBuild < authorityImport);
     assert.match(workflow, /if: always\(\)[\s\S]*?rm -rf "\$GITHUB_WORKSPACE\/\.ci\/authority"/u);
     const packaging = workflow.split("\n  package:\n")[1];
     for (const platform of ["macos", "windows", "linux"]) assert.match(packaging, new RegExp(`platform: ${platform}`));

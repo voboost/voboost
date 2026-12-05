@@ -236,7 +236,11 @@ jobs:
           [[ "$driver_sha" =~ ^[0-9a-f]{64}$ ]]
           ./gradlew check buildRelease --no-daemon -PoemInjectProjectDir="$GITHUB_WORKSPACE/inject" -PoemDriverSha="$driver_sha"
           test -f "$PWD/build/agents-bundle/agents.json"
-          VOBOOST_ENDPOINT197_CATALOG_PATH="$PWD/build/agents-bundle/agents.json" cargo test --manifest-path ../inject/daemon/Cargo.toml --locked --bin voboost-daemon status::tests::current_signed_beta1_53_target_inventory_fits_unchanged_resident_budget -- --exact
+          budget_test=status::tests::current_beta1_inventory_fits_resident_budget
+          budget_log="$RUNNER_TEMP/resident-status-budget.log"
+          VOBOOST_ENDPOINT197_CATALOG_PATH="$PWD/build/agents-bundle/agents.json" \
+            cargo test --release --manifest-path ../inject/daemon/Cargo.toml --locked --bin voboost-inject "$budget_test" -- --exact | tee "$budget_log"
+          grep -Fx "test $budget_test ... ok" "$budget_log"
           mkdir prepared
           cp build/agents-bundle/agents.json build/agents-bundle/agent-common.dex build/agents-bundle/agent-*.dex prepared/
           rm -f prepared/agents.json.sig
@@ -293,7 +297,6 @@ jobs:
           export VOBOOST_RELEASE_CATALOG_PUBLIC_KEY_PEM="$RUNNER_TEMP/release-catalog.pem"
           export VOBOOST_NATIVE_EXECUTABLE_PUBLIC_KEY_PEM="$RUNNER_TEMP/native-executable.pem"
           export VOBOOST_RESTORE_PUBLIC_KEY_PEM="$RUNNER_TEMP/restore.pem"
-          export VOBOOST_ANDROID_CERT_SHA256="$(jq -r .roots.androidCertificateSha256 "$product/release/1.0.0-beta1-trust.json")"
           test "$(git rev-parse HEAD)" = "${{ inputs.inject_sha }}"
           npm ci --ignore-scripts
           make init
@@ -301,8 +304,7 @@ jobs:
             AGENT_CATALOG_PUBLIC_KEY_PEM="$VOBOOST_AGENT_CATALOG_PUBLIC_KEY_PEM" \
             RELEASE_CATALOG_PUBLIC_KEY_PEM="$VOBOOST_RELEASE_CATALOG_PUBLIC_KEY_PEM" \
             NATIVE_EXECUTABLE_PUBLIC_KEY_PEM="$VOBOOST_NATIVE_EXECUTABLE_PUBLIC_KEY_PEM" \
-            RESTORE_PUBLIC_KEY_PEM="$VOBOOST_RESTORE_PUBLIC_KEY_PEM" \
-            ANDROID_CERT_SHA256="$VOBOOST_ANDROID_CERT_SHA256"
+            RESTORE_PUBLIC_KEY_PEM="$VOBOOST_RESTORE_PUBLIC_KEY_PEM"
           # Reuse the owning component CI gates on the exact admitted checkout.
           # Any failure stops preparation before an unsigned artifact can escape.
           make test-tooling
@@ -435,7 +437,7 @@ jobs:
         with: {name: beta1-signed-agents, path: prepared/, if-no-files-found: error, retention-days: 3}
 
   sign-native:
-    needs: [admission, prepare-native]
+    needs: [admission, prepare-native, sign-app]
     runs-on: ubuntu-24.04
     environment: beta1-sign-native
     permissions: {actions: read, contents: read}
@@ -447,6 +449,8 @@ jobs:
         with: {ref: "${{ inputs.product_sha }}", persist-credentials: false}
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with: {name: beta1-prepared-native, path: prepared}
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with: {name: beta1-signed-app, path: android}
       - name: Apply protected native roles to exact prepared bytes
         env: {NATIVE_EXECUTABLE_KEY_BASE64: "${{ secrets.VOBOOST_BETA1_NATIVE_EXECUTABLE_SIGNING_KEY }}"}
         run: |
@@ -466,7 +470,9 @@ jobs:
           rm -f signed/SHA256SUMS
           for pair in daemon:voboost-daemon install:voboost-install restore:voboost-restore uninstall:voboost-uninstall selinux:voboost-selinux; do
             role=${pair%%:*}; file=${pair#*:}
-            cargo run --manifest-path release/Cargo.toml --locked -- sign-native-executable "$role" "$RUNNER_TEMP/native.key" "prepared/$file" "signed/$file"
+            args=()
+            if [[ "$role" == uninstall ]]; then args=(android/voboost-app.apk); fi
+            cargo run --manifest-path release/Cargo.toml --locked -- sign-native-executable "$role" "$RUNNER_TEMP/native.key" "prepared/$file" "signed/$file" "${args[@]}"
           done
           mkdir "$RUNNER_TEMP/native-role-fixture"
           printf '%s\n' 'voboost-role-trust-fixture-v1:native-executable' > "$RUNNER_TEMP/native-role-fixture/native-executable.fixture"

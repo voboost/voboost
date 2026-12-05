@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { parseReleaseDefinition } from "../release/release-identity.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 const ci = readFileSync(join(root, ".github/workflows/beta1-ci.yml"), "utf8");
@@ -67,7 +68,8 @@ test("beta1 CI binds exact commits and records the local artifact plan", () => {
         assert.match(definition, new RegExp(`^${name} = "[0-9a-f]{40}"$`, "mu"));
     }
     assert.doesNotMatch(definition, /^mode\s*=/mu);
-    assert.match(definition, /^\[android\]\nversionCode = 1000019$/mu);
+    assert.equal(definition, readFileSync(join(root, "release/version.toml"), "utf8"));
+    parseReleaseDefinition(definition);
 
     // The legacy local plan script (release/local-beta1-ci.sh) was retired
     // with the build-closure TS chain: its pinned-repository/stage semantics
@@ -154,8 +156,6 @@ test("durable local beta1 paths reject source temp cache and symlink outputs", (
     assert.match(localBuild, /make -C "\$inject" build-android/u);
     assert.doesNotMatch(localBuild, /VOBOOST_RELEASE_(?:CHANNEL|BASE_VERSION|BETA)/u);
     assert.doesNotMatch(localBuild, /NATIVE_MANIFEST|legacy-native-manifest/u);
-    assert.match(localBuild, /VOBOOST_ANDROID_CERT_SHA256="\$android_certificate"/u);
-    assert.match(localBuild, /ANDROID_CERT_SHA256="\$android_certificate"/u);
     assert.match(localBuild, /sign-native-executable/u);
     assert.match(localBuild, /verify-apk-product-root/u);
     assert.match(localBuild, /VOBOOST_EMBEDDED_PRODUCT_PUBLIC_KEY_PEM/u);
@@ -282,16 +282,15 @@ test("AVD beta1 builder composes a closure with production SELinux behavior", ()
     assert.doesNotMatch(localBuild + ci, /VOBOOST_EMULATOR_UNINSTALL_MOUNT_ADAPTER_V1/u);
 });
 
-test("native build dry run binds the exact Android certificate Make input", () => {
+test("native preparation is independent of APK signing and final signing binds the app", () => {
     const start = injectMakefile.indexOf("build-uninstall:");
     const end = injectMakefile.indexOf("\nbuild-install:", start);
     assert.ok(start >= 0 && end > start);
     const recipe = injectMakefile.slice(start, end);
-    assert.match(recipe, /ANDROID_CERT_SHA256.*canonical lowercase SHA-256/u);
-    assert.match(recipe, /VOBOOST_ANDROID_CERT_SHA256="\$\(ANDROID_CERT_SHA256\)"/u);
-    assert.match(localBuild, /ANDROID_CERT_SHA256="\$android_certificate"/u);
-    assert.match(ci, /ANDROID_CERT_SHA256="\$VOBOOST_ANDROID_CERT_SHA256"/u);
-    assert.doesNotMatch(localBuild + ci, /make[^\n]*VOBOOST_ANDROID_CERT_SHA256=/u);
+    assert.doesNotMatch(recipe, /CERTIFICATE|ANDROID_CERT/u);
+    assert.match(ci, /sign-native:\n    needs: \[admission, prepare-native, sign-app\]/u);
+    assert.match(ci, /args=\(android\/voboost-app\.apk\)/u);
+    assert.match(localBuild, /args=\("\$work\/closure\/voboost-app\.apk"\)/u);
 });
 
 test("beta1 CI separates prepared inputs, protected signing, and secretless final verification", () => {
@@ -349,11 +348,7 @@ test("beta1 CI separates prepared inputs, protected signing, and secretless fina
     for (const name of ["VOBOOST_AGENT_CATALOG_PUBLIC_KEY_PEM", "VOBOOST_RELEASE_CATALOG_PUBLIC_KEY_PEM", "VOBOOST_NATIVE_EXECUTABLE_PUBLIC_KEY_PEM", "VOBOOST_RESTORE_PUBLIC_KEY_PEM"]) {
         assert.match(native, new RegExp(name, "u"));
     }
-    for (const name of ["VOBOOST_ANDROID_CERT_SHA256"]) {
-        assert.match(native, new RegExp(name.replaceAll(".", "\\."), "u"));
-    }
     assert.doesNotMatch(native, /VOBOOST_RELEASE_(?:CHANNEL|BASE_VERSION|BETA)|NATIVE_MANIFEST/u);
-    assert.match(native, /ANDROID_CERT_SHA256="\$VOBOOST_ANDROID_CERT_SHA256"/u);
     assert.match(installer, /Verify installer source before secretless platform packaging/u);
     for (const prepared of [app, agents, native, installer]) {
         assert.doesNotMatch(prepared, /\bsecrets\./u);
