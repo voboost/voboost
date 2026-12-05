@@ -1,0 +1,31 @@
+name: Checkout pinned release contract
+description: Make the exact definition-pinned inject contract available to the release verifier.
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      run: |
+        set -euo pipefail
+        commit=$(sed -nE 's/^inject = "([0-9a-f]{40})"$/\1/p' release/1.0.0-beta1.toml)
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        repository: voboost/voboost-inject
+        ref: ${{ steps.pin.outputs.commit }}
+        path: build/ci-inject-contract
+        sparse-checkout: common/contracts
+        persist-credentials: false
+    - shell: bash
+      env:
+        COMMIT: ${{ steps.pin.outputs.commit }}
+      run: |
+        set -euo pipefail
+        contract="$GITHUB_WORKSPACE/build/ci-inject-contract"
+        test "$(git -C "$contract" rev-parse HEAD)" = "$COMMIT"
+        test -z "$(git -C "$contract" status --porcelain=v1)"
+        test -f "$contract/common/contracts/Cargo.toml"
+        test ! -e "$GITHUB_WORKSPACE/../voboost-inject"
+        test ! -L "$GITHUB_WORKSPACE/../voboost-inject"
+        ln -s "$contract" "$GITHUB_WORKSPACE/../voboost-inject"

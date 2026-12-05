@@ -1,6 +1,5 @@
-# Retained for the historical evidence/publication contract. Its Android-only
-# composition cannot build the current mixed Android/QNX product. Use
-# beta1-build.yml for current artifacts; publication needs separate migration.
+# Historical Android-only workflow; it cannot build the current mixed product.
+# beta1-build.yml owns the current artifact and publication handoff contract.
 name: Retired Android-only beta1 CI
 run-name: beta1-ci product-${{ inputs.product_sha }} app-${{ inputs.app_sha }} agents-${{ inputs.agents_sha }} inject-${{ inputs.inject_sha }} installer-${{ inputs.installer_sha }} codestyle-${{ inputs.codestyle_sha }}
 
@@ -37,7 +36,7 @@ jobs:
     steps:
       - name: Reject retired Android-only build entry point
         run: |
-          echo '::error::This legacy workflow cannot build the current Android/QNX product. Run beta1-build.yml (Beta1 build artifacts). Evidence/publication migration remains separate.' >&2
+          echo '::error::This legacy workflow cannot build the current Android/QNX product. Run beta1-build.yml (Beta1 build artifacts).' >&2
           exit 1
       - name: Set up pinned Rust
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # pinned
@@ -316,6 +315,7 @@ jobs:
             exit 1
           fi
           tools/prepare-beta1-unsigned.sh "$RUNNER_TEMP/prepared-native"
+          cargo run --manifest-path "$product/release/Cargo.toml" --locked -- verify-release-inject-profile "$RUNNER_TEMP/prepared-native/voboost-inject"
           (cd "$RUNNER_TEMP/prepared-native" && sha256sum * > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: {name: beta1-prepared-native, path: "${{ runner.temp }}/prepared-native/", if-no-files-found: error, retention-days: 3}

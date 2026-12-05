@@ -60,7 +60,13 @@ test("authority import protects keys and derives only matching public roots", ()
 test("build-only workflow isolates signing from three secretless packaging jobs", () => {
     const workflow = readFileSync(".github/workflows/beta1-build.yml", "utf8");
     assert.match(workflow, /environment: beta1-build/u);
-    for (const match of workflow.matchAll(/uses: ([^\n]+)/gu)) assert.match(match[1], /^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+@[0-9a-f]{40}$/u);
+    const contract = readFileSync(".github/actions/checkout-release-contract/action.yml", "utf8");
+    for (const body of [workflow, contract]) {
+        for (const match of body.matchAll(/uses: ([^\n]+)/gu)) {
+            if (match[1] === "./.github/actions/checkout-release-contract") continue;
+            assert.match(match[1], /^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+@[0-9a-f]{40}$/u);
+        }
+    }
     assert.match(workflow, /permissions: \{contents: read\}/u);
     assert.match(workflow, /sourceMode: 'exact-source'/u);
     assert.match(workflow, /profile: 'machine'/u);
