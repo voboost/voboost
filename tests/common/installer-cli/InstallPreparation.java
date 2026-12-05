@@ -26,7 +26,7 @@ public final class InstallPreparation {
             "observation", "post-reboot", "completion", "failure-recovery");
 
     private static final Set<String> STEPS = Set.of("wait-device", "root", "remount",
-            "relax-first-phase", "verify-write-access", "enforce-selinux");
+            "relax-first-phase", "verify-write-access", "enforce-selinux", "verify-enforcing");
 
     private static void require(boolean value, String why) throws IOException {
         if (!value)
@@ -153,7 +153,8 @@ public final class InstallPreparation {
             if (Set.of("remount", "relax-first-phase", "verify-write-access").contains(step)
                     && !"success".equals(result))
                 failedAuthority = true;
-            if ("enforce-selinux".equals(step) && "success".equals(result) && Set.of("observation",
+            if (Set.of("enforce-selinux", "verify-enforcing").contains(step)
+                    && "success".equals(result) && Set.of("observation",
                     "post-reboot", "completion", "retry").contains(context))
                 enforcing = true;
         }

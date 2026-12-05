@@ -31,12 +31,16 @@ public final class CliProcess {
         /** Check control before external actions; optional reply is sent to stdin with one newline. */
         String line(Stream stream, String line, Control control) throws Exception;
     }
+    static final class ScopeExpired extends IOException {
+        private ScopeExpired() { super("CLI protocol scope expired"); }
+    }
     /** Revoked before cleanup. A callback ignoring cancellation is reported as unconfirmed. */
     public static final class Control {
         private final long deadline;
         private final Control parent;
         private volatile boolean open = true;
         private java.io.OutputStream input;
+        private Process process;
         private volatile boolean inputClosed;
         private volatile String callbackStdout;
         private volatile FaultWindow diagnosticWindow;
@@ -46,14 +50,20 @@ public final class CliProcess {
         Control(long deadline, Control parent) { this.deadline = deadline; this.parent = parent; }
         public void check() throws IOException, InterruptedException {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException("CLI protocol interrupted");
-            if (!open || System.nanoTime() - deadline >= 0) throw new IOException("CLI protocol scope expired");
+            if (!open || System.nanoTime() - deadline >= 0) throw new ScopeExpired();
             if (parent != null) parent.check();
         }
+        public long runningPid() throws IOException, InterruptedException {
+            check();
+            if (process == null || !process.isAlive()) throw new IOException("CLI has already exited");
+            return process.pid();
+        }
+
         public Duration remaining() throws IOException, InterruptedException {
             check();
             long left = deadline - System.nanoTime();
             if (parent != null) left = Math.min(left, parent.remaining().toNanos());
-            if (left <= 0) throw new IOException("CLI protocol scope expired");
+            if (left <= 0) throw new ScopeExpired();
             return Duration.ofNanos(left);
         }
         /** Release a scope-owned streaming observer using EOF; never sends command bytes. */
@@ -158,6 +168,7 @@ public final class CliProcess {
         Instant startedAt = Instant.now();
         long startedNanos = System.nanoTime();
         Process process = new ProcessBuilder(command).redirectOutput(out.toFile()).redirectError(err.toFile()).start();
+        control.process = process;
         control.input = process.getOutputStream();
         ExecutorService callbacks = Executors.newSingleThreadExecutor(task -> {
             Thread thread = new Thread(task, "installer-cli-protocol");

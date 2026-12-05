@@ -1,7 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
-./gradlew prepareCandidateCheck --console=plain "$@"
+prepare_args=(prepareCandidateCheck --console=plain)
+skip_filter=false
+for arg in "$@"; do
+    if $skip_filter; then
+        skip_filter=false
+        continue
+    fi
+    case "$arg" in
+        --tests) skip_filter=true ;;
+        --tests=*) ;;
+        *) prepare_args+=("$arg") ;;
+    esac
+done
+./gradlew "${prepare_args[@]}"
 java_command=java
 if [[ -n "${JAVA_HOME:-}" ]]; then
     java_command="$JAVA_HOME/bin/java"

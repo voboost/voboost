@@ -4,11 +4,14 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 
 /** Fixed-field public CAN getter evidence. Setter history is never physical continuous-bus coverage. */
 public final class VehicleCan {
     public static final String FEV="vehicle_state.IVI_SOC_MODESET", PW="vehicle_state.HUM_VSP_FUNCTION_SW";
+    private static final String AUTO_LIFT = "vehicle_state.SCREEN_AUTO_LIFT_CTRL";
+
     private VehicleCan() {}
     public record Snapshot(String boot,String session,String source,long pid,String started,String sampled,String revision,int fev,int pw,JsonObject receipt) {
         public Snapshot { receipt=receipt.deepCopy(); }
@@ -71,6 +74,46 @@ public final class VehicleCan {
         if (sample.acc() == 0) throw new IOException("Outing requires confirmed ACC on");
         return raw(object(sample.receipt(), "values"), "vehicle_state.DRIVING_MODE_SET",
                 "ICanBusService.getVehicleState", 1, 6);
+    }
+
+    public static int autoLiftSetting(PowerSnapshot sample) throws IOException {
+        return raw(object(sample.receipt(), "values"), AUTO_LIFT,
+                "ICanBusService.getVehicleState", 1, 2);
+    }
+
+    public static void requireUnchangedAutoLift(PowerSnapshot prior, PowerSnapshot sample)
+            throws IOException {
+        for (JsonObject event : autoLiftEvents(prior, sample)) {
+            if ("write_received".equals(text(event, "kind")))
+                throw new IOException("unexpected auto-lift write without a switch input");
+        }
+        if (autoLiftSetting(prior) != autoLiftSetting(sample))
+            throw new IOException("auto-lift setting changed without a switch input");
+    }
+
+    /** Returns the auto-lift events inside an unbroken same-source setter journal window. */
+    public static List<JsonObject> autoLiftEvents(PowerSnapshot prior, PowerSnapshot sample)
+            throws IOException {
+        sample.requireNext(prior);
+        JsonObject receipt = sample.receipt();
+        JsonObject history = object(receipt, "history");
+        if (bool(history, "has_more"))
+            throw new IOException("auto-lift setter journal window is incomplete");
+
+        BigInteger covered = decimal(prior.revision());
+        List<JsonObject> events = new ArrayList<>();
+        for (JsonElement item : receipt.getAsJsonArray("events")) {
+            JsonObject event = item.getAsJsonObject();
+            covered = covered.add(BigInteger.ONE);
+            if (!covered.equals(decimal(text(event, "seq"))))
+                throw new IOException("auto-lift setter journal has a missing or unexpected event");
+            if ((event.has("field") || "write_received".equals(text(event, "kind")))
+                    && AUTO_LIFT.equals(text(event, "field"))) events.add(event);
+        }
+        if (!covered.equals(decimal(sample.revision()))
+                || !covered.equals(decimal(text(object(history, "next_cursor"), "after_seq"))))
+            throw new IOException("auto-lift setter journal must cover the whole observation window");
+        return List.copyOf(events);
     }
 
     public static Snapshot read(JsonObject o,String session,String boot)throws IOException {

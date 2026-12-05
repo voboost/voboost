@@ -45,6 +45,23 @@ public final class FaultWindow {
         FaultWindow window = new FaultWindow(request, serial, release);
         window.observe(lines[0]); window.release(); window.observe(lines[1]); return window.closed();
     }
+
+    public static String startupAttempt(String original) throws IOException {
+        if (!Set.of("interface", "hidden", "none").contains(original))
+            throw new IOException("original startup mode unavailable");
+        return original.equals("hidden") ? "interface" : "hidden";
+    }
+
+    /** Classifies the persisted effect after the diagnostic process confirms cleanup. */
+    static String startupOutcome(String original, String priorRevision, String observed, String revision)
+            throws IOException {
+        String requested = startupAttempt(original);
+        if (priorRevision.isBlank() || revision.isBlank())
+            throw new IOException("startup configuration revision unavailable");
+        if (original.equals(observed) && priorRevision.equals(revision)) return "unchanged";
+        if (requested.equals(observed) && !priorRevision.equals(revision)) return "unexpectedly-saved";
+        throw new IOException("retained startup mutation has an unrecognized effect");
+    }
     /** Re-read a retained terminal native stream; this issues no control or device command. */
     public static FaultWindow readNative(java.nio.file.Path stdout,JsonObject request,String serial,String release)throws IOException {
         if(!stdout.isAbsolute()||!java.nio.file.Files.isRegularFile(stdout,java.nio.file.LinkOption.NOFOLLOW_LINKS)||java.nio.file.Files.size(stdout)>131072)throw new IOException("bounded retained native stdout required");

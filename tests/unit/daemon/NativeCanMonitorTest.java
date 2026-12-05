@@ -50,6 +50,70 @@ class NativeCanMonitorTest {
         first.addProperty("receiverEpoch", "2");
         assertThrows(Exception.class, () -> NativeCanJournal.read(p, BigInteger.ZERO, BOOT, false));
     }
+    @Test void coldRestoreMeasuresBothEffectsFromTheSameKernelBoot() throws Exception {
+        var initial = new com.google.gson.JsonArray();
+        var forced = JsonParser.parseString(record(1, 4999, 5)).getAsJsonObject();
+        var off = JsonParser.parseString("{\"seq\":\"3\",\"receiveBootMs\":\"5000\",\"frameHex\":\"71080000000000000000\"}").getAsJsonObject();
+        var on = "{\"seq\":\"2\",\"receiveBootMs\":\"4999\",\"frameHex\":\"71081000000000000000\"}";
+        for (var row : new JsonObject[]{forced, off}) {
+            var retained = row.deepCopy();
+            retained.addProperty("receiverEpoch", "1");
+            initial.add(retained);
+        }
+        var snapshot = page(forced + "," + on + "," + off, "3", "5001");
+        snapshot.add("firstTargetFrames", initial);
+        assertTrue(NativeCanJournal.measureRestoration(snapshot, BOOT).get("withinDeadline").getAsBoolean());
+        initial.get(1).getAsJsonObject().addProperty("receiveBootMs", "5001");
+        assertThrows(Exception.class, () -> NativeCanJournal.measureRestoration(snapshot, BOOT));
+        snapshot.getAsJsonArray("records").get(2).getAsJsonObject().addProperty("receiveBootMs", "5001");
+        assertFalse(NativeCanJournal.measureRestoration(snapshot, BOOT).get("withinDeadline").getAsBoolean());
+        initial.get(1).getAsJsonObject().addProperty("frameHex", "71081000000000000000");
+        assertThrows(Exception.class, () -> NativeCanJournal.measureRestoration(snapshot, BOOT));
+    }
+
+    @Test void coldRestorePreservesBothMeasurementsWhenAStartupEffectFails() throws Exception {
+        var forced = page(record(1, 17508, 5), "1", "37993");
+        var early = forced.getAsJsonArray("records").get(0).getAsJsonObject().deepCopy();
+        early.addProperty("receiverEpoch", "1");
+        var retained = new com.google.gson.JsonArray();
+        retained.add(early);
+        forced.add("firstTargetFrames", retained);
+        var measured = NativeCanJournal.measureRestoration(forced, BOOT);
+        assertEquals("17508", measured.get("forcedEvBootMs").getAsString());
+        assertTrue(measured.get("pedestrianWarningBootMs").isJsonNull());
+        assertFalse(measured.get("withinDeadline").getAsBoolean());
+        assertTrue(measured.get("failure").getAsString().contains("pedestrian warning OFF feedback is missing"));
+
+        var ordinary = page(record(1, 2700, 2) + "," + record(2, 3000, 5)
+                + ",{\"seq\":\"3\",\"receiveBootMs\":\"3500\",\"frameHex\":\"71080000000000000000\"}", "3", "5000");
+        early = ordinary.getAsJsonArray("records").get(0).getAsJsonObject().deepCopy();
+        early.addProperty("receiverEpoch", "1");
+        retained = new com.google.gson.JsonArray();
+        retained.add(early);
+        ordinary.add("firstTargetFrames", retained);
+        measured = NativeCanJournal.measureRestoration(ordinary, BOOT);
+        assertEquals(2, measured.get("firstForcedEvMode").getAsInt());
+        assertTrue(measured.get("forcedEvBootMs").isJsonNull());
+        assertEquals("3500", measured.get("pedestrianWarningBootMs").getAsString());
+        assertFalse(measured.get("withinDeadline").getAsBoolean());
+    }
+
+    @Test void startupReceiverLossKeepsTimesButDisqualifiesTheResult() throws Exception {
+        String mode = record(1, 2300, 5);
+        var snapshot = page(mode + ",{\"seq\":\"2\",\"receiveBootMs\":\"2400\",\"frameHex\":\"71080000000000000000\"}", "2", "2500");
+        var retained = new com.google.gson.JsonArray();
+        var first = JsonParser.parseString(mode).getAsJsonObject();
+        first.addProperty("receiverEpoch", "1");
+        retained.add(first);
+        snapshot.add("firstTargetFrames", retained);
+        snapshot.addProperty("errors", "1");
+        var timing = NativeCanJournal.measureRestoration(snapshot, BOOT);
+        assertFalse(timing.get("withinDeadline").getAsBoolean());
+        assertEquals("1", timing.get("receiverErrors").getAsString());
+        assertEquals("2300", timing.get("forcedEvBootMs").getAsString());
+        assertEquals("2400", timing.get("pedestrianWarningBootMs").getAsString());
+    }
+
     @Test void strictShapeOverflowAndContinuity() throws Exception {
         JsonObject p = page(record(1, 10, 5), "1", "11");
         assertEquals(BigInteger.ONE, NativeCanJournal.read(p, BigInteger.ZERO, BOOT, false).latest());
@@ -177,24 +241,22 @@ class NativeCanMonitorTest {
         assertThrows(Exception.class, () -> monitor.endOff(1200));
         assertThrows(Exception.class, monitor::close);
     }
-    @Test void missingVcuFailsEvenWhenTerminalAdvances(@TempDir Path dir) throws Exception {
+    @Test void missingOffFailsEvenWhenTerminalAdvances(@TempDir Path dir) throws Exception {
         var count = new java.util.concurrent.atomic.AtomicInteger();
         var monitor = new NativeCanMonitor(cursor -> switch (count.getAndIncrement()) {
             case 0 -> page(record(1, 100, 5), "1", "100");
-            case 1 -> page(record(2, 1100, 2), "2", "1100");
-            case 2 -> page("", "2", "2100");
-            default -> page("", "2", "4101");
+            case 1 -> page(record(2, 1100, 3), "2", "1100");
+            default -> page("", "2", Integer.toString(100 + count.get() * 1000));
         }, BOOT, dir);
         monitor.beginOff();
-        monitor.requireOff(101);
-        assertThrows(Exception.class, () -> monitor.requireOff(4000));
+        assertThrows(Exception.class, () -> monitor.requireOff(101));
         assertThrows(Exception.class, monitor::close);
     }
-    @Test void vcuGapInsidePageCannotBeHiddenByRecovery(@TempDir Path dir) throws Exception {
+    @Test void sequenceGapInsidePageCannotBeHiddenByOffFeedback(@TempDir Path dir) throws Exception {
         var count = new java.util.concurrent.atomic.AtomicInteger();
         var monitor = new NativeCanMonitor(cursor -> count.getAndIncrement() == 0
                 ? page(record(1, 100, 5), "1", "100")
-                : page(record(2, 2201, 2) + "," + record(3, 2202, 2), "3", "2202"), BOOT, dir);
+                : page(record(3, 1100, 2) + "," + record(4, 1101, 2), "4", "1101"), BOOT, dir);
         monitor.beginOff();
         assertThrows(Exception.class, () -> monitor.requireOff(101));
         assertThrows(Exception.class, monitor::close);
@@ -299,9 +361,38 @@ class NativeCanMonitorTest {
         }
     }
 
-    @Test void staleBaselineRejected(@TempDir Path dir) throws Exception {
-        var monitor = new NativeCanMonitor(cursor -> page(record(1, 1, 5), "1", "5000"), BOOT, dir);
+    @Test void missingOnBaselineRejected(@TempDir Path dir) throws Exception {
+        var monitor = new NativeCanMonitor(cursor -> page("", "0", "5000"), BOOT, dir);
         try { assertThrows(Exception.class, monitor::beginOff); } finally { monitor.close(); }
+    }
+
+    @Test void unchangedForcedEvRemainsKnownAcrossAnAdvancingReceiver(@TempDir Path dir) throws Exception {
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        try (var monitor = new NativeCanMonitor(cursor -> {
+            int read = reads.getAndIncrement();
+            return switch (read) {
+                case 0 -> page(record(1, 19141, 5), "1", "59184");
+                case 1 -> page(record(2, 60184, 2), "2", "60184");
+                default -> page("", "2", Integer.toString(59184 + read * 1000));
+            };
+        }, BOOT, dir)) {
+            monitor.beginOff();
+            monitor.requireOff(60184);
+            monitor.endOff(62184);
+        }
+    }
+
+    @Test void warmBoundaryAcceptsOnHistoryBeforeTheProvenOffInterval(@TempDir Path dir) throws Exception {
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        try (var monitor = new NativeCanMonitor(cursor -> {
+            int read = reads.getAndIncrement();
+            return read == 0
+                    ? page(record(1, 70, 5) + "," + record(2, 90, 2), "2", "950")
+                    : page("", "2", Integer.toString(950 + read * 1000));
+        }, BOOT, dir)) {
+            monitor.beginOffAfterWarm(boundary(), wakeWitness());
+            monitor.endOff(2950);
+        }
     }
     @Test void epochAndWorkerFailureRejectWindow(@TempDir Path dir) throws Exception {
         var count = new java.util.concurrent.atomic.AtomicInteger();

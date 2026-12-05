@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -15,6 +16,73 @@ import ru.voboost.tests.RunFiles;
 
 class EmulatorPreparationTest {
     @TempDir Path directory;
+
+    @Test void packagesAnExecutorWithoutASettingsStatusAlongsideReleaseAgents() throws Exception {
+        Path app = directory.resolve("Voboost Installer.app");
+        Path resources = Files.createDirectories(app.resolve("Contents/Resources"));
+        Files.writeString(resources.resolve("agents.json"), """
+                {"schemaVersion":2,"agents":[
+                    {"id":"settings","status":"stable"},
+                    {"id":"ui-qinggan","kind":"executor"}
+                ]}
+                """);
+        var candidate = new EmulatorPreparation.Candidate(directory.resolve("release.dmg"),
+                app, null, "manifest", "release", "catalog");
+
+        assertEquals(List.of("settings", "ui-qinggan"), EmulatorPreparation.packagedAgents(candidate));
+    }
+
+    @Test void oneMachineSchedulesAgentsAndVerifiedCleanupBeforeInstaller() {
+        Path machine = directory.resolve("machine");
+        var configuration = new TestConfiguration(directory.resolve("voyemu"), machine, "profile", "fresh");
+        var installer = new EmulatorPreparation.Lane("installer", "machine", configuration, false, true);
+        var agents = new EmulatorPreparation.Lane("agents", "machine", configuration, true, true);
+        assertEquals(java.util.List.of(
+                new EmulatorPreparation.ScheduledLane(agents, EmulatorPreparation.StockPolicy.RESTORE_AFTER),
+                new EmulatorPreparation.ScheduledLane(installer, EmulatorPreparation.StockPolicy.REQUIRE_ABSENT)),
+                EmulatorPreparation.schedule(java.util.List.of(installer, agents)));
+    }
+
+    @Test void separateMachinesAndStandaloneRoleDoNotRemoveThePreparedAgentPackage() {
+        var installer = new EmulatorPreparation.Lane("installer", "installer",
+                new TestConfiguration(directory.resolve("voyemu"), directory.resolve("installer"), "profile", "fresh"),
+                false, true);
+        var agents = new EmulatorPreparation.Lane("agents", "agents",
+                new TestConfiguration(directory.resolve("voyemu"), directory.resolve("agents"), "profile", "fresh"),
+                true, true);
+        assertEquals(java.util.List.of(
+                new EmulatorPreparation.ScheduledLane(installer, EmulatorPreparation.StockPolicy.CONFIGURED),
+                new EmulatorPreparation.ScheduledLane(agents, EmulatorPreparation.StockPolicy.CONFIGURED)),
+                EmulatorPreparation.schedule(java.util.List.of(installer, agents)));
+        assertEquals(java.util.List.of(new EmulatorPreparation.ScheduledLane(agents, EmulatorPreparation.StockPolicy.CONFIGURED)),
+                EmulatorPreparation.schedule(java.util.List.of(agents)));
+    }
+
+    @Test void aRejectedUiTreeDoesNotPreventInfrastructureReadiness() throws Exception {
+        OwnedSessionTest harness = new OwnedSessionTest();
+        harness.directory = directory;
+        var fixture = harness.new Fixture();
+        fixture.rejectUiOnce = true;
+        try (OwnedSession session = fixture.start()) {
+            EmulatorPreparation.verifyInfrastructure(session, false);
+            assertFalse(fixture.ops.contains("session.ui"));
+            assertThrows(IOException.class, session::verifyAndroidUi);
+        }
+    }
+
+    @Test void startsFromAColdAndroidBootWhenVoyemuRestoredACheckpoint() throws Exception {
+        OwnedSessionTest harness = new OwnedSessionTest();
+        harness.directory = directory;
+        var fixture = harness.new Fixture();
+        fixture.restored = true;
+        fixture.expectedRebootMode = "cold";
+        try (OwnedSession session = fixture.start()) {
+            EmulatorPreparation.verifyInfrastructure(session, false);
+            assertEquals(1, fixture.ops.stream().filter("multimedia.reboot"::equals).count());
+            assertEquals(2, fixture.ops.stream().filter("session.wait"::equals).count());
+            assertFalse(fixture.ops.contains("session.ui"));
+        }
+    }
 
     @Test void stoppedRunAllowsMountCleanupWithoutRestartOrSecondStop() throws Exception {
         OwnedSessionTest harness = new OwnedSessionTest();

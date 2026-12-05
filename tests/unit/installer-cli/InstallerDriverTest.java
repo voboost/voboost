@@ -12,10 +12,223 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 class InstallerDriverTest {
+    @Test void normalUninstallCanFinishThePackagedInstallerReconnectWindow() {
+        assertTrue(InstallerDriver.NORMAL_UNINSTALL_SCOPE.compareTo(java.time.Duration.ofMinutes(15)) > 0);
+    }
+
+    private enum WindowDiagnostic { SAME_BOOT, OTHER_BOOT, INTERRUPTED }
+
+    @ParameterizedTest
+    @EnumSource(WindowDiagnostic.class)
+    void rejectedForcedEvDrawerReadKeepsOnlyCurrentBootDiagnostics(WindowDiagnostic diagnostic, @TempDir Path directory) throws Exception {
+        String profile = "profile", sessionId = "a".repeat(32), owner = "b".repeat(32);
+        String boot = "12345678-1234-1234-1234-123456789abc";
+        String otherBoot = "22345678-1234-1234-1234-123456789abc";
+        String diagnosticBoot = diagnostic == WindowDiagnostic.OTHER_BOOT ? otherBoot : boot;
+        var cancelled = new InterruptedException("diagnostic screenshot cancelled");
+        Path machine = Files.createDirectory(directory.resolve("machine")).toRealPath();
+        Files.writeString(machine.resolve("runtime.json"),
+                "{\"kind\":\"portable-guest-runtime\",\"profile\":\"profile\"}");
+        Path artifacts = Files.createDirectories(directory.resolve(".local/build/tmp"));
+        Files.createDirectory(directory.resolve("machines"));
+        var observations = new java.util.ArrayList<String>();
+        var client = new ru.voboost.voyemu.VoyemuClient((request, timeout) -> {
+            JsonObject call = json(request);
+            String operation = call.get("op").getAsString();
+            JsonObject reply = new JsonObject();
+            reply.addProperty("schema", 1);
+            reply.add("request_id", call.get("request_id"));
+            reply.addProperty("operation_id", "c".repeat(32));
+            reply.addProperty("elapsed_ms", 0);
+            reply.addProperty("ok", true);
+            JsonObject result = switch (operation) {
+                case "info" -> json("{\"api\":\"voyemu.test\",\"schema\":1}");
+                case "profile.get" -> json("{\"id\":\"profile\"}");
+                case "session.start" -> {
+                    var started = json("{\"profile\":\"profile\",\"background\":true,\"session\":{\"id\":\"%s\",\"ownership_id\":\"%s\"}}"
+                            .formatted(sessionId, owner));
+                    started.addProperty("machine_seed", machine.toString());
+                    yield started;
+                }
+                case "session.status" -> json("""
+                        {"session_id":"%s","ok":true,"stopped":false,"android_pid":100,"qnx_pid":200,
+                         "deliveries":{"android":{"serial":"emulator-5554","pid":100},"qnx":{"pid":200}}}
+                        """.formatted(sessionId));
+                case "session.ui" -> {
+                    observations.add(operation);
+                    yield json("""
+                            {"format":"voyemu.session.ui.v1","profile":"%s","session_id":"%s",
+                             "atomic_ui_state":false,"cluster":null,"multimedia":[
+                              {"screen":"primary","status":"unavailable","complete":false,"nodes":[],"windows":[],
+                               "error_code":"TREE_REJECTED","error":{"code":"TREE_REJECTED","outcome":"not_started",
+                               "retryable":false,"message":"TREE_REJECTED: guest could not verify current UI tree; reason=application_window_unverified; error_type=IllegalStateException"}},null]}
+                            """.formatted(profile, sessionId));
+                }
+                case "session.screenshot" -> {
+                    observations.add(operation);
+                    if (diagnostic == WindowDiagnostic.INTERRUPTED) throw cancelled;
+                    Path source = Path.of(call.get("artifact_dir").getAsString());
+                    assertEquals(artifacts, source.getParent());
+                    Files.createDirectory(source);
+                    assertTrue(javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1920, 720,
+                            java.awt.image.BufferedImage.TYPE_INT_RGB), "png", source.resolve("primary.png").toFile()));
+                    var capture = json("""
+                            {"schema":1,"session_id":"%s","android_boot_id":"%s","android_pid":100,
+                             "accepted":true,"android_boot_identity_verified":true,"android_frames_verified":true,
+                             "frames":[{"screen":"primary","source":"android_sdk","file":"primary.png","derived":false,
+                                        "width":1920,"height":720,
+                                        "freshness":{"within_limit":true},
+                                        "host_interval":{"clock_domain":"host.steady","start_ns":"100","end_ns":"200"}}]}
+                            """.formatted(sessionId, diagnosticBoot));
+                    capture.addProperty("artifact_dir", source.toString());
+                    yield capture;
+                }
+                case "session.logs" -> {
+                    observations.add(operation);
+                    assertEquals("incidents", call.get("source").getAsString());
+                    yield json("""
+                            {"source":"incidents","system":"multimedia","status":"ready","boot":{"id":"%s"},
+                             "cursor":{"session_id":"%s","system":"multimedia","stream_id":"sample","after_seq":"2"},
+                             "has_more":false,"cursor_reset":false,"sources":{"logcat_events":{"status":"ready"}},
+                             "entries":[{"type":"incident","incident":{"id":"sample:1","kind":"am_crash","revision":1,
+                              "boot_id":"%s","process":{"name":"com.qinggan.usersettingtracking","pid":123}}},
+                             {"type":"incident","incident":{"id":"sample:2","kind":"am_crash","revision":1,
+                              "boot_id":"%s","process":{"name":"com.qinggan.old","pid":124}}}]}
+                            """.formatted(diagnosticBoot, sessionId, boot, otherBoot));
+                }
+                case "session.stop" -> json("""
+                        {"session_id":"%s","accepted":true,"cleanup":{"verified":true,
+                         "supervisor_endpoint_closed":true,"supervisor_lock_released":true}}
+                        """.formatted(sessionId));
+                default -> throw new AssertionError("Unexpected emulator request: " + operation);
+            };
+            reply.add("result", result);
+            return new ru.voboost.voyemu.VoyemuClient.ProcessResult(0, false, reply.toString(), "");
+        });
+        Path runDirectory = ru.voboost.tests.RunFiles.directory(directory.resolve("run"));
+        Path driver = directory.resolve("driver");
+        Files.writeString(driver, """
+                #!/bin/sh
+                test "$1" = --emulator-check || exit 2
+                /usr/bin/grep -q boot-observation "$2" || exit 2
+                cat <<'JSON'
+                {"schemaVersion":1,"serial":"emulator-5554","body":"bootCompleted=1\\nbootId=12345678-1234-1234-1234-123456789abc\\nenforcing=Enforcing\\noperation:\\n"}
+                JSON
+                """);
+        assertTrue(driver.toFile().setExecutable(true));
+        try (var run = ru.voboost.tests.ProductRun.open(directory.resolve("locks"), machine, runDirectory)) {
+            var owned = ru.voboost.voyemu.OwnedSession.start(client, profile, machine,
+                    ru.voboost.tests.RunFiles.directory(runDirectory.resolve("session")), false);
+            run.attach(owned);
+            Path evidence = ru.voboost.tests.RunFiles.directory(runDirectory.resolve("driver"));
+            var installer = new InstallerDriver(driver, evidence,
+                    client, owned, profile, "manifest", "version", "catalog", run, driver, false);
+            installer.configureEmulatorDriver(driver);
+            try {
+                var unavailable = assertThrows(ru.voboost.voyemu.SessionUi.Unavailable.class, installer::fevObserve);
+                assertTrue(unavailable.getMessage().contains("application_window_unverified"), unavailable::getMessage);
+                if (diagnostic == WindowDiagnostic.INTERRUPTED) {
+                    assertTrue(Thread.currentThread().isInterrupted());
+                    assertArrayEquals(new Throwable[] {cancelled}, unavailable.getSuppressed());
+                }
+            } finally {
+                if (diagnostic == WindowDiagnostic.INTERRUPTED) Thread.interrupted();
+            }
+            assertThrows(ru.voboost.voyemu.SessionUi.Unavailable.class, installer::fevObserve);
+            assertNull(run.pending(), "A rejected observation never dispatches a product mutation");
+            assertDoesNotThrow(run::requireTestReady);
+            Path receipt = evidence.resolve("first-unverified-window.json");
+            if (diagnostic == WindowDiagnostic.INTERRUPTED) {
+                assertEquals(List.of("session.ui", "session.screenshot", "session.ui"), observations);
+                assertFalse(Files.exists(receipt));
+                return;
+            }
+            assertEquals(List.of("session.ui", "session.screenshot", "session.logs", "session.ui"), observations);
+            var proof = ru.voboost.tests.RunFiles.read(receipt);
+            assertEquals(boot, proof.get("expectedBootId").getAsString());
+            assertEquals(sessionId, proof.get("sessionId").getAsString());
+            var incidents = proof.getAsJsonObject("crashes").getAsJsonArray("incidents");
+            if (diagnostic == WindowDiagnostic.SAME_BOOT) {
+                assertEquals(1, incidents.size());
+                assertEquals("com.qinggan.usersettingtracking", incidents.get(0).getAsJsonObject().get("process").getAsString());
+                assertTrue(Files.isRegularFile(Path.of(proof.get("screenshot").getAsString())));
+                assertTrue(proof.has("screenshotReceipt"), "The PNG must link to its original Voyemu capture receipt");
+                var captured = ru.voboost.tests.RunFiles.read(Path.of(proof.get("screenshotReceipt").getAsString()))
+                        .getAsJsonObject("response").getAsJsonObject("result");
+                assertEquals(boot, captured.get("android_boot_id").getAsString());
+                var frame = captured.getAsJsonArray("frames").get(0).getAsJsonObject();
+                assertEquals("100", frame.getAsJsonObject("host_interval").get("start_ns").getAsString());
+            } else {
+                assertTrue(incidents.isEmpty());
+                assertFalse(proof.has("screenshot"));
+                assertFalse(proof.has("screenshotReceipt"));
+                assertTrue(proof.has("crashError"));
+                assertTrue(proof.has("screenshotError"));
+                assertFalse(Files.exists(evidence.resolve("first-unverified-window.png")));
+            }
+            try (var temporary = Files.list(artifacts)) {
+                assertTrue(temporary.findAny().isEmpty());
+            }
+            assertTrue(Files.isRegularFile(Path.of(proof.get("uiRejection").getAsString())));
+        }
+    }
+
     private static InstallerDriver.BootData captureBoot(String id, boolean ready, boolean enforcing) {
         return new InstallerDriver.BootData(id, ready, enforcing, new JsonObject(), null);
+    }
+
+    @Test void freshInstallNeverDispatchesOnInstalledOrPreviousBootEvidence() throws Exception {
+        String boot = "12345678-1234-1234-1234-123456789abc";
+        JsonObject absent = json("""
+                {"schema":2,"source":"voboost","status":"ready","boot_id":"%s","data":{"root":"absent"}}
+                """.formatted(boot));
+        JsonObject installed = absent.deepCopy();
+        installed.getAsJsonObject("data").addProperty("root", "present");
+        JsonObject stale = absent.deepCopy();
+        stale.addProperty("boot_id", "22345678-1234-1234-1234-123456789abc");
+        JsonObject withoutBoot = absent.deepCopy();
+        withoutBoot.remove("boot_id");
+        for (JsonObject invalid : List.of(installed, stale, withoutBoot)) {
+            var failure = assertThrows(IOException.class, () -> InstallerDriver.requireRootAbsence(invalid, boot));
+            assertTrue(failure.getMessage().contains("root absence"));
+        }
+        assertDoesNotThrow(() -> InstallerDriver.requireRootAbsence(absent, boot));
+    }
+
+    @Test void launcherWarmupWaitsForVisibleNodesInTheCompleteMainWindow() throws Exception {
+        JsonObject ui = json("""
+                {"screens":[{"screen":"primary","status":"partial","windows":[
+                  {"id":"home","package":"com.qinggan.app.launcher",
+                   "title":"com.qinggan.app.launcher/com.qinggan.app.launcher.activity.MainActivity",
+                   "read_complete":false},
+                  {"id":"nav","package":"com.qinggan.app.launcher","title":"MainScreenNavigationBar","read_complete":true},
+                  {"id":"crash","package":"android","title":"Application Error: com.qinggan.app.messagecenter","read_complete":true}
+                ],"nodes":[
+                  {"window_id":"nav","package":"com.qinggan.app.launcher","present":true,"visible":true}
+                ]}]}
+                """);
+        var screen = ui.getAsJsonArray("screens").get(0).getAsJsonObject();
+        var main = screen.getAsJsonArray("windows").get(0).getAsJsonObject();
+        var nodes = screen.getAsJsonArray("nodes");
+        assertFalse(InstallerDriver.launcherHomeVisible(ui));
+
+        // An independent window is opaque even once its package has another visible surface.
+        var homeNode = nodes.get(0).getAsJsonObject().deepCopy();
+        homeNode.addProperty("window_id", "home");
+        nodes.add(homeNode);
+        assertFalse(InstallerDriver.launcherHomeVisible(ui));
+        main.addProperty("read_complete", true);
+        homeNode.addProperty("visible", false);
+        assertFalse(InstallerDriver.launcherHomeVisible(ui));
+        homeNode.addProperty("visible", true);
+        assertTrue(InstallerDriver.launcherHomeVisible(ui));
+
+        ui.getAsJsonArray("screens").add(screen.deepCopy());
+        assertThrows(IOException.class, () -> InstallerDriver.launcherHomeVisible(ui));
     }
 
     @Test void compositeReadUsesOneBeforeAndOneAfterBootBoundary() throws Exception {
@@ -96,6 +309,21 @@ class InstallerDriverTest {
         assertEquals(2, reads.get());
     }
 
+    @Test void expiredObservationRetainsTheLastKnownTargetState() {
+        var reads = new AtomicInteger();
+        var pending = new ru.voboost.tests.agents.ClusterObservation.Pending("native delivery is pending");
+        var failure = assertThrows(IOException.class, () -> InstallerDriver.awaitObservation(
+                "PW capture context", Duration.ofSeconds(2), (scope, deadline) -> {
+                    if (reads.incrementAndGet() == 1) throw pending;
+                    Thread.sleep(scope.remaining().toMillis() + 20);
+                    scope.check();
+                    return "applied";
+                }));
+        assertEquals("PW capture context: required state not confirmed (native delivery is pending)", failure.getMessage());
+        assertSame(pending, failure.getCause());
+        assertEquals(2, reads.get());
+    }
+
     @Test void sdkPowerToggleRequiresCurrentKnownOppositeDisplayAndAccBeforeInput()throws Exception {
         String boot="12345678-1234-1234-1234-123456789abc",session="a".repeat(32);
         for(boolean awake:new boolean[]{true,false}) {
@@ -164,6 +392,70 @@ class InstallerDriverTest {
         report.addProperty("phase", "install-complete");
         report.addProperty("outcome", "complete");
         assertThrows(IOException.class, () -> InstallerDriver.requireFirstInstallBoot(report, manifest, boot));
+    }
+
+    @Test void agentPreparationRequiresTheOwnedHomeAndBothDisplays() throws Exception {
+        JsonObject delivery = JsonParser.parseString("""
+                {"guest_acknowledged":true,"home":{"status":"visible_on_primary",
+                "component":"com.qinggan.app.launcher/com.qinggan.app.launcher.activity.MainActivity",
+                "display_id":0},"displays":{"status":"both_guest_displays_ready"}}
+                """).getAsJsonObject();
+        InstallerDriver.requireAgentStartupHome(delivery);
+        for (String field : List.of("guest_acknowledged", "home", "displays")) {
+            JsonObject absent = delivery.deepCopy();
+            absent.remove(field);
+            assertThrows(IOException.class, () -> InstallerDriver.requireAgentStartupHome(absent), field);
+        }
+        delivery.getAsJsonObject("home").addProperty("display_id", 1);
+        assertThrows(IOException.class, () -> InstallerDriver.requireAgentStartupHome(delivery));
+    }
+
+    @Test void missedEarlyInstallBootRequiresItsOwnOrderedJournalEvidence() throws Exception {
+        String transaction = "candidate-manifest";
+        String stock = "da607a02-5df3-4e09-9619-c5f6a1bcf61b";
+        String first = "3c72d63c-8caf-4e2d-908a-3c668ac85cec";
+        String terminal = "30378ae8-a99d-4f6b-b2c4-14bbdfec64ff";
+        JsonArray history = new JsonArray();
+        history.add(installProgress(transaction, stock, "install-reboot-first", "reboot-required", 1, 17));
+        history.add(installProgress(transaction, first, "install-agents", "running", 1, 19));
+        history.add(installProgress(transaction, first, "install-reboot-second", "reboot-required", 2, 23));
+        history.add(installProgress(transaction, terminal, "install-runtime-verify", "running", 2, 25));
+        history.add(installProgress(transaction, terminal, "install-complete", "complete", 2, 36));
+        assertEquals(first, InstallerDriver.retainedFirstInstallBoot(history, transaction, stock, terminal, 36));
+
+        JsonArray missing = history.deepCopy();
+        missing.remove(1);
+        assertThrows(IOException.class,
+                () -> InstallerDriver.retainedFirstInstallBoot(missing, transaction, stock, terminal, 36));
+        assertThrows(IOException.class,
+                () -> InstallerDriver.retainedFirstInstallBoot(history, "other-candidate", stock, terminal, 36));
+        assertThrows(IOException.class,
+                () -> InstallerDriver.retainedFirstInstallBoot(history, transaction, stock, terminal, 37));
+
+        JsonArray reversed = history.deepCopy();
+        reversed.add(reversed.remove(1));
+        assertThrows(IOException.class,
+                () -> InstallerDriver.retainedFirstInstallBoot(reversed, transaction, stock, terminal, 36));
+
+        JsonArray aliased = history.deepCopy();
+        aliased.get(1).getAsJsonObject().addProperty("bootId", terminal);
+        aliased.get(2).getAsJsonObject().addProperty("bootId", terminal);
+        assertThrows(IOException.class,
+                () -> InstallerDriver.retainedFirstInstallBoot(aliased, transaction, stock, terminal, 36));
+    }
+
+    private static JsonObject installProgress(String transaction, String boot, String phase, String outcome,
+            int reboots, int sequence) {
+        JsonObject entry = new JsonObject();
+        entry.addProperty("schemaVersion", 1);
+        entry.addProperty("transactionId", transaction);
+        entry.addProperty("bootId", boot);
+        entry.addProperty("phase", phase);
+        entry.addProperty("outcome", outcome);
+        entry.addProperty("rebootCount", reboots);
+        entry.addProperty("statusSequence", sequence);
+        entry.add("message", com.google.gson.JsonNull.INSTANCE);
+        return entry;
     }
 
     @Test void installedContinuationRequiresTheActualNativeOperationToBeComplete()throws Exception {
@@ -309,6 +601,57 @@ class InstallerDriverTest {
         assertThrows(IOException.class, () -> InstallerDriver.installReceipt(input, completed, stdout, prior, nativeOperation));
     }
 
+    @Test void installCompletionRequiresCurrentSecondBootWithoutRelyingOnHomeUi() throws Exception {
+        String boot = "12345678-1234-1234-1234-123456789abc";
+        String otherBoot = "22345678-1234-1234-1234-123456789abc";
+        String manifest = "a".repeat(64);
+        JsonObject finished = json("""
+                {"schemaVersion":1,"operation":"install","phase":"install-complete","outcome":"complete",
+                 "transactionId":"%s","bootId":"%s","rebootCount":2,"error":null}
+                """.formatted(manifest, boot));
+        InstallerDriver.BootData terminal = new InstallerDriver.BootData(boot, true, true, finished, null);
+        InstallerDriver.requireInstallTerminalAtBoot(terminal, manifest, boot);
+        assertThrows(IOException.class, () -> InstallerDriver.requireInstallTerminalAtBoot(terminal, manifest, otherBoot));
+        assertThrows(IOException.class, () -> InstallerDriver.requireInstallTerminalAtBoot(terminal, "b".repeat(64), boot));
+        for (boolean[] flags : List.of(new boolean[] {false, true}, new boolean[] {true, false})) {
+            var unready = new InstallerDriver.BootData(boot, flags[0], flags[1], finished, null);
+            assertThrows(IOException.class, () -> InstallerDriver.requireInstallTerminalAtBoot(unready, manifest, boot));
+        }
+        JsonObject first = finished.deepCopy(); first.addProperty("rebootCount", 1);
+        JsonObject active = finished.deepCopy(); active.addProperty("phase", "install-runtime-verify");
+        JsonObject stale = finished.deepCopy(); stale.addProperty("bootId", otherBoot);
+        for (JsonObject journal : List.of(first, active, stale)) {
+            var incomplete = new InstallerDriver.BootData(boot, true, true, journal, null);
+            assertThrows(IOException.class, () -> InstallerDriver.requireInstallTerminalAtBoot(incomplete, manifest, boot));
+        }
+    }
+
+    @Test void detachedInstallWaitsForTheFirstAuthenticatedClusterObservation() throws Exception {
+        String catalog = "a".repeat(64);
+        JsonObject pending = json("""
+                {"schemaVersion":1,"domain":"cluster","catalogSha256":"%s","deliveryState":"idle",
+                 "bootId":null,"daemonEpoch":null,"observationRevision":0}
+                """.formatted(catalog));
+        assertFalse(InstallerDriver.detachedClusterConfirmed(pending, catalog));
+        JsonObject unavailable = pending.deepCopy();
+        unavailable.addProperty("deliveryState", "unavailable");
+        assertFalse(InstallerDriver.detachedClusterConfirmed(unavailable, catalog));
+
+        JsonObject confirmed = pending.deepCopy();
+        confirmed.addProperty("bootId", "b".repeat(64));
+        confirmed.addProperty("daemonEpoch", "c".repeat(64));
+        confirmed.addProperty("observationRevision", 12);
+        assertTrue(InstallerDriver.detachedClusterConfirmed(confirmed, catalog));
+        assertThrows(IOException.class, () -> InstallerDriver.detachedClusterConfirmed(confirmed, "d".repeat(64)));
+
+        JsonObject invalid = pending.deepCopy();
+        invalid.remove("daemonEpoch");
+        assertThrows(IOException.class, () -> InstallerDriver.detachedClusterConfirmed(invalid, catalog));
+        JsonObject rejected = pending.deepCopy();
+        rejected.addProperty("deliveryState", "failed");
+        assertThrows(IOException.class, () -> InstallerDriver.detachedClusterConfirmed(rejected, catalog));
+    }
+
     @Test void exactEmulatorEndpointNeverAcceptsPhysicalOrMalformedDevice() {
         for (String device : List.of("emulator-5588", "emulator-1024", "emulator-65534")) assertTrue(InstallerDriver.emulator(device));
         for (String device : List.of("1234567", "127.0.0.1:5589", "emulator-5589", "emulator-05588", "emulator-0", "emulator-65535", "emulator-65536", "emulator-+5588"))
@@ -333,6 +676,11 @@ class InstallerDriverTest {
         String checks = "[\"root\",\"app-data\",\"init-file\",\"package\",\"app-op\",\"mounts\",\"processes\",\"init-services\",\"localization-overlays\",\"policy\"]";
         String normal = "{\"transactionId\":\"" + "a".repeat(64) + "\",\"bootId\":\"" + after + "\",\"checks\":" + checks + "}";
         InstallerDriver.absenceReceipt(normal, false, before);
+        IOException partial = assertThrows(IOException.class, () -> InstallerDriver.absenceReceipt(
+                "{\"state\":\"partial\",\"android\":{\"state\":\"android-clean\"},\"pendingDomains\":[\"cluster\"]}",
+                true, before));
+        assertEquals("Android cleanup verified, QNX removal still awaiting signed confirmation", partial.getMessage());
+
         String absent = "{\"state\":\"already-absent\",\"bootId\":\"" + before + "\",\"checks\":" + checks + "}";
         InstallerDriver.absenceReceipt(absent, true, before);
         assertThrows(IOException.class, () -> InstallerDriver.absenceReceipt(absent, false, before));
@@ -452,6 +800,11 @@ class InstallerDriverTest {
             "message":"TREE_REJECTED: guest could not verify current UI tree; reason=application_window_unverified; error_type=IllegalStateException"}}}
             """);
         assertTrue(InstallerDriver.pendingUiObservation(frame));
+        JsonObject rejected = frame.deepCopy();
+        rejected.getAsJsonObject("response").getAsJsonObject("error").addProperty("retryable", false);
+        assertFalse(InstallerDriver.pendingUiObservation(rejected));
+        rejected.getAsJsonObject("response").getAsJsonObject("error").addProperty("retryable", "false");
+        assertFalse(InstallerDriver.pendingUiObservation(rejected));
         for(String field:List.of("code","outcome","message")) {
             JsonObject wrong=frame.deepCopy();wrong.getAsJsonObject("response").getAsJsonObject("error").addProperty(field,"different");
             assertFalse(InstallerDriver.pendingUiObservation(wrong),field);
@@ -460,6 +813,25 @@ class InstallerDriverTest {
         JsonObject ok=frame.deepCopy();ok.getAsJsonObject("response").addProperty("ok",true);assertFalse(InstallerDriver.pendingUiObservation(ok));
         JsonObject noError=frame.deepCopy();noError.getAsJsonObject("response").remove("error");assertFalse(InstallerDriver.pendingUiObservation(noError));
         assertFalse(InstallerDriver.pendingUiObservation(new JsonObject()));
+    }
+
+    @Test
+    void doesNotResamplePrimaryWindowWithExplicitTerminalRejection() throws Exception {
+        JsonObject result = json("""
+                {"format":"voyemu.session.ui.v1","profile":"free-a9","session_id":"test-session",
+                 "atomic_ui_state":false,"cluster":null,"multimedia":[
+                  {"screen":"primary","status":"unavailable","complete":false,"nodes":[],"windows":[],
+                   "error_code":"TREE_REJECTED","error":{"code":"TREE_REJECTED","outcome":"not_started",
+                   "retryable":false,"message":"TREE_REJECTED: guest could not verify current UI tree; reason=application_window_unverified; error_type=IllegalStateException"}},
+                  null]}
+                """);
+        IOException failure = assertThrows(ru.voboost.voyemu.SessionUi.Unavailable.class,
+                () -> ru.voboost.voyemu.SessionUi.multimedia(result, "free-a9", "test-session", List.of("primary")));
+        JsonObject retained = json("""
+                {"state":"RESPONSE","response":{"ok":true}}
+                """);
+        retained.getAsJsonObject("response").add("result", result);
+        assertFalse(InstallerDriver.pendingUiObservation(retained, failure));
     }
 
 }

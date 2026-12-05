@@ -1,5 +1,6 @@
 package ru.voboost.tests.logging;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.BufferedReader;
@@ -16,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import ru.voboost.tests.HostProcess;
 import ru.voboost.tests.RunFiles;
+import ru.voboost.tests.agents.ClusterObservation.PedestrianWarningTarget;
 
 /** Product-owned compressed logs with strict identities and bounded streaming record validation. */
 public final class InstallerLogs {
@@ -92,14 +94,57 @@ public final class InstallerLogs {
         public LocalePending(String reason) { super(reason); }
     }
 
+    private record ArchiveContents(Path work, JsonObject header, JsonObject device, Instant collected) {}
+
+    public record DiagnosticExport(String writerId, int androidRecords, int clusterRecords) {}
+
     public static Snapshot read(Path archive, Path parent, String serial, String version, String manifest, String boot,
             Instant started, Instant completed) throws Exception {
+        ArchiveContents contents = openArchive(archive, parent, serial, version, manifest, started, completed);
+        CurrentSession session = currentSession(contents.device(), boot);
+        Path records = member(archive, contents.work(), "records.jsonl", LIMIT);
+        try {
+            requireRecordsLength(contents, records);
+            return records(records, session, contents.collected(), archive);
+        } finally { Files.deleteIfExists(records); }
+    }
+
+    public static DiagnosticExport readDiagnosticExport(Path archive, Path parent, String serial, String version,
+            String manifest, String boot, Instant started, Instant completed) throws Exception {
+        ArchiveContents contents = openArchive(archive, parent, serial, version, manifest, started, completed);
+        Path records = member(archive, contents.work(), "records.jsonl", LIMIT);
+        try {
+            requireRecordsLength(contents, records);
+            return diagnosticRecords(contents.device(), records, boot);
+        } finally { Files.deleteIfExists(records); }
+    }
+
+    public static JsonArray readInstallProgress(Path archive, Path parent, String serial, String version,
+            String manifest, String boot, Instant started, Instant completed) throws Exception {
+        ArchiveContents contents = openArchive(archive, parent, serial, version, manifest, started, completed);
+        JsonObject bundle = contents.device().getAsJsonObject("diagnosticBundle");
+        if (bundle == null || !bundle.has("sources") || !bundle.get("sources").isJsonArray())
+            throw new IOException("install progress sources are unavailable");
+        JsonArray history = null;
+        for (JsonElement item : bundle.getAsJsonArray("sources")) {
+            if (!item.isJsonObject()) throw new IOException("diagnostic source envelope is malformed");
+            JsonObject source = item.getAsJsonObject();
+            if (!"install-progress".equals(text(source, "source")) || !"collected".equals(text(source, "status"))) continue;
+            if (!boot.equals(text(source, "bootId")) || !source.has("evidence")
+                    || !source.get("evidence").isJsonArray() || history != null) {
+                throw new IOException("ambiguous or foreign install progress source");
+            }
+            history = source.getAsJsonArray("evidence");
+        }
+        if (history == null) throw new IOException("install progress source is unavailable");
+        return history;
+    }
+
+    private static ArchiveContents openArchive(Path archive, Path parent, String serial, String version,
+            String manifest, Instant started, Instant completed) throws Exception {
         if (!Files.isRegularFile(archive, LinkOption.NOFOLLOW_LINKS) || Files.size(archive) < 1 || Files.size(archive) > LIMIT + 128 * 1024
                 || completed.isBefore(started)) throw new IOException("bounded current log archive required");
-        Path work = RunFiles.directory(parent.resolve("log-read-" + UUID.randomUUID()));
-        HostProcess.Result names = HostProcess.run(work.resolve("members.log"), List.of("/usr/bin/tar", "-tf", archive.toString()), 180000);
-        if (names.exit() != 0 || !names.output().equals("manifest.json\nrecords.jsonl\ncontext.json\n"))
-            throw new IOException("exact product log archive members required; " + work);
+        Path work = archiveMembers(archive, parent);
         Path metadata = member(archive, work, "manifest.json", 65536), context = member(archive, work, "context.json", CONTEXT_LIMIT);
         JsonObject value = RunFiles.read(metadata), device = RunFiles.read(context, CONTEXT_LIMIT);
         JsonObject envelope = value.getAsJsonObject("hostEnvelope"), header = value.getAsJsonObject("header");
@@ -113,12 +158,149 @@ public final class InstallerLogs {
             throw new IOException("log product identity or payload partition differs; " + work);
         Instant collected = Instant.parse(text(envelope, "collectedAtUtc"));
         if (collected.isBefore(started) || collected.isAfter(completed)) throw new IOException("log archive was not collected during this command");
-        CurrentSession session=currentSession(device,boot);
-        Path records = member(archive, work, "records.jsonl", LIMIT);
+        return new ArchiveContents(work, header, device, collected);
+    }
+
+    private static void requireRecordsLength(ArchiveContents contents, Path records) throws IOException {
+        if (!Long.toString(Files.size(records)).equals(text(contents.header(), "recordsLength")))
+            throw new IOException("log record partition differs");
+    }
+
+    static DiagnosticExport diagnosticRecords(JsonObject device, Path records, String boot) throws IOException {
+        JsonObject observed = device.getAsJsonObject("observedLogSession");
+        JsonObject bundle = device.getAsJsonObject("diagnosticBundle");
+        if (observed == null || bundle == null || !"available".equals(text(observed, "availability"))
+                || !"observed-open-android-segment".equals(text(observed, "authority"))
+                || !boot.equals(text(observed, "bootId")) || !text(observed, "writerId").matches("[0-9a-f]{32}")
+                || !"complete".equals(text(bundle, "completeness"))) {
+            throw new IOException("ADB diagnostic archive lacks a stable observed Android writer");
+        }
+        String writer = text(observed, "writerId");
+        BigInteger highest = unsigned(observed, "highestObservedSequence", false);
+        JsonObject cluster = bundle.getAsJsonObject("cluster");
+        if (cluster == null || !"delivered".equals(text(cluster, "status"))
+                || !cluster.has("delivery") || !cluster.get("delivery").isJsonObject()
+                || !boot.equals(text(cluster.getAsJsonObject("delivery"), "bootId"))) {
+            throw new IOException("ADB diagnostic archive lacks delivered Cluster logs for the same boot");
+        }
+        String clusterSession = text(cluster.getAsJsonObject("delivery"), "sourceSession");
+        if (!clusterSession.matches("[0-9a-f]{64}")) throw new IOException("ADB diagnostic Cluster source session differs");
+        int android = 0, clusterRecords = 0, count = 0;
+        BigInteger highestRecord = BigInteger.ZERO;
+        Set<BigInteger> sequences = new java.util.HashSet<>();
+        try (var reader = Files.newBufferedReader(records, StandardCharsets.UTF_8)) {
+            for (String line; (line = boundedLine(reader)) != null;) {
+                if (++count > 1_000_000) throw new IOException("excessive canonical log records");
+                JsonObject row = canonicalRow(line);
+                BigInteger sequence = unsigned(row, "sequence", "1".equals(text(row, "schemaVersion")));
+                if (!boot.equals(text(row, "bootId")) || !writer.equals(text(row, "writerId"))) continue;
+                if (!sequences.add(sequence)) throw new IOException("duplicate diagnostic log sequence for the observed writer");
+                highestRecord = highestRecord.max(sequence);
+                JsonObject origin = row.getAsJsonObject("source");
+                String kind = text(origin, "kind");
+                if ("daemon".equals(kind)) android++;
+                else if ("qnx".equals(kind) && clusterSession.equals(text(origin, "id"))) clusterRecords++;
+            }
+        }
+        if (android == 0 || clusterRecords == 0 || !highest.equals(highestRecord)) {
+            throw new IOException("ADB diagnostic archive has no matching current Android/Cluster records or an incomplete observed head");
+        }
+        return new DiagnosticExport(writer, android, clusterRecords);
+    }
+
+    private static Path archiveMembers(Path archive, Path parent) throws Exception {
+        Path work = RunFiles.directory(parent.resolve("log-read-" + UUID.randomUUID()));
+        HostProcess.Result names = HostProcess.run(work.resolve("members.log"), List.of("/usr/bin/tar", "-tf", archive.toString()), 180000);
+        if (names.exit() != 0 || !names.output().equals("manifest.json\nrecords.jsonl\ncontext.json\n"))
+            throw new IOException("exact product log archive members required; " + work);
+        return work;
+    }
+
+    public static JsonObject pedestrianWarningClusterLog(Path archive, String androidBoot,
+            PedestrianWarningTarget target) throws Exception {
+        if (!Files.isRegularFile(archive, LinkOption.NOFOLLOW_LINKS) || Files.size(archive) < 1
+                || Files.size(archive) > LIMIT + 128 * 1024)
+            throw new IOException("bounded QNX diagnostic archive required");
+        Path work = archiveMembers(archive, archive.getParent());
+        Path context = member(archive, work, "context.json", CONTEXT_LIMIT);
         try {
-            if (!Long.toString(Files.size(records)).equals(text(header, "recordsLength"))) throw new IOException("log record partition differs");
-            return records(records, session, collected, archive);
-        } finally { Files.deleteIfExists(records); }
+            JsonObject device = RunFiles.read(context, CONTEXT_LIMIT);
+            Path records = member(archive, work, "records.jsonl", LIMIT);
+            try {
+                return pedestrianWarningClusterLog(device, records, androidBoot, target);
+            } finally {
+                Files.deleteIfExists(records);
+            }
+        } finally {
+            Files.deleteIfExists(context);
+        }
+    }
+
+    static JsonObject pedestrianWarningClusterLog(JsonObject device, Path records, String androidBoot,
+            PedestrianWarningTarget target) throws IOException {
+        if (!androidBoot.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+                || target.boot().isBlank() || !target.daemonEpoch().matches("[0-9a-f]{64}")
+                || !target.pid().matches("[1-9][0-9]{0,9}"))
+            throw new IOException("current Android boot and QNX process identities required");
+        try {
+            JsonObject diagnostic = device.getAsJsonObject("diagnosticBundle");
+            JsonObject cluster = diagnostic.getAsJsonObject("cluster");
+            JsonObject delivery = cluster.getAsJsonObject("delivery");
+            if (!"root-owned-segments".equals(text(device, "logSource"))
+                    || !numeric(device, "schemaVersion") || !"1".equals(text(device, "schemaVersion"))
+                    || !diagnostic.getAsJsonArray("bootIds").toString().equals("[\"" + androidBoot + "\"]")
+                    || !"delivered".equals(text(cluster, "status"))
+                    || !numeric(delivery, "schemaVersion") || !"1".equals(text(delivery, "schemaVersion"))
+                    || !"connected".equals(text(delivery, "status"))
+                    || !androidBoot.equals(text(delivery, "bootId"))
+                    || !target.daemonEpoch().equals(text(delivery, "sourceSession")))
+                throw new IOException("current QNX log delivery is unconfirmed");
+            BigInteger cursor = unsigned(delivery, "sequence", false);
+            BigInteger firstHide = null;
+            try (BufferedReader reader = Files.newBufferedReader(records, StandardCharsets.UTF_8)) {
+                String line;
+                int count = 0;
+                while ((line = boundedLine(reader)) != null) {
+                    if (line.isEmpty() || ++count > 1_000_000) throw new IOException("invalid QNX archive records");
+                    JsonObject row = RunFiles.parse(line);
+                    if (!"PW indicator hidden by saved setting".equals(text(row, "message"))
+                            || !androidBoot.equals(text(row, "bootId")) || !"agent".equals(text(row, "component")))
+                        continue;
+                    JsonObject source = row.getAsJsonObject("source"), fields = row.getAsJsonObject("fields");
+                    if (!source.keySet().equals(Set.of("kind", "id")) || !"qnx".equals(text(source, "kind"))
+                            || !target.daemonEpoch().equals(text(source, "id"))
+                            || !("preload:" + target.pid()).equals(text(fields, "qnxSource"))
+                            || !"vehicle-drive-pedestrian-warning".equals(text(fields, "qnx.agent")))
+                        continue;
+                    BigInteger batch = stringCounter(fields, "qnxBatchSequence");
+                    if (!numeric(row, "schemaVersion") || !"2".equals(text(row, "schemaVersion"))
+                            || !text(row, "writerId").matches("[0-9a-f]{32}")
+                            || batch.signum() == 0 || batch.compareTo(cursor) > 0)
+                        throw new IOException("QNX indicator log exceeds its delivery cursor or has an invalid writer");
+                    BigInteger time = stringCounter(fields, "qnx.observedBootMs");
+                    firstHide = firstHide == null ? time : firstHide.min(time);
+                }
+            }
+            if (firstHide == null) throw new IOException("current QNX light indicator log was not delivered");
+            JsonObject result = new JsonObject();
+            result.addProperty("androidBootId", androidBoot);
+            result.addProperty("qnxBootId", target.boot());
+            result.addProperty("qnxDaemonEpoch", target.daemonEpoch());
+            result.addProperty("lightPid", target.pid());
+            result.addProperty("firstDeliveredHideQnxBootMs", firstHide.toString());
+            return result;
+        } catch (RuntimeException malformed) {
+            throw new IOException("malformed QNX diagnostic archive", malformed);
+        }
+    }
+
+    private static BigInteger stringCounter(JsonObject fields, String key) throws IOException {
+        String value = text(fields, key);
+        if (!string(fields, key) || !value.matches("0|[1-9][0-9]{0,19}"))
+            throw new IOException("invalid QNX log counter " + key);
+        BigInteger number = new BigInteger(value);
+        if (number.bitLength() > 64) throw new IOException("QNX log counter overflow");
+        return number;
     }
     private static boolean completeProductLogs(JsonObject envelope, JsonObject device) {
         if (!string(envelope, "completeness")) return false;
@@ -146,12 +328,10 @@ public final class InstallerLogs {
             String line;
             while((line=boundedLine(reader))!=null) {
                 if(line.isEmpty()||++count>1_000_000)throw new IOException("empty or excessive canonical log records");
-                JsonObject row=RunFiles.parse(line);String schema=text(row,"schemaVersion");boolean legacy=schema.equals("1");
-                Set<String> keys=legacy?Set.of("schemaVersion","sequence","timestamp","source","level","component","message","fields"):Set.of("schemaVersion","bootId","writerId","sequence","timestamp","source","level","component","message","fields");
-                if(!row.keySet().equals(keys)||!numeric(row,"schemaVersion")||!Set.of("1","2").contains(schema)||!Set.of("debug","info","error").contains(text(row,"level"))||!string(row,"level")||!string(row,"component")||!string(row,"message")||!string(row,"timestamp")||text(row,"component").isBlank()||!row.get("fields").isJsonObject()||!row.get("source").isJsonObject()||text(row.getAsJsonObject("source"),"kind").isBlank())throw new IOException("canonical log record shape differs");
-                Instant.parse(text(row,"timestamp"));BigInteger sequence=unsigned(row,"sequence",legacy);
-                if(legacy)continue; // Preserved schema1 history has no authenticated current writer identity.
-                if(!string(row,"bootId")||!text(row,"bootId").matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")||!string(row,"writerId")||!text(row,"writerId").matches("[0-9a-f]{32}"))throw new IOException("schema2 log writer/boot identity differs");
+                JsonObject row = canonicalRow(line);
+                boolean legacy = "1".equals(text(row, "schemaVersion"));
+                BigInteger sequence = unsigned(row, "sequence", legacy);
+                if (legacy) continue; // Preserved schema1 history has no authenticated current writer identity.
                 String scope=text(row,"bootId")+":"+text(row,"writerId");if(!identifiers.containsKey(scope)&&identifiers.size()>=4096)throw new IOException("log scope bound exceeded");
                 if(!identifiers.computeIfAbsent(scope,key->new java.util.HashSet<>()).add(sequence))throw new IOException("duplicate canonical log identity tuple");
                 if(!boot.equals(text(row,"bootId"))||!session.writerId().equals(text(row,"writerId")))continue;
@@ -266,6 +446,27 @@ public final class InstallerLogs {
             throw new LocalePending("Setting process/resource render has not reached selected locale");
         return selected;
     }
+    private static JsonObject canonicalRow(String line) throws IOException {
+        JsonObject row = RunFiles.parse(line);
+        String schema = text(row, "schemaVersion");
+        boolean legacy = "1".equals(schema);
+        Set<String> common = Set.of("schemaVersion", "sequence", "timestamp", "source", "level", "component", "message", "fields");
+        Set<String> scoped = Set.of("schemaVersion", "bootId", "writerId", "sequence", "timestamp", "source", "level", "component", "message", "fields");
+        if (!row.keySet().equals(legacy ? common : scoped) || !numeric(row, "schemaVersion")
+                || !Set.of("1", "2").contains(schema) || !Set.of("debug", "info", "error").contains(text(row, "level"))
+                || !string(row, "level") || !string(row, "component") || !string(row, "message")
+                || !string(row, "timestamp") || text(row, "component").isBlank() || !row.get("fields").isJsonObject()
+                || !row.get("source").isJsonObject() || text(row.getAsJsonObject("source"), "kind").isBlank()) {
+            throw new IOException("canonical log record shape differs");
+        }
+        Instant.parse(text(row, "timestamp"));
+        if (!legacy && (!string(row, "bootId") || !text(row, "bootId").matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+                || !string(row, "writerId") || !text(row, "writerId").matches("[0-9a-f]{32}"))) {
+            throw new IOException("schema2 log writer/boot identity differs");
+        }
+        return row;
+    }
+
     private static String boundedLine(BufferedReader reader) throws IOException {
         StringBuilder line = new StringBuilder(); int value;
         while ((value = reader.read()) != -1) {

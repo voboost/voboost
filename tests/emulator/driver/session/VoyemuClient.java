@@ -21,6 +21,34 @@ public final class VoyemuClient {
         JsonObject json() { JsonObject j = new JsonObject(); j.addProperty("id", id); if (ownershipId != null) j.addProperty("ownership_id", ownershipId); return j; }
         void requireOwner() { if (ownershipId == null) throw new IllegalStateException("read-only session"); }
     }
+    public record PhoneContact(String name, String number) {}
+
+    /** Distinct synthetic contacts prevent an earlier import from supplying later phase evidence. */
+    public enum PhoneFixture {
+        STOCK_BEFORE(new PhoneContact("Ирина Лебедева", "+70000000001"), new PhoneContact("Никита Смирнов", "+70000000002")),
+        ENABLED(new PhoneContact("Павел Орлов", "+70000000003"), new PhoneContact("Ольга Соколова", "+70000000004")),
+        STOCK_AFTER(new PhoneContact("Егор Волков", "+70000000005"), new PhoneContact("Вера Морозова", "+70000000006")),
+        CYRILLIC_CALL(new PhoneContact("Мария Кузнецова", "+70000000007"),
+                new PhoneContact("Антон Власов", "+70000000008"));
+
+        private final List<PhoneContact> contacts;
+
+        PhoneFixture(PhoneContact first, PhoneContact second) { contacts = List.of(first, second); }
+        public List<PhoneContact> contacts() { return contacts; }
+
+        private JsonObject payload() {
+            JsonArray items = new JsonArray();
+            for (PhoneContact contact : contacts) {
+                JsonObject item = new JsonObject();
+                item.addProperty("name", contact.name());
+                item.addProperty("number", contact.number());
+                items.add(item);
+            }
+            JsonObject result = new JsonObject();
+            result.add("contacts", items);
+            return result;
+        }
+    }
     public static final class Attempt {
         private final String requestId, op, profile, json;
         private final Session session;
@@ -43,9 +71,16 @@ public final class VoyemuClient {
     public record Reply(State state, Attempt attempt, Integer exitCode, JsonObject response, String diagnostic) {}
     public record ProcessResult(Integer exitCode, boolean timedOut, String stdout, String stderr) {}
     public interface Transport { ProcessResult execute(String request, Duration timeout) throws IOException, InterruptedException; }
-    private static final Set<String> READ_OPERATIONS = Set.of("info", "profile.get", "session.status", "operation.get", "session.ui", "session.wait",
-        "vehicle.can.get", "vehicle.can.history", "multimedia.system", "multimedia.phone.state", "vehicle.get", "session.screenshot");
-    private static final Set<String> MUTATIONS = Set.of("session.start", "session.restart", "multimedia.reboot", "session.stop", "input.tap", "input.gesture", "input.key.press", "multimedia.launch", "vehicle.set");
+    private static final Set<String> READ_OPERATIONS = Set.of("info", "profile.get", "session.status", "operation.get", "session.ui", "session.wait", "session.logs",
+        "vehicle.can.get", "vehicle.can.history", "vehicle.mode.history", "multimedia.system", "multimedia.phone.state", "vehicle.get", "session.screenshot");
+    private static final String PHONE_CONFIGURE = "multimedia.phone.configure";
+    private static final String PHONE_CONNECT = "multimedia.phone.connect";
+    private static final String PHONE_DISCONNECT = "multimedia.phone.disconnect";
+    private static final String PHONE_INCOMING = "multimedia.phone.incoming";
+    private static final String PHONE_HANGUP = "multimedia.phone.hangup";
+    private static final Set<String> MUTATIONS = Set.of("session.start", "session.restart", "multimedia.reboot", "session.stop",
+        "input.tap", "input.gesture", "input.key.press", "multimedia.launch", "vehicle.set",
+        PHONE_CONFIGURE, PHONE_CONNECT, PHONE_DISCONNECT, PHONE_INCOMING, PHONE_HANGUP);
     private final Transport transport;
 
     public VoyemuClient(Transport transport) { this.transport = Objects.requireNonNull(transport); }
@@ -79,6 +114,13 @@ public final class VoyemuClient {
         if (timeoutMs < 1 || timeoutMs > 10000) throw new IllegalArgumentException("CAN observation timeout");
         return observation(id, "vehicle.can.get", profile, session, timeoutMs);
     }
+    public Attempt driveModeHistory(String id, String profile, Session session) {
+        JsonObject request = base(id, "vehicle.mode.history", profile, Objects.requireNonNull(session));
+        request.addProperty("limit", 256);
+        request.addProperty("timeout_ms", 5000);
+        return attempt(id, "vehicle.mode.history", profile, session, request);
+    }
+
     public Attempt outingCanRead(String id, String profile, Session session) {
         JsonObject request = base(id, "vehicle.can.get", profile, Objects.requireNonNull(session));
         var states = new com.google.gson.JsonArray();
@@ -88,12 +130,69 @@ public final class VoyemuClient {
         return attempt(id, "vehicle.can.get", profile, session, request);
     }
 
+    public Attempt autoLiftCanRead(String id, String profile, Session session) {
+        return autoLiftCanRead(id, profile, session, null);
+    }
+
+    public Attempt autoLiftCanRead(String id, String profile, Session session, VehicleCan.PowerSnapshot prior) {
+        JsonObject request = base(id, "vehicle.can.get", profile, Objects.requireNonNull(session));
+        var states = new com.google.gson.JsonArray();
+        states.add("SCREEN_AUTO_LIFT_CTRL");
+        request.add("states", states);
+        request.addProperty("timeout_ms", 5000);
+        if (prior != null) {
+            if (!session.id().equals(prior.session())) throw new IllegalArgumentException("auto-lift CAN cursor session");
+            JsonObject cursor = new JsonObject();
+            cursor.addProperty("source_instance", prior.source());
+            cursor.addProperty("after_seq", prior.revision());
+            request.add("cursor", cursor);
+            request.addProperty("limit", 32);
+        }
+        return attempt(id, "vehicle.can.get", profile, session, request);
+    }
+
     /** Actual sealed closed-ECU capability/source identity, before any product or fixture mutation. */
     public Attempt readCanHistory(String id,String profile,Session session,int timeoutMs) {
         if(timeoutMs<1||timeoutMs>15000)throw new IllegalArgumentException("CAN boundary timeout");return observation(id,"vehicle.can.history",profile,session,timeoutMs);
     }
     public Attempt phoneRead(String id, String profile, Session session) {
         return observation(id, "multimedia.phone.state", profile, session, null);
+    }
+
+    public Attempt configurePhone(String id, String profile, Session session, PhoneFixture fixture) {
+        return phoneMutation(id, profile, session, PHONE_CONFIGURE, Objects.requireNonNull(fixture).payload());
+    }
+
+    public Attempt connectPhone(String id, String profile, Session session) {
+        return phoneMutation(id, profile, session, PHONE_CONNECT, null);
+    }
+
+    public Attempt disconnectPhone(String id, String profile, Session session) {
+        return phoneMutation(id, profile, session, PHONE_DISCONNECT, null);
+    }
+
+    public Attempt incomingPhone(String id, String profile, Session session, PhoneFixture fixture) {
+        if (fixture != PhoneFixture.ENABLED && fixture != PhoneFixture.CYRILLIC_CALL)
+            throw new IllegalArgumentException("incoming call needs an admitted call fixture");
+        JsonObject payload = new JsonObject();
+        payload.addProperty("number", fixture.contacts().get(0).number());
+        return phoneMutation(id, profile, session, PHONE_INCOMING, payload);
+    }
+
+    public Attempt hangupPhone(String id, String profile, Session session) {
+        return phoneMutation(id, profile, session, PHONE_HANGUP, null);
+    }
+
+    private Attempt phoneMutation(String id, String profile, Session session, String operation, JsonObject payload) {
+        Objects.requireNonNull(session).requireOwner();
+        JsonObject request = base(id, operation, Objects.requireNonNull(profile), session);
+        if (payload != null) request.add("payload", payload);
+        return attempt(id, operation, profile, session, request);
+    }
+
+    static boolean phoneMutation(String operation) {
+        return PHONE_CONFIGURE.equals(operation) || PHONE_CONNECT.equals(operation)
+                || PHONE_DISCONNECT.equals(operation) || PHONE_INCOMING.equals(operation) || PHONE_HANGUP.equals(operation);
     }
     /** Only the existing QNX PW mask stimulus; not a general vehicle mutator. */
     public Attempt setPwSoundFixture(String id,String profile,Session session,boolean enabled,long revision,long generation) {
@@ -131,6 +230,36 @@ public final class VoyemuClient {
         request.addProperty("predicate", "android.ready"); request.addProperty("timeout_ms", timeoutMs);
         return attempt(id, "session.wait", profile, session, request);
     }
+
+    public Attempt androidCrashLog(String id, String profile, Session session, int timeoutMs) {
+        return crashSnapshot(id, profile, session, "android", timeoutMs);
+    }
+
+    public Attempt retainedAnr(String id, String profile, Session session, int timeoutMs) {
+        return crashSnapshot(id, profile, session, "anr", timeoutMs);
+    }
+
+    public Attempt androidIncidents(String id, String profile, Session session, JsonObject cursor) {
+        Session attached = Session.attached(Objects.requireNonNull(session).id());
+        JsonObject request = base(id, "session.logs", Objects.requireNonNull(profile), attached);
+        request.addProperty("source", "incidents");
+        request.addProperty("system", "multimedia");
+        request.addProperty("limit", AndroidCrashObservation.INCIDENT_PAGE_SIZE);
+        request.addProperty("timeout_ms", 0);
+        if (cursor != null) request.add("cursor", cursor.deepCopy());
+        return attempt(id, "session.logs", profile, attached, request);
+    }
+
+    private Attempt crashSnapshot(String id, String profile, Session session, String source, int timeoutMs) {
+        if (timeoutMs < 1 || timeoutMs > 10_000) throw new IllegalArgumentException("diagnostic snapshot timeout");
+        Session attached = Session.attached(Objects.requireNonNull(session).id());
+        JsonObject request = base(id, "session.logs", Objects.requireNonNull(profile), attached);
+        request.addProperty("source", source);
+        request.addProperty("timeout_ms", timeoutMs);
+        if ("android".equals(source)) request.addProperty("details", true);
+        return attempt(id, "session.logs", profile, attached, request);
+    }
+
     public Attempt qnxDelivery(String id, String profile, Session session, int timeoutMs) {
         if (timeoutMs < 1 || timeoutMs > 60000) throw new IllegalArgumentException("timeout");
         JsonObject request = base(id, "session.wait", profile, session);
@@ -163,10 +292,20 @@ public final class VoyemuClient {
     }
     public static JsonObject readResult(Attempt attempt, JsonObject result) throws IOException {
         if (!"session.ui".equals(attempt.op())) return result;
-        JsonArray screens = parseObject(attempt.json()).getAsJsonArray("screens");
+        JsonObject request = parseObject(attempt.json());
+        if ("cluster".equals(request.has("screen") ? request.get("screen").getAsString() : "")) return result;
+        JsonArray screens = request.getAsJsonArray("screens");
         List<String> selected = new ArrayList<>();
         for (JsonElement screen : screens) selected.add(screen.getAsString());
         return SessionUi.multimedia(result, attempt.profile, attempt.session.id(), selected);
+    }
+
+    public Attempt clusterUi(String id, String profile, Session session, int timeoutMs) {
+        if (timeoutMs < 1 || timeoutMs > 30000) throw new IllegalArgumentException("cluster UI timeout");
+        JsonObject request = base(id, "session.ui", Objects.requireNonNull(profile), Objects.requireNonNull(session));
+        request.addProperty("screen", "cluster");
+        request.addProperty("timeout_ms", timeoutMs);
+        return attempt(id, "session.ui", profile, session, request);
     }
 
     static boolean isIdentifier(String value, boolean pkg) {
@@ -310,7 +449,8 @@ public final class VoyemuClient {
     }
     public Attempt pageLauncher(String id,String profile,Session session,UiTarget grid,boolean next) {
         Objects.requireNonNull(session).requireOwner();grid.requireScope(profile,session);grid.requirePage();
-        JsonObject request=base(id,"input.gesture",profile,session);request.addProperty("screen","primary");request.addProperty("scope","all_attached");
+        JsonObject request=base(id,"input.gesture",profile,session);request.addProperty("screen","primary");
+        if (grid.inputScope() != null) request.addProperty("scope", grid.inputScope());
         request.add("expected",grid.expected());request.add("points",LauncherPageSwipe.points(grid.expected(),next));
         LauncherPageSwipe.validate(request);return attempt(id,"input.gesture",profile,session,request);
     }
@@ -433,16 +573,42 @@ public final class VoyemuClient {
                     validated = reboot(record.requestId, profile, owned, mode.equals("cold"), input.get("timeout_ms").getAsInt());
                 } else if (operation.equals("session.restart")) {
                     validated=restartBoth(record.requestId,profile,owned,input.getAsJsonObject("expected_boot"),input.has("expected_can")?input.getAsJsonObject("expected_can"):null,input.get("timeout_ms").getAsInt());
-                } else if(operation.equals("vehicle.set")) {
-                    JsonObject values=input.getAsJsonObject("values");
-                    if(values==null||!values.keySet().equals(Set.of("sound_enable")))throw new IOException("retained vehicle fixture field differs");
-                    long value=PwSoundFixture.number(values,"sound_enable",1);
-                    validated=setPwSoundFixture(record.requestId,profile,owned,value==1,PwSoundFixture.number(input,"expected_revision",0xfffffffeL),PwSoundFixture.number(input,"expected_generation",0xffffffffL));
+                } else if (operation.equals("vehicle.set")) {
+                    JsonObject values = input.getAsJsonObject("values");
+                    if (values == null) throw new IOException("retained vehicle fixture field differs");
+                    long revision = PwSoundFixture.number(input, "expected_revision", 0xfffffffeL);
+                    if (values.keySet().equals(Set.of("speed"))) {
+                        int speed = (int) PwSoundFixture.number(values, "speed", 255);
+                        validated = setOutingSpeed(record.requestId, profile, owned, speed, revision);
+                    } else if (values.keySet().equals(Set.of("sound_enable"))) {
+                        boolean enabled = PwSoundFixture.number(values, "sound_enable", 1) == 1;
+                        long generation = PwSoundFixture.number(input, "expected_generation", 0xffffffffL);
+                        validated = setPwSoundFixture(record.requestId, profile, owned, enabled, revision, generation);
+                    } else {
+                        throw new IOException("retained vehicle fixture field differs");
+                    }
                 } else if (operation.equals("input.key.press")) {
                     validated=powerKey(record.requestId,profile,owned);
                 } else if (operation.equals("multimedia.launch")) {
                     validated = launch(record.requestId, profile, owned, input.get("package").getAsString(),
                         input.get("boot_id").getAsString(), input.get("screen").getAsString());
+                } else if (operation.equals(PHONE_CONFIGURE)) {
+                    PhoneFixture fixture = Arrays.stream(PhoneFixture.values())
+                        .filter(candidate -> candidate.payload().equals(input.get("payload"))).findFirst()
+                        .orElseThrow(() -> new IOException("retained synthetic phone fixture differs"));
+                    validated = configurePhone(record.requestId, profile, owned, fixture);
+                } else if (operation.equals(PHONE_CONNECT)) {
+                    validated = connectPhone(record.requestId, profile, owned);
+                } else if (operation.equals(PHONE_DISCONNECT)) {
+                    validated = disconnectPhone(record.requestId, profile, owned);
+                } else if (operation.equals(PHONE_INCOMING)) {
+                    String number = input.getAsJsonObject("payload").get("number").getAsString();
+                    PhoneFixture fixture = java.util.stream.Stream.of(PhoneFixture.ENABLED, PhoneFixture.CYRILLIC_CALL)
+                            .filter(candidate -> candidate.contacts().get(0).number().equals(number))
+                            .findFirst().orElseThrow(() -> new IOException("retained synthetic caller differs"));
+                    validated = incomingPhone(record.requestId, profile, owned, fixture);
+                } else if (operation.equals(PHONE_HANGUP)) {
+                    validated = hangupPhone(record.requestId, profile, owned);
                 } else if (operation.equals("input.tap")) {
                     // The API scope is present only for an all_attached observation; an omitted scope means the default source.
                     Set<String> coordinate = input.has("scope")

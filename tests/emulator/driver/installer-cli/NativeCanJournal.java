@@ -3,6 +3,7 @@ package ru.voboost.tests.installer.cli;
 import com.google.gson.*;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Set;
 
 /** Validates one complete native kernel RX page and its continuity fence. */
@@ -13,6 +14,62 @@ public final class NativeCanJournal {
     public record Page(String boot, String writer, BigInteger epoch, BigInteger latest, BigInteger dropped,
             BigInteger discarded, BigInteger errors, BigInteger sampled, boolean gap, JsonArray records) {}
     private NativeCanJournal() {}
+
+    static int forcedEvMode(String frame) {
+        return ((Integer.parseInt(frame.substring(16, 18), 16) >> 2) & 7) + 1;
+    }
+    private static boolean warningOff(String frame) {
+        return frame.length() == 20 && frame.startsWith("7108")
+                && (Integer.parseInt(frame.substring(4, 6), 16) & 0x10) == 0;
+    }
+
+    static JsonObject measureRestoration(JsonObject raw, String expectedBoot) throws IOException {
+        Page page = read(raw, BigInteger.ZERO, expectedBoot, true);
+        BigInteger forced = null, warning = null;
+        Integer firstMode = null;
+        var first = raw.getAsJsonArray("firstTargetFrames");
+        if (first != null) {
+            for (JsonElement entry : first) {
+                var row = entry.getAsJsonObject();
+                String frame = string(row, "frameHex");
+                if (frame.startsWith("9a08")) {
+                    firstMode = forcedEvMode(frame);
+                    if (firstMode == 5) forced = decimal(row, "receiveBootMs");
+                } else if (warningOff(frame)) {
+                    warning = decimal(row, "receiveBootMs");
+                }
+            }
+        }
+        if (warning == null && !page.gap()) {
+            for (JsonElement entry : page.records()) {
+                var row = entry.getAsJsonObject();
+                if (warningOff(string(row, "frameHex"))) {
+                    warning = decimal(row, "receiveBootMs");
+                    break;
+                }
+            }
+        }
+        BigInteger limit = BigInteger.valueOf(5000);
+        var failures = new ArrayList<String>();
+        if (page.errors().signum() != 0) failures.add("receiver errors invalidate cold startup evidence");
+        if (firstMode == null) failures.add("first Forced EV feedback is missing");
+        else if (firstMode != 5) failures.add("first Forced EV feedback was " + firstMode + " instead of 5");
+        else if (forced.compareTo(limit) > 0) failures.add("Forced EV exceeded five seconds");
+        if (warning == null) failures.add("pedestrian warning OFF feedback is missing");
+        else if (warning.compareTo(limit) > 0) failures.add("pedestrian warning OFF exceeded five seconds");
+        var timing = new JsonObject();
+        timing.addProperty("bootId", expectedBoot);
+        timing.addProperty("writerId", page.writer());
+        timing.addProperty("deadlineBootMs", limit.toString());
+        timing.addProperty("receiverErrors", page.errors().toString());
+        timing.addProperty("firstForcedEvMode", firstMode);
+        timing.addProperty("forcedEvBootMs", forced == null ? null : forced.toString());
+        timing.addProperty("pedestrianWarningBootMs", warning == null ? null : warning.toString());
+        timing.addProperty("withinDeadline", failures.isEmpty());
+        if (!failures.isEmpty()) timing.addProperty("failure", String.join(", ", failures));
+        return timing;
+    }
+
     private static IOException bad(String message) { return new IOException("native CAN: " + message); }
     private static void shape(JsonObject o, Set<String> fields) throws IOException {
         if (!o.keySet().equals(fields)) throw bad("object fields differ");
@@ -54,21 +111,25 @@ public final class NativeCanJournal {
         JsonObject journal = o.deepCopy();
         JsonElement initial = journal.remove("firstTargetFrames");
         shape(journal, FIELDS);
+        var retained = new java.util.HashMap<BigInteger, JsonObject>();
         if (initial != null) {
-            if (!initial.isJsonArray() || initial.getAsJsonArray().size() > 3) throw bad("first target frames bound");
+            if (!initial.isJsonArray() || initial.getAsJsonArray().size() > 4) throw bad("first target frames bound");
             Set<String> types = new java.util.HashSet<>();
             for (JsonElement item : initial.getAsJsonArray()) {
                 if (!item.isJsonObject()) throw bad("first target frame shape");
                 JsonObject frame = item.getAsJsonObject();
                 shape(frame, Set.of("seq", "receiverEpoch", "receiveBootMs", "frameHex"));
                 String raw = string(frame, "frameHex");
-                if (!raw.matches("(6a|73|9a)08[0-9a-f]{16}") || !types.add(raw.substring(0, 2))
+                if (!raw.matches("(6a|71|73|9a)08[0-9a-f]{16}") || !types.add(raw.substring(0, 2))
+                        || raw.startsWith("7108") && !warningOff(raw)
                         || decimal(frame, "seq").signum() == 0
                         || decimal(frame, "seq").compareTo(decimal(o, "latestSeq")) > 0
                         || decimal(frame, "receiverEpoch").signum() == 0
                         || decimal(frame, "receiverEpoch").compareTo(decimal(o, "receiverEpoch")) > 0)
                     throw bad("first target frame identity");
-                decimal(frame, "receiveBootMs");
+                if (decimal(frame, "receiveBootMs").compareTo(decimal(o, "sampledBootMs")) > 0
+                        || retained.put(decimal(frame, "seq"), frame) != null)
+                    throw bad("first target frame time or sequence differs");
             }
         }
         JsonElement schema = o.get("schemaVersion");
@@ -100,6 +161,10 @@ public final class NativeCanJournal {
                     || previous != null && !seq.equals(previous.add(BigInteger.ONE))
                     || time != null && received.compareTo(time) < 0 || received.compareTo(sampled) > 0)
                 throw bad("record sequence, time or frame");
+            JsonObject first = retained.get(seq);
+            if (first != null && (!received.equals(decimal(first, "receiveBootMs"))
+                    || !frame.equals(string(first, "frameHex")) || !epoch.equals(decimal(first, "receiverEpoch"))))
+                throw bad("retained frame differs from its live record");
             if (previous == null && !gap && !seq.equals(after.add(BigInteger.ONE))) throw bad("missing first record");
             previous = seq; time = received;
         }

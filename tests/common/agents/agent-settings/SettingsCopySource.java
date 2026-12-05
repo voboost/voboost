@@ -13,6 +13,8 @@ import ru.voboost.tests.RunFiles;
 
 /** Versioned expected Settings data and the selected verified runtime catalog identity. */
 public final class SettingsCopySource {
+    private static final String SOFTWARE_CONTRACT = "1.0.0-beta1";
+
     public static final class Proof {
         private final Path evidence;
         private final JsonObject copy;
@@ -38,6 +40,12 @@ public final class SettingsCopySource {
             return copy.getAsJsonObject("languages").getAsJsonObject(language).deepCopy();
         }
     }
+    public static Proof readExpected(String softwareContract, String selectedCatalogIdentity) throws IOException {
+        if (!SOFTWARE_CONTRACT.equals(softwareContract)) throw new IOException("Settings expected software contract differs");
+        Path fixture = Path.of("tests/common/agents/agent-settings/settings-copy", softwareContract + ".json");
+        return readExpected(fixture, softwareContract, selectedCatalogIdentity);
+    }
+
     /** selectedCatalogIdentity is the identity from the caller's normal signed-catalog verification. */
     public static Proof readExpected(Path fixture,String softwareContract,String selectedCatalogIdentity)throws IOException {
         if(!Files.isRegularFile(fixture)||Files.size(fixture)>2*1024*1024)throw new IOException("bounded Settings expected-data file required");
@@ -46,7 +54,7 @@ public final class SettingsCopySource {
     static Proof decode(JsonObject value,Path fixture,String softwareContract,String catalog)throws IOException {
         try {
             keys(value,Set.of("schemaVersion","softwareContract","copy"));
-            if(!value.get("schemaVersion").isJsonPrimitive()||!value.getAsJsonPrimitive("schemaVersion").isNumber()||!"1".equals(value.get("schemaVersion").getAsString())||!"1.0.0-beta1".equals(text(value,"softwareContract"))||!text(value,"softwareContract").equals(softwareContract))throw new IOException("Settings expected software contract differs");
+            if(!value.get("schemaVersion").isJsonPrimitive()||!value.getAsJsonPrimitive("schemaVersion").isNumber()||!"1".equals(value.get("schemaVersion").getAsString())||!SOFTWARE_CONTRACT.equals(text(value,"softwareContract"))||!SOFTWARE_CONTRACT.equals(softwareContract))throw new IOException("Settings expected software contract differs");
             if(catalog==null||catalog.isBlank()||catalog.length()>256)throw new IOException("selected catalog identity required");
             JsonObject copy=value.getAsJsonObject("copy"); keys(copy,Set.of("languages","geometry"));
             JsonObject geometry=copy.getAsJsonObject("geometry");

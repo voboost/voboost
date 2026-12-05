@@ -21,10 +21,12 @@ class OwnedSessionTest {
         final Path machine;
         boolean unknownStart, unknownReboot, failUi, wrongMachine, foreignLookup, wrongObserved, omitObserved, wrongOwner, ready = true;
         boolean restored, rejectUiOnce;
+        JsonObject startupFailure;
         String blockedEvidence, predicate = "android.ready", expectedRebootMode="warm";
         Path work;
         JsonObject original;
         final java.util.Map<String, JsonObject> retained = new java.util.HashMap<>();
+        final List<String> lookedUp = new ArrayList<>();
         Fixture() throws IOException {
             machine = Files.createDirectory(directory.resolve("machine"));
             Files.writeString(machine.resolve("runtime.json"), "{\"kind\":\"portable-guest-runtime\",\"profile\":\"profile\"}");
@@ -59,23 +61,40 @@ class OwnedSessionTest {
                     result.addProperty("operation_id", "c".repeat(32));
                     result.addProperty("request_id", foreignLookup ? "foreign" : sought.get("request_id").getAsString());
                     String originalOp = sought.get("op").getAsString();
+                    lookedUp.add(originalOp);
                     assertEquals(sought.get("request_id"), request.getAsJsonObject("target").get("request_id"));
                     result.addProperty("profile", PROFILE); result.addProperty("ownership_id", wrongOwner ? "f".repeat(32) : OWNER);
                     result.addProperty("op", originalOp); result.addProperty("scope", originalOp.equals("session.start") ? "profile:" + PROFILE : "session:" + SESSION);
                     if (originalOp.equals("session.start") && !omitObserved) result.add("owned_session_observed", wrongObserved ? json("{\"id\":\"" + "d".repeat(32) + "\",\"ownership_id\":\"" + OWNER + "\"}") : session());
-                    result.add("response", envelope(sought, originalOp.equals("session.start") ? started() : originalOp.equals("session.stop") ? json("{\"session_id\":\"" + SESSION + "\",\"accepted\":true,\"cleanup\":{\"verified\":true,\"supervisor_endpoint_closed\":true,\"supervisor_lock_released\":true}}") : rebooted())); break;
+                    if (originalOp.equals("vehicle.set")) {
+                        result.add("response", envelope(sought, json("""
+                            {"session_id":"%s","revision":18,
+                             "state":{"raw_oem":{"speed":45,"speed10x":450}}}
+                            """.formatted(SESSION))));
+                    } else {
+                        result.add("response", envelope(sought, originalOp.equals("session.start") ? started() : originalOp.equals("session.stop") ? json("{\"session_id\":\"" + SESSION + "\",\"accepted\":true,\"cleanup\":{\"verified\":true,\"supervisor_endpoint_closed\":true,\"supervisor_lock_released\":true}}") : rebooted()));
+                    }
+                    break;
                 }
                 case "multimedia.reboot":
                     assertEquals(session(), request.getAsJsonObject("session"));
                     assertEquals(expectedRebootMode, request.get("mode").getAsString());
                     original = request;
                     if (unknownReboot) return new VoyemuClient.ProcessResult(null, true, "", "lost reboot response");
+                    if ("cold".equals(expectedRebootMode)) restored = false;
                     result = rebooted(); break;
                 case "session.wait":
                     assertEquals("android.ready", request.get("predicate").getAsString());
                     result.addProperty("predicate", predicate); result.addProperty("ready", ready);
                     var status = json("{\"session_id\":\"" + SESSION + "\",\"stopped\":false}");
                     if (restored) status.add("deliveries", json("{\"android\":{\"quickboot\":{\"mode\":\"restored\"}}}"));
+                    if (startupFailure != null) {
+                        var android = new JsonObject();
+                        android.add("transport_failure", startupFailure);
+                        var deliveries = new JsonObject();
+                        deliveries.add("android", android);
+                        status.add("deliveries", deliveries);
+                    }
                     result.add("last_observation", status); break;
                 case "session.ui":
                     if (rejectUiOnce) {
@@ -114,6 +133,37 @@ class OwnedSessionTest {
         response.addProperty("operation_id", "c".repeat(32)); response.addProperty("ok", true); response.addProperty("elapsed_ms", 0);
         response.add("result", result); return response;
     }
+    @Test void terminalSdkBootstrapFailureAllowsOnlyAReplacementSessionAfterStop() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.ready = false;
+        fixture.startupFailure = new JsonObject();
+        fixture.startupFailure.addProperty("stage", "startup_bootstrap");
+        fixture.startupFailure.addProperty("reason", "ANDROID_ROOT: identity deadline exceeded");
+        fixture.startupFailure.addProperty("root_retry_allowed", false);
+
+        try (OwnedSession session = fixture.start()) {
+            assertThrows(OwnedSession.SdkBootstrapFailure.class, session::verifyAndroidReady);
+        }
+        assertEquals(1, fixture.ops.stream().filter("session.start"::equals).count());
+        assertEquals(1, fixture.ops.stream().filter("session.stop"::equals).count());
+        assertFalse(fixture.ops.contains("multimedia.reboot"));
+    }
+
+    @Test void ordinaryNotReadyAndIdentityMismatchAreNeverBootstrapRecovery() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.ready = false;
+        try (OwnedSession session = fixture.start()) {
+            assertFalse(assertThrows(IOException.class, session::verifyAndroidReady)
+                    instanceof OwnedSession.SdkBootstrapFailure);
+            fixture.startupFailure = new JsonObject();
+            fixture.startupFailure.addProperty("stage", "startup_bootstrap");
+            fixture.startupFailure.addProperty("reason", "ANDROID_IDENTITY_MISMATCH: SDK bootstrap target changed");
+            fixture.startupFailure.addProperty("root_retry_allowed", false);
+            assertFalse(assertThrows(IOException.class, session::verifyAndroidReady)
+                    instanceof OwnedSession.SdkBootstrapFailure);
+        }
+    }
+
     @Test void readyUiAndCleanupAreObserved() throws Exception {
         Fixture fixture = new Fixture();
         OwnedSession session = fixture.start();
@@ -225,6 +275,25 @@ class OwnedSessionTest {
         try (OwnedSession session = fixture.start()) { assertEquals("completed", session.reboot().get("status").getAsString()); }
         assertEquals(1, fixture.ops.stream().filter("multimedia.reboot"::equals).count());
         assertEquals(1, fixture.ops.stream().filter("operation.get"::equals).count());
+    }
+    @Test void retainedOutingSpeedIsReconciledBeforeTheNextMutation() throws Exception {
+        Fixture fixture = new Fixture();
+        OwnedSession session = fixture.start();
+        var client = new VoyemuClient(fixture);
+        var attempt = client.setOutingSpeed("d".repeat(32), PROFILE, session.session(), 45, 17);
+        fixture.retained.put(attempt.requestId(), json(attempt.json()));
+        Path journal = Files.createDirectory(fixture.work.resolve("outing-speed-7"));
+        try (var stored = voyemu.journal.Journal.open(journal)) {
+            stored.reserve("session:" + SESSION, fixture.machine.toRealPath().toString(),
+                    attempt.requestId(), attempt.json().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+
+        try (var resumed = OwnedSession.resume(client, PROFILE, fixture.machine, fixture.work)) {
+            assertEquals(List.of("session.start", "vehicle.set"), fixture.lookedUp);
+            assertFalse(fixture.ops.contains("vehicle.set"));
+            resumed.reboot();
+            assertTrue(Files.isDirectory(fixture.work.resolve("reboot-8")));
+        }
     }
     @Test void closedSessionCannotReboot() throws Exception {
         Fixture fixture = new Fixture(); OwnedSession session = fixture.start(); session.close();

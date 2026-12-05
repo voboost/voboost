@@ -102,6 +102,38 @@ class InstallerCliLogsTest {
         }
     }
 
+    @Test void verifiesAdbArchiveRecordsWithoutTreatingTheObservedHeadAsCausalEvidence() throws Exception {
+        JsonObject context = RunFiles.parse("""
+            {"observedLogSession":{"availability":"available","bootId":"%s","writerId":"%s",
+             "highestObservedSequence":2,"authority":"observed-open-android-segment"},
+             "diagnosticBundle":{"completeness":"complete","cluster":{"status":"delivered","delivery":{"bootId":"%s","sourceSession":"%s"}}}}
+            """.formatted(BOOT, WRITER, BOOT, "f".repeat(64)));
+        JsonObject android = row("2", "en");
+        android.add("source", RunFiles.parse("{\"kind\":\"daemon\"}"));
+        JsonObject historical = android.deepCopy();
+        historical.addProperty("bootId", FOREIGN_BOOT);
+        JsonObject cluster = row("1", "en");
+        cluster.add("source", RunFiles.parse("""
+            {"kind":"qnx","id":"%s"}
+            """.formatted("f".repeat(64))));
+        Path input = directory.resolve("adb-records.jsonl");
+        Files.writeString(input, historical + "\n" + android + "\n" + cluster + "\n");
+        assertEquals(new InstallerLogs.DiagnosticExport(WRITER, 1, 1),
+                InstallerLogs.diagnosticRecords(context, input, BOOT));
+        assertThrows(IOException.class, () -> InstallerLogs.currentSession(context, BOOT));
+        context.getAsJsonObject("observedLogSession").addProperty("highestObservedSequence", 3);
+        assertThrows(IOException.class, () -> InstallerLogs.diagnosticRecords(context, input, BOOT));
+        context.getAsJsonObject("observedLogSession").addProperty("highestObservedSequence", 2);
+        cluster.addProperty("bootId", FOREIGN_BOOT);
+        Files.writeString(input, android + "\n" + cluster + "\n");
+        assertThrows(IOException.class, () -> InstallerLogs.diagnosticRecords(context, input, BOOT));
+        cluster.addProperty("bootId", BOOT);
+        cluster.addProperty("sequence", 2);
+        Files.writeString(input, android + "\n" + cluster + "\n");
+        var collision = assertThrows(IOException.class, () -> InstallerLogs.diagnosticRecords(context, input, BOOT));
+        assertTrue(collision.getMessage().contains("duplicate"));
+    }
+
     @Test void sessionAndRecordU64RemainExactAndStrict()throws Exception {
         assertEquals(MAX,InstallerLogs.currentSession(sessionContext(WRITER,MAX.toString()),BOOT).watermark());var exact=scoped(row(MAX.toString(),"en")+"\n",WRITER,MAX.toString());assertEquals(MAX,exact.sequence());
         for(String bad:List.of("-1","1.0","1e1","18446744073709551616")){assertThrows(IOException.class,()->InstallerLogs.currentSession(sessionContext(WRITER,bad),BOOT));}

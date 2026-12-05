@@ -47,7 +47,8 @@ class UiTargetTest {
             assertThrows(IOException.class, () -> target(value), field);
         }
         JsonObject partial = observation(); surface(partial).addProperty("complete", false);
-        assertThrows(IOException.class, () -> target(partial));
+        var blocked = assertThrows(UiEvidence.Unavailable.class, () -> target(partial));
+        assertEquals("UI input coverage is incomplete or unsupported for this target", blocked.getMessage());
         JsonObject outside = observation(); node(outside).getAsJsonObject("clipped_bounds").addProperty("x", 1910);
         assertThrows(IOException.class, () -> target(outside));
         JsonObject decimal = observation(); node(decimal).getAsJsonObject("clipped_bounds").addProperty("width", 1.5);

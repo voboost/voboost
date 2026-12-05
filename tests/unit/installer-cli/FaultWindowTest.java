@@ -74,6 +74,15 @@ class FaultWindowTest {
         for (String raw : new String[]{armed + "\n", closed + "\n", armed + "\n" + closed, armed + "\n" + closed + "\n\n", armed + "\n" + armed + "\n" + closed + "\n", closed + "\n" + armed + "\n"})
             assertThrows(IOException.class, () -> FaultWindow.cleanup(raw, request(), "emulator-5588", "candidate"));
     }
+    @Test void closedStartupFaultDistinguishesAnUnexpectedCommitFromAnUnknownResult() throws Exception {
+        assertEquals("unchanged", FaultWindow.startupOutcome("interface", "prior", "interface", "prior"));
+        assertEquals("unexpectedly-saved", FaultWindow.startupOutcome("interface", "prior", "hidden", "next"));
+        assertEquals("unexpectedly-saved", FaultWindow.startupOutcome("hidden", "prior", "interface", "next"));
+        assertThrows(IOException.class, () -> FaultWindow.startupOutcome("interface", "prior", "none", "next"));
+        assertThrows(IOException.class, () -> FaultWindow.startupOutcome("interface", "prior", "hidden", "prior"));
+        assertThrows(IOException.class, () -> FaultWindow.startupOutcome("interface", "prior", "interface", "next"));
+        assertThrows(IOException.class, () -> FaultWindow.startupOutcome("interface", "", "hidden", "next"));
+    }
     @Test void currentJavaStateReplyLossRequiresExactTokenEndpointAndUniqueRequest()throws Exception {
         var request=request();request.addProperty("kind","vehicle-state-reply-loss");
         var window=new FaultWindow(request,"emulator-5588","candidate");var armed=envelope("armed");armed.getAsJsonObject("body").addProperty("kind","vehicle-state-reply-loss");window.observe(armed.toString());

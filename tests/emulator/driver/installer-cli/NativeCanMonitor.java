@@ -22,9 +22,9 @@ public final class NativeCanMonitor implements AutoCloseable {
     private final Thread worker;
     private NativeCanJournal.Page page;
     private Throwable failure;
-    private boolean closing, window, offSeen, everMode5, returning, returned;
+    private boolean closing, window, offSeen, returning, returned;
     private int lastMode = -1;
-    private BigInteger lastModeTime;
+    private BigInteger lastOnBootMs;
     private String bootstrapWriter;
     private BigInteger bootstrapEpoch = BigInteger.ZERO, unavailableEpoch = BigInteger.ZERO;
     private long observedAt, readStartedAt;
@@ -87,23 +87,16 @@ public final class NativeCanMonitor implements AutoCloseable {
                 if (!initial && received.compareTo(page.sampled()) < 0)
                     throw new IOException("native CAN record predates preceding terminal watermark");
                 if (frame.startsWith("9a08") && frame.length() == 20) {
-                    int mode = ((Integer.parseInt(frame.substring(16, 18), 16) >> 2) & 7) + 1;
-                    if (mode == 5) everMode5 = true;
+                    int mode = NativeCanJournal.forcedEvMode(frame);
+                    if (mode == 5) lastOnBootMs = received;
                     if (returning && mode == 2) throw new IOException("ordinary Electric observed before Forced EV on return");
                     if (returning && mode == 5) returned = true;
                     if (window && mode == 8) throw new IOException("native CAN reserved VCU mode");
-                    if (window && lastModeTime != null
-                            && received.subtract(lastModeTime).compareTo(BigInteger.valueOf(2000)) > 0)
-                        throw new IOException("native CAN VCU feedback gap");
                     if (window && offSeen && mode == 5) throw new IOException("native CAN ON after OFF");
                     if (window && mode == 2) offSeen = true;
                     lastMode = mode;
-                    lastModeTime = received;
                 }
             }
-            if (window && (lastModeTime == null
-                    || next.sampled().subtract(lastModeTime).compareTo(BigInteger.valueOf(2000)) > 0))
-                throw new IOException("native CAN VCU feedback stale");
             page = next;
             observedAt = ended;
             readStartedAt = started;
@@ -132,13 +125,13 @@ public final class NativeCanMonitor implements AutoCloseable {
     }
     public synchronized void beginOff() throws IOException {
         healthy();
-        if (window || lastMode != 5 || lastModeTime == null
-                || page.sampled().subtract(lastModeTime).compareTo(BigInteger.valueOf(2000)) > 0) throw new IOException("native CAN window needs a prior RX ON baseline");
+        // A 0x9a frame records a change. The terminal pages establish continued coverage.
+        if (window || lastMode != 5) throw new IOException("native CAN window needs a prior RX ON baseline");
         window = true;
     }
     public synchronized void beginReturn() throws IOException {
         healthy();
-        if (returning || lastMode != 4 || lastModeTime == null)
+        if (returning || lastMode != 4)
             throw new IOException("native CAN return requires Save mode");
         returning = true;
         returned = false;
@@ -226,25 +219,28 @@ public final class NativeCanMonitor implements AutoCloseable {
     }
     public synchronized void beginOffAfterCold(JsonObject witness) throws Exception {
         boundary(witness, boot, true);
+        if (lastOnBootMs != null)
+            throw new IOException("native CAN observed ON in the new boot");
         beginOffAfterBoundary(witness);
     }
 
     public synchronized void beginOffAfterWarm(JsonObject before, JsonObject after) throws Exception {
         requireWarmOffBoundary(before, after, boot);
+        BigInteger beforeSleep = counter(before, "capture_boottime_ns").divide(BigInteger.valueOf(1000000));
+        if (lastOnBootMs != null && lastOnBootMs.compareTo(beforeSleep) >= 0)
+            throw new IOException("native CAN observed ON after the pre-sleep OFF witness");
         beginOffAfterBoundary(after);
     }
 
     private void beginOffAfterBoundary(JsonObject witness) throws Exception {
         healthy();
-        if (window || everMode5 || lastMode != 2 || lastModeTime == null
-                || page.sampled().subtract(lastModeTime).compareTo(BigInteger.valueOf(2000)) > 0)
+        if (window || lastMode != 2)
             throw new IOException("native CAN OFF baseline unavailable after restart");
         window = true;
         offSeen = true;
         awaitAfterWitness(witness);
-        if (lastMode != 2 || lastModeTime == null
-                || page.sampled().subtract(lastModeTime).compareTo(BigInteger.valueOf(2000)) > 0)
-            throw new IOException("native CAN OFF is not fresh after witness");
+        if (lastMode != 2)
+            throw new IOException("native CAN left OFF after the witness");
     }
 
     static void requireWarmOffBoundary(JsonObject before, JsonObject after, String boot) throws IOException {

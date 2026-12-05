@@ -54,9 +54,7 @@ public final class GuiApplication implements AutoCloseable {
         this.work = work; this.owner = owner; this.receipt = receipt; this.launcher = launcher; this.application = application; this.gui = gui;
     }
     static void validateDevice(String device) throws IOException {
-        if (device == null || !device.matches("emulator-[1-9][0-9]{0,4}")) throw new IOException("owned emulator target required");
-        int port = Integer.parseInt(device.substring(9));
-        if (port < 1024 || port > 65534 || port % 2 != 0) throw new IOException("canonical emulator target required");
+        ru.voboost.voyemu.AdbTarget.validateSerial(device);
     }
     static JsonObject configuration(Path app, String device) {
         JsonObject config = new JsonObject(); config.addProperty("schemaVersion", 1); config.addProperty("ownerId", UUID.randomUUID().toString());
@@ -80,6 +78,15 @@ public final class GuiApplication implements AutoCloseable {
     }
     public MacGui gui() { return gui; }
     public Path receipt() { return work.resolve("launch-receipt.json"); }
+    public long runningPid() throws IOException {
+        if (closed || released || !application.isAlive()
+                || !application.info().startInstant().map(value -> Long.toString(value.toEpochMilli()))
+                        .filter(receipt.get("startedMillis").getAsString()::equals).isPresent()) {
+            throw new IOException("owned native installer process is no longer running");
+        }
+        return application.pid();
+    }
+
     /** Explicit idle release only; unexpected exit or unknown UI action never authorizes termination. */
     public void release() throws Exception {
         if (closed || released || releaseAttempted || gui.pending() != null || !application.isAlive()) throw new IOException("native app cannot release with unknown/pending outcome");

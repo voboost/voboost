@@ -11,20 +11,6 @@ import java.util.Set;
 public final class HiddenTargets {
     public static final class Pending extends IOException { public Pending(String reason) { super(reason); } }
     private HiddenTargets() {}
-    public static Set<String> defaultEnabledFixture(JsonObject catalog) throws IOException {
-        Set<String> result = new HashSet<>();
-        try {
-            for (JsonElement value : catalog.getAsJsonArray("agents")) {
-                JsonObject agent = value.getAsJsonObject(), activation = agent.getAsJsonObject("activation");
-                if (!"stable".equals(agent.get("status").getAsString()) || !"checkbox".equals(activation.get("type").getAsString())) continue;
-                JsonElement enabled = activation.get("default");
-                if (enabled == null || !enabled.isJsonPrimitive() || !enabled.getAsJsonPrimitive().isBoolean()) throw new IOException("signed activation default is unavailable");
-                if (enabled.getAsBoolean()) result.add(agent.get("id").getAsString());
-            }
-        } catch (RuntimeException malformed) { throw new IOException("malformed default startup fixture", malformed); }
-        if (result.isEmpty()) throw new IOException("hidden startup requires an explicit nonempty enabled-agent fixture");
-        return Set.copyOf(result);
-    }
     public static JsonObject snapshot(JsonObject catalog, RuntimeObservation current, Set<String> prerequisiteEnabled) throws IOException {
         if (prerequisiteEnabled.isEmpty()) throw new IOException("hidden startup requires a nonempty expected enabled set");
         JsonObject result = new JsonObject();

@@ -58,7 +58,7 @@ public final class RuntimeObservation {
                     || !identity.boot().equals(text(publisher, "bootId")) || !positive(publisher, "daemonPid") || !positive(publisher, "daemonStarttime")
                     || !identity.release().equals(text(publication, "releaseIdentity")) || !identity.manifest().equals(text(publication, "manifestSha256"))
                     || !identity.catalog().equals(text(publication, "catalogSha256")) || !identity.generation().equals(text(publication, "generationId"))
-                    || !"ready".equals(text(publication, "state")) || !no(publication, "killed") || !no(publication, "panic"))
+                    || !no(publication, "killed") || !no(publication, "panic"))
                 throw new IOException("official live publisher does not match current candidate and boot");
             String owner = identity.boot() + ":" + publisher.get("daemonPid").getAsString() + ":" + publisher.get("daemonStarttime").getAsString();
             if (expectedPublisher != null && !expectedPublisher.equals(owner))
@@ -72,6 +72,11 @@ public final class RuntimeObservation {
             if (age == null || !age.isJsonPrimitive() || !age.getAsJsonPrimitive().isNumber()
                     || !Double.isFinite(age.getAsDouble()) || age.getAsDouble() < 0 || age.getAsDouble() > 5000)
                 throw new IOException("runtime publication freshness unavailable");
+            String readiness = text(publication, "state");
+            if ("degraded".equals(readiness))
+                throw new Unavailable("current runtime publisher reports degraded readiness");
+            if (!"ready".equals(readiness))
+                throw new IOException("unexpected state from current runtime publisher: " + readiness);
             if (configReadUnavailable(data, config))
                 throw new Unavailable("official configuration temporarily unavailable during read");
             if (!"present".equals(text(config, "status")) || text(config, "revision").isBlank())
@@ -129,6 +134,13 @@ public final class RuntimeObservation {
                 && error.get("errno").isJsonNull();
     }
 
+    public boolean desiredGroup(String group) throws IOException {
+        JsonObject groups = object(config, "groups");
+        if (!yes(groups, group) && !no(groups, group))
+            throw new IOException("persisted section value is not boolean: " + group);
+        return yes(groups, group);
+    }
+
     public boolean desired(String id) throws IOException {
         JsonObject agents = object(config, "agents");
         if (!agents.has(id)) return false;
@@ -158,6 +170,15 @@ public final class RuntimeObservation {
     public void requireDeferredFrom(RuntimeObservation before) throws IOException {
         if (!runningStartup().equals(before.runningStartup())) throw new IOException("startup selection changed the effective mode");
         requireRetainedTargetsFrom(before);
+        requireSameSavedAgentConfiguration(before);
+    }
+
+    public void requireSameSavedAgentConfiguration(RuntimeObservation before) throws IOException {
+        for (String field : List.of("agents", "groups")) {
+            if (!java.util.Objects.equals(config.get(field), before.config.get(field))) {
+                throw new IOException("startup selection changed persisted " + field);
+            }
+        }
     }
     public void requireRetainedTargetsFrom(RuntimeObservation before) throws IOException {
         if (!publisher.equals(before.publisher)) throw new IOException("startup selection replaced the live publisher");

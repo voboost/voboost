@@ -80,4 +80,73 @@ class VehicleCanTest {
         next.addProperty("pid",124);assertThrows(IOException.class,()->read(next).requireNext(first));
         JsonObject cold=receipt();cold.addProperty("boot_id","22222222-2222-2222-2222-222222222222");cold.addProperty("guest_boot_id",cold.get("boot_id").getAsString());cold.addProperty("source_instance","source-two");cold.addProperty("revision","0");cold.getAsJsonObject("history").addProperty("latest_seq","0");cold.getAsJsonObject("history").getAsJsonObject("next_cursor").addProperty("source_instance","source-two");cold.getAsJsonObject("history").getAsJsonObject("next_cursor").addProperty("after_seq","0");read(cold).requireNewBoot(first);
     }
+
+    @Test void autoLiftAcceptsAnUnchangedSettingAndACompleteWindowOfUnrelatedActivity() throws Exception {
+        var before = autoLiftPower(autoLiftReceipt(2, 30, 2));
+        VehicleCan.requireUnchangedAutoLift(before, autoLiftPower(autoLiftReceipt(2, 31, 2)));
+
+        JsonObject next = autoLiftReceipt(3, 31, 2);
+        canEvent(next, 3, "write_received", VehicleCan.FEV);
+        VehicleCan.requireUnchangedAutoLift(before, autoLiftPower(next));
+    }
+
+    @Test void autoLiftRejectsARepeatedWriteEvenWhenTheGetterStaysUnchanged() throws Exception {
+        var before = autoLiftPower(autoLiftReceipt(2, 30, 2));
+        JsonObject next = autoLiftReceipt(3, 31, 2);
+        canEvent(next, 3, "write_received", "vehicle_state.SCREEN_AUTO_LIFT_CTRL");
+
+        IOException error = assertThrows(IOException.class,
+                () -> VehicleCan.requireUnchangedAutoLift(before, autoLiftPower(next)));
+        assertTrue(error.getMessage().contains("unexpected auto-lift write"));
+    }
+
+    @Test void autoLiftRejectsAnUnexplainedGetterChange() throws Exception {
+        var before = autoLiftPower(autoLiftReceipt(2, 30, 2));
+        assertThrows(IOException.class,
+                () -> VehicleCan.requireUnchangedAutoLift(before, autoLiftPower(autoLiftReceipt(2, 31, 1))));
+    }
+
+    @Test void autoLiftRejectsMissingEventsEvenWhenTheServiceClaimsTheWindowIsComplete() throws Exception {
+        var before = autoLiftPower(autoLiftReceipt(2, 30, 2));
+        JsonObject missingAll = autoLiftReceipt(4, 31, 2);
+        JsonObject missingFirst = autoLiftReceipt(4, 31, 2);
+        canEvent(missingFirst, 4, "write_received", VehicleCan.FEV);
+        JsonObject missingLast = autoLiftReceipt(4, 31, 2);
+        canEvent(missingLast, 3, "write_received", VehicleCan.FEV);
+        missingLast.getAsJsonObject("history").getAsJsonObject("next_cursor").addProperty("after_seq", "3");
+        JsonObject partialPage = missingLast.deepCopy();
+        partialPage.getAsJsonObject("history").addProperty("has_more", true);
+
+        for (JsonObject next : List.of(missingAll, missingFirst, missingLast, partialPage)) {
+            assertThrows(IOException.class, () -> VehicleCan.requireUnchangedAutoLift(before, autoLiftPower(next)));
+        }
+    }
+
+    private static JsonObject autoLiftReceipt(long revision, long sampled, int setting) throws IOException {
+        JsonObject result = receipt();
+        result.addProperty("revision", Long.toString(revision));
+        result.getAsJsonObject("clock").addProperty("sampled_ns", Long.toString(sampled));
+        JsonObject history = result.getAsJsonObject("history");
+        history.addProperty("latest_seq", Long.toString(revision));
+        history.getAsJsonObject("next_cursor").addProperty("after_seq", Long.toString(revision));
+        JsonObject value = result.getAsJsonObject("values").getAsJsonObject(VehicleCan.FEV).deepCopy();
+        value.addProperty("raw", setting);
+        result.getAsJsonObject("values").add("vehicle_state.SCREEN_AUTO_LIFT_CTRL", value);
+        return result;
+    }
+
+    private static VehicleCan.PowerSnapshot autoLiftPower(JsonObject value) throws IOException {
+        return VehicleCan.readPower(value, SESSION, BOOT);
+    }
+
+    private static void canEvent(JsonObject receipt, long sequence, String kind, String field) {
+        JsonObject event = new JsonObject();
+        event.addProperty("seq", Long.toString(sequence));
+        event.addProperty("source_instance", "source-one");
+        event.addProperty("elapsed_ns", "30");
+        event.addProperty("utc_ms", "100");
+        event.addProperty("kind", kind);
+        event.addProperty("field", field);
+        receipt.getAsJsonArray("events").add(event);
+    }
 }

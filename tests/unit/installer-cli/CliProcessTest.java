@@ -25,6 +25,16 @@ class CliProcessTest {
         assertEquals("armed\ndone\n", Files.readString(result.out()));
         assertEquals("diagnostic\n", Files.readString(result.err()));
     }
+    @Test void runningCliPidIsTheChildWaitingForTheObserver(@TempDir Path work) throws Exception {
+        var result = CliProcess.run(List.of("/bin/sh", "-c", "echo $$; read -r reply; test \"$reply\" = ready"),
+                work.resolve("stdout"), work.resolve("stderr"), Duration.ofSeconds(3), (stream, line, control) -> {
+                    assertEquals(CliProcess.Stream.OUT, stream);
+                    assertEquals(Long.parseLong(line), control.runningPid());
+                    return "ready";
+                });
+        assertEquals(0, result.exit());
+    }
+
     @Test void liveObserverReleasesOnEofWithoutSendingACommandAndReceivesCleanup(@TempDir Path work) throws Exception {
         List<String> rows = new ArrayList<>();
         var result = CliProcess.run(shell("printf 'armed\\n'; if read unexpected; then printf 'command-received\\n'; exit 9; fi; printf 'closed-cleanup\\n'"),

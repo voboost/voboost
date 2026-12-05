@@ -43,7 +43,7 @@ class InstallerCliInstallMonitorTest {
         assertThrows(IOException.class, () -> monitor.requireComplete(0));
         monitor.line(CliProcess.Stream.ERR, reboot(2), control());
         monitor.line(CliProcess.Stream.OUT, "Install completed: transaction " + MANIFEST, control());
-        monitor.requireComplete(0);
+        assertEquals(SECOND, monitor.requireComplete(0));
         assertTrue(observer.decisions.isEmpty());
     }
     private static String info(int sequence, String message) {

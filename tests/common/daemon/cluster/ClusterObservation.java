@@ -261,6 +261,15 @@ public final class ClusterObservation {
 
     public String publisher() { return publisher; }
     public int advances() { return advances; }
+    public record PedestrianWarningTarget(String boot, String daemonEpoch, String pid) {}
+
+    public PedestrianWarningTarget pedestrianWarningTarget() throws IOException {
+        Process process = targets.get(PW_LIGHT);
+        if (process == null || !pwApplied())
+            throw new IOException("current applied pedestrian warning target is unavailable");
+        return new PedestrianWarningTarget(boot, daemon, process.pid());
+    }
+
     public void requireCurrent(RuntimeObservation current, String agent, String process) throws IOException {
         if (advances < 2 || !publisher.equals(current.publisher()) || !snapshot.equals(current.runtime().get("cluster"))
                 || !targets.containsKey(agent + "/" + process))

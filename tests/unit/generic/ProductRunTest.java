@@ -32,6 +32,217 @@ class ProductRunTest {
             RunFiles.directory(directory.resolve("next"))));
         assertEquals("unknown", RunFiles.read(directory.resolve("run/operations/000001/operation.json")).get("state").getAsString());
     }
+
+    @Test void differentReportDirectoriesUseTheSameMachineOwner() throws Exception {
+        Path shared = directory.resolve("shared-leases");
+        Path firstReport = RunFiles.directory(directory.resolve("first-report"));
+        Path secondReport = RunFiles.directory(directory.resolve("second-report"));
+        Path machine = Files.createDirectory(directory.resolve("first-machine"));
+        Path otherMachine = Files.createDirectory(directory.resolve("second-machine"));
+        ProductRun first = ProductRun.open(shared, machine, firstReport.resolve("run"));
+        try {
+            assertThrows(IOException.class, () -> ProductRun.open(shared, machine, secondReport.resolve("run")));
+            ProductRun independent = ProductRun.open(shared, otherMachine, secondReport.resolve("other"));
+            assertThrows(IOException.class, independent::close);
+        } finally {
+            assertThrows(IOException.class, first::close);
+        }
+        assertThrows(IOException.class, () -> ProductRun.open(shared, machine, secondReport.resolve("later")));
+    }
+
+    @Test void importsUnknownOwnerWithoutChangingOriginalRunAndProtectsTheSharedLease() throws Exception {
+        OwnedSessionTest.Fixture fixture = fixture();
+        Path report = RunFiles.directory(directory.resolve("old-report"));
+        Path work = report.resolve("run");
+        Path legacy = report.resolve("machine-locks");
+        Path shared = directory.resolve("shared-leases");
+        ProductRun old = ProductRun.open(legacy, fixture.machine, work);
+        old.attach(fixture.start());
+        Path journal;
+        try (var operation = old.reserve(ProductRun.Kind.INSTALL, input())) {
+            operation.dispatch();
+            journal = operation.receiptPath();
+        }
+        assertThrows(IOException.class, old::close);
+        Path legacyOwner;
+        try (var lease = MachineLease.acquire(legacy, fixture.machine)) {
+            legacyOwner = lease.directory().resolve("owner.json");
+        }
+        byte[] originalOwner = Files.readAllBytes(legacyOwner);
+        byte[] originalRun = Files.readAllBytes(work.resolve("run.json"));
+        byte[] originalJournal = Files.readAllBytes(journal);
+        Path imported = ProductRun.migrateOwner(shared, report, fixture.machine, work);
+        assertEquals(RunFiles.read(legacyOwner), RunFiles.read(imported));
+        assertEquals(imported, ProductRun.migrateOwner(shared, report, fixture.machine, work));
+        assertArrayEquals(originalOwner, Files.readAllBytes(legacyOwner));
+        assertArrayEquals(originalRun, Files.readAllBytes(work.resolve("run.json")));
+        assertArrayEquals(originalJournal, Files.readAllBytes(journal));
+        assertFalse(fixture.ops.contains("session.stop"));
+        assertThrows(IOException.class, () -> ProductRun.open(shared, fixture.machine, directory.resolve("next")));
+        ProductRun resumed = ProductRun.resume(shared, fixture.machine, work);
+        assertEquals(ProductRun.Kind.INSTALL, resumed.pending().kind());
+        assertThrows(IOException.class, resumed::close);
+    }
+
+    @Test void migrationRefusesLiveLegacyWriterForeignReportAndCompetingOwner() throws Exception {
+        Path report = RunFiles.directory(directory.resolve("old-report"));
+        Path work = report.resolve("run");
+        Path shared = directory.resolve("shared-leases");
+        Path machine = Files.createDirectory(directory.resolve("machine"));
+        ProductRun old = ProductRun.open(report.resolve("machine-locks"), machine, work);
+        try {
+            var live = assertThrows(IOException.class, () -> ProductRun.migrateOwner(shared, report, machine, work));
+            assertEquals("prepared machine is leased by another runner", live.getMessage());
+        } finally {
+            assertThrows(IOException.class, old::close);
+        }
+        Path foreign = RunFiles.directory(report.resolve("foreign"));
+        Files.copy(work.resolve("run.json"), foreign.resolve("run.json"));
+        assertThrows(IOException.class, () -> ProductRun.migrateOwner(shared, report, machine, foreign));
+        ProductRun current = ProductRun.open(shared, machine, directory.resolve("current"));
+        assertThrows(IOException.class, current::close);
+        assertThrows(IOException.class, () -> ProductRun.migrateOwner(shared, report, machine, work));
+        ProductRun retained = ProductRun.resume(shared, machine, directory.resolve("current"));
+        assertThrows(IOException.class, retained::close);
+    }
+
+    @Test void selectedReportCannotStartAroundAnUnmigratedOwner() throws Exception {
+        Path report = RunFiles.directory(directory.resolve("old-report"));
+        Path work = report.resolve("old-run");
+        Path shared = directory.resolve("shared-leases");
+        Path machine = Files.createDirectory(directory.resolve("machine"));
+        ProductRun old = ProductRun.open(report.resolve("machine-locks"), machine, work);
+        Path next = report.resolve("new-run");
+        try {
+            var live = assertThrows(IOException.class, () -> ProductRun.open(shared, machine, next, report));
+            assertEquals("prepared machine is leased by another runner", live.getMessage());
+        } finally {
+            assertThrows(IOException.class, old::close);
+        }
+        var unresolved = assertThrows(IOException.class, () -> ProductRun.open(shared, machine, next, report));
+        assertTrue(unresolved.getMessage().contains("emulatorMigrateOwner"));
+        assertFalse(Files.exists(next.resolve("run.json")));
+        try (var lease = MachineLease.acquire(shared, machine)) {
+            assertFalse(Files.exists(lease.directory().resolve("owner.json")));
+        }
+        ProductRun.migrateOwner(shared, report, machine, work);
+        assertThrows(IOException.class, () -> ProductRun.open(shared, machine, next, report));
+    }
+
+    @Test void completedLegacyOwnerAllowsFreshRunInSelectedReport() throws Exception {
+        var fixture = fixture();
+        Path report = RunFiles.directory(directory.resolve("old-report"));
+        try (var old = ProductRun.open(report.resolve("machine-locks"), fixture.machine, report.resolve("old-run"))) {
+            old.attach(fixture.start());
+        }
+        var fresh = ProductRun.open(directory.resolve("shared-leases"), fixture.machine, report.resolve("new-run"), report);
+        assertThrows(IOException.class, fresh::close);
+    }
+
+    @Test void migrationRetainsLegacyStateDespiteInterruptedLocalStateWrite() throws Exception {
+        Path report = RunFiles.directory(directory.resolve("old-report"));
+        Path work = report.resolve("run");
+        Path shared = directory.resolve("shared-leases");
+        Path machine = Files.createDirectory(directory.resolve("machine"));
+        ProductRun old = ProductRun.open(report.resolve("machine-locks"), machine, work);
+        assertThrows(IOException.class, old::close);
+        Path local = work.resolve("run.json");
+        var record = RunFiles.read(local);
+        record.addProperty("state", "unrecognized");
+        RunFiles.write(local, record);
+        assertThrows(IOException.class, () -> ProductRun.migrateOwner(shared, report, machine, work));
+        record.addProperty("state", "complete");
+        RunFiles.write(local, record);
+        byte[] before = Files.readAllBytes(local);
+        Path migrated = ProductRun.migrateOwner(shared, report, machine, work);
+        assertEquals("starting", RunFiles.read(migrated).get("state").getAsString());
+        assertArrayEquals(before, Files.readAllBytes(local));
+        assertEquals(migrated, ProductRun.migrateOwner(shared, report, machine, work));
+        assertThrows(IOException.class, () -> ProductRun.open(shared, machine, report.resolve("next"), report));
+    }
+
+    @Test void unresolvedSessionActionPreventsAnotherProductMutation() throws Exception {
+        OwnedSessionTest.Fixture fixture = fixture();
+        ProductRun run = open(fixture);
+        OwnedSession owned = fixture.start();
+        run.attach(owned);
+        fixture.unknownReboot = true;
+        fixture.foreignLookup = true;
+
+        assertThrows(IOException.class, owned::reboot);
+        assertThrows(IOException.class, run::requireTestReady);
+        assertThrows(IOException.class, () -> run.reserve(ProductRun.Kind.CONFIGURE, input()));
+        assertNull(run.pending());
+        assertThrows(IOException.class, run::close);
+        assertFalse(fixture.ops.contains("session.stop"));
+    }
+
+    @Test void confirmedLauncherInputAllowsCleanupWhenItsEffectCannotBeObserved() throws Exception {
+        OwnedSessionTest.Fixture fixture = fixture();
+        ProductRun run = open(fixture);
+        run.attach(fixture.start());
+        Path work = directory.resolve("run");
+        Path before = Files.writeString(work.resolve("launcher-before.json"), "{}");
+        Path receipt = work.resolve("launcher-input.json");
+        JsonObject delivered = RunFiles.parse("""
+            {"pre_dispatch_fenced":true,"sdk_completed":true,"pointer_released":true,
+             "screen":"primary","sdk_display_id":0}
+            """);
+        try (var operation = run.reserve(ProductRun.Kind.CONFIGURE, input())) {
+            operation.dispatch();
+            var failure = assertThrows(IOException.class, () -> {
+                LauncherPageSwipe.finishInput(delivered, operation, before, receipt);
+                throw new IOException("launcher observation did not show another page");
+            });
+            assertEquals("launcher observation did not show another page", failure.getMessage());
+        }
+        assertEquals(delivered, RunFiles.read(receipt));
+        assertNull(run.pending());
+        run.close();
+        assertTrue(fixture.ops.contains("session.stop"));
+    }
+
+    @Test void unconfirmedLauncherInputRetainsTheOwnerForReconciliation() throws Exception {
+        OwnedSessionTest.Fixture fixture = fixture();
+        ProductRun run = open(fixture);
+        run.attach(fixture.start());
+        Path work = directory.resolve("run");
+        Path before = Files.writeString(work.resolve("launcher-before.json"), "{}");
+        Path receipt = work.resolve("launcher-input.json");
+        JsonObject unconfirmed = RunFiles.parse("""
+            {"pre_dispatch_fenced":true,"sdk_completed":true,"pointer_released":false,
+             "screen":"primary","sdk_display_id":0}
+            """);
+        try (var operation = run.reserve(ProductRun.Kind.CONFIGURE, input())) {
+            operation.dispatch();
+            assertThrows(IOException.class,
+                    () -> LauncherPageSwipe.finishInput(unconfirmed, operation, before, receipt));
+        }
+        assertEquals(unconfirmed, RunFiles.read(receipt));
+        assertNotNull(run.pending());
+        assertThrows(IOException.class, run::close);
+        assertFalse(fixture.ops.contains("session.stop"));
+    }
+
+    @Test void reopeningRejectedInitialInstallRequiresOriginalAndIndependentEvidence() throws Exception {
+        OwnedSessionTest.Fixture fixture = fixture();
+        ProductRun run = open(fixture);
+        run.attach(fixture.start());
+        Path journal;
+        try (ProductRun.Operation operation = run.reserve(ProductRun.Kind.INSTALL, input())) {
+            operation.dispatch();
+            journal = operation.receiptPath();
+        }
+        assertThrows(IOException.class, run::close);
+        Path work = directory.resolve("run");
+        RunFiles.write(work.resolve("rejected.json"), RunFiles.parse("{\"functionalAcceptance\":false}"));
+        JsonObject forged = RunFiles.read(journal);
+        forged.addProperty("state", "rejected");
+        forged.add("evidence", RunFiles.parse("{\"files\":[\"rejected.json\"]}").get("files"));
+        RunFiles.write(journal, forged);
+        assertThrows(IOException.class, () -> ProductRun.resume(directory.resolve("leases"), fixture.machine, work));
+        assertFalse(fixture.ops.contains("session.stop"));
+    }
     @Test void verifiedTerminalEvidenceAllowsCleanupAndNextRun() throws Exception {
         OwnedSessionTest.Fixture fixture = fixture();
         ProductRun run = open(fixture); run.attach(fixture.start());
@@ -191,6 +402,27 @@ class ProductRunTest {
         assertEquals(1, fixture.ops.stream().filter("session.stop"::equals).count());
         assertEquals("complete", RunFiles.read(directory.resolve("run/gui-owner.json")).get("state").getAsString());
     }
+    @Test void completedGuiAllowsNextScenarioButNeverReplaysEitherScope() throws Exception {
+        OwnedSessionTest.Fixture fixture = fixture();
+        ProductRun run = open(fixture);
+        run.attach(fixture.start());
+        Path first = RunFiles.directory(directory.resolve("run/gui-first"));
+        Path second = RunFiles.directory(directory.resolve("run/gui-second"));
+        run.beginGui(first);
+        Path firstProof = Files.writeString(first.resolve("proof.json"), "{}");
+        run.completeGui(firstProof);
+        run.beginGui(second);
+        assertThrows(IOException.class, () -> run.beginGui(first));
+        assertThrows(IOException.class, () -> run.completeGui(firstProof));
+        run.completeGui(Files.writeString(second.resolve("proof.json"), "{}"));
+        assertThrows(IOException.class, () -> run.beginGui(first));
+        assertThrows(IOException.class, () -> run.beginGui(second));
+        assertEquals("complete", RunFiles.read(first.resolve("gui-receipt.json")).get("state").getAsString());
+        assertEquals("complete", RunFiles.read(second.resolve("gui-receipt.json")).get("state").getAsString());
+        run.close();
+        assertEquals(1, fixture.ops.stream().filter("session.stop"::equals).count());
+    }
+
     @Test void foreignGuiScopeIsRejectedBeforeRetainingAnIdleGuest() throws Exception {
         OwnedSessionTest.Fixture fixture = fixture(); ProductRun run = open(fixture); run.attach(fixture.start());
         assertThrows(IOException.class, () -> run.beginGui(directory));

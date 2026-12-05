@@ -23,6 +23,7 @@ class LogPipelineSelectionTest {
     void producerUsesTheActualIgnoredOwnerExportTest() {
         var command = LogPipelineSelection.producer(Path.of("/trusted/cargo"));
         assertTrue(command.contains(OWNER));
+        assertTrue(command.contains("--release"));
         assertTrue(command.contains("--exact"));
         assertTrue(command.contains("--ignored"));
     }
@@ -93,7 +94,7 @@ class LogPipelineSelectionTest {
     }
     @Test
     void capturedChoiceWithoutAcknowledgementIsRequiredByTheOwnerComposition() {
-        String name = "captured_choice_without_ack_keeps_owner_wal_and_never_reconnects";
+        String name = "captured_choice_lost_saved_ack_is_durable_idempotent_and_has_no_auxiliary_wal";
         assertTrue(LogPipelineSelection.COMPOSITION.contains(name));
         var command = LogPipelineSelection.composition(Path.of("/trusted/cargo"), name);
         assertEquals("voboost-daemon", command.get(command.indexOf("--bin") + 1));
