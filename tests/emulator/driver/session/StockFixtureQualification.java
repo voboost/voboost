@@ -8,6 +8,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Set;
 import ru.voboost.tests.installer.cli.InstallerDriver;
+import ru.voboost.voyemu.MachineInstance;
 import ru.voboost.voyemu.OwnedSession;
 import ru.voboost.voyemu.VoyemuClient;
 
@@ -19,14 +20,17 @@ final class StockFixtureQualification {
     private final String previousSession;
     private final String manifest;
     private final String fixturePackage;
+    /** Digest of the rebuilt instance a runtime-fault replacement registered; null for a fixture replacement. */
+    private final String replacementInstance;
 
     private StockFixtureQualification(Path owner, JsonObject previous, String previousSession, String manifest,
-            String fixturePackage) {
+            String fixturePackage, String replacementInstance) {
         this.owner = owner;
         this.previous = previous;
         this.previousSession = previousSession;
         this.manifest = manifest;
         this.fixturePackage = fixturePackage;
+        this.replacementInstance = replacementInstance;
     }
 
     static StockFixtureQualification reserve(Path owner, JsonObject previous, JsonObject next, String manifest,
@@ -47,13 +51,31 @@ final class StockFixtureQualification {
         }
         String previousSession;
         String fixturePackage = null;
+        String replacementInstance = null;
         if (retired.has("replacement")) {
             var replacement = object(retired, "replacement");
-            if (!replacement.keySet().equals(Set.of("previousSessionId", "package")))
+            if (replacement.keySet().equals(Set.of("previousSessionId", "package"))) {
+                fixturePackage = text(replacement, "package");
+                InstallerDriver.fixtureBasename(fixturePackage);
+                previousSession = text(replacement, "previousSessionId");
+            } else if (replacement.keySet().equals(Set.of("previousSessionId", "previousManifestSha256", "manifestSha256"))) {
+                previousSession = text(replacement, "previousSessionId");
+                replacementInstance = text(replacement, "manifestSha256");
+                String retainedInstance = text(replacement, "previousManifestSha256");
+                if (!MachineInstance.digest(replacementInstance) || !MachineInstance.digest(retainedInstance)
+                        || retainedInstance.equals(replacementInstance)) {
+                    throw new IOException("invalid replaced machine disposition");
+                }
+                // The registration is stale when the machine moved on again: nothing may start on it.
+                MachineInstance current = MachineInstance.current(Path.of(previous.get("machine").getAsString()));
+                if (!replacementInstance.equals(current.manifestSha256())) {
+                    throw new IOException("BLOCKED: the machine changed after its replacement was registered"
+                            + " (registered Voyemu manifest " + replacementInstance + ", now " + current.manifestSha256()
+                            + "); register the current instance again");
+                }
+            } else {
                 throw new IOException("invalid replacement fixture disposition");
-            fixturePackage = text(replacement, "package");
-            InstallerDriver.fixtureBasename(fixturePackage);
-            previousSession = text(replacement, "previousSessionId");
+            }
         } else {
             var stop = object(retired, "stop");
             var cleanup = object(stop, "cleanup");
@@ -99,7 +121,7 @@ final class StockFixtureQualification {
         reservation.addProperty("manifest", manifest);
         reservation.add("run", next.deepCopy());
         RunFiles.write(attempt, reservation);
-        return new StockFixtureQualification(owner, previous, previousSession, manifest, fixturePackage);
+        return new StockFixtureQualification(owner, previous, previousSession, manifest, fixturePackage, replacementInstance);
     }
 
     private static void reconcile(Path work, JsonObject completed, String manifest, String previousSession,
@@ -183,6 +205,18 @@ final class StockFixtureQualification {
 
     void requireNewSession(String session) throws IOException {
         if (previousSession.equals(session)) throw new IOException("stock proof belongs to the retired session");
+    }
+
+    /** A runtime-fault replacement admits only the session Voyemu started on its registered instance. */
+    void requireCurrentInstance(String manifestSha256) throws IOException {
+        if (replacementInstance == null) return;
+        if (manifestSha256 == null) {
+            throw new IOException("BLOCKED: the start receipt of the new session states no machine manifest digest");
+        }
+        if (!replacementInstance.equals(manifestSha256)) {
+            throw new IOException("BLOCKED: the new session does not run on the registered replacement instance"
+                    + " (registered Voyemu manifest " + replacementInstance + ", reported " + manifestSha256 + ")");
+        }
     }
 
     void publish(JsonObject run, String session, Path evidence) throws IOException {

@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.UUID;
 import ru.voboost.tests.installer.cli.InstallerDriver;
 import ru.voboost.tests.installer.cli.InstallerInstallRejection;
+import ru.voboost.voyemu.MachineInstance;
 import ru.voboost.voyemu.MachineLease;
 import ru.voboost.voyemu.OwnedSession;
 import ru.voboost.voyemu.VoyemuClient;
@@ -19,6 +20,11 @@ import ru.voboost.voyemu.VoyemuClient;
 /** Durable single-writer scope for one product run and its guest mutations. */
 public final class ProductRun implements AutoCloseable {
     public enum Kind { INSTALL, UPDATE, UNINSTALL, RESTORE, REBOOT, CONFIGURE }
+    /** The installer phase that arms a bounded injection outage on the signed resident before a force reinstall. */
+    static final String RUNTIME_FAULT = "degrade-installed-runtime";
+    /** The only case that opens {@link #RUNTIME_FAULT}. */
+    static final String RUNTIME_FAULT_CASE =
+            "ru.voboost.tests.installer.cli.InstallerCliLifecycleTest.reinstallsSignedProductAfterBoundedInjectionFailure";
     private static final Set<String> RETAINED_OWNER_STATES = Set.of(
             "starting", "ready", "operation", StockFixtureQualification.RETIRED);
     private static final Set<String> OWNER_IDENTITY_FIELDS = Set.of("schemaVersion", "runId", "machine", "work");
@@ -479,6 +485,142 @@ public final class ProductRun implements AutoCloseable {
         return writeRetirement(disposition);
     }
 
+    /** True when the retained unknown operation is the installer runtime fault and its check report failed on that case. */
+    public synchronized boolean retainsRuntimeFault() throws IOException {
+        if (!retirementOnly || active == null || !active.recovered || active.kind() != Kind.CONFIGURE
+                || !new JsonPrimitive("unknown").equals(active.value.get("state"))
+                || !new JsonPrimitive(RUNTIME_FAULT).equals(active.input().get("phase"))) return false;
+        requireFailedRuntimeFaultReport();
+        return true;
+    }
+
+    /**
+     * Registers the failed installer runtime fault after the machine at the same canonical path became another
+     * Voyemu instance. The retained session must be stopped with a verified Voyemu stop receipt, and the manifest
+     * digest of its start receipt must differ from the digest of the manifest now at the path. A changed digest
+     * is no proof of a rebuild by itself: the stock qualification of the next run still has to observe both guests
+     * stock before the owner is replaced. The operation keeps its unknown outcome.
+     */
+    public synchronized Path retireRebuiltRuntime(OwnedSession stopped) throws IOException {
+        if (closed || !retirementOnly || active == null || !active.recovered || active.kind() != Kind.CONFIGURE
+                || !new JsonPrimitive("unknown").equals(active.value.get("state"))
+                || !new JsonPrimitive(RUNTIME_FAULT).equals(active.input().get("phase"))
+                || Files.exists(work.resolve("gui-owner.json"), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("replacement requires the unresolved installer runtime fault");
+        }
+        Path machine = Path.of(record.get("machine").getAsString());
+        JsonElement session = active.value.get("sessionId");
+        Path reportFile = requireFailedRuntimeFaultReport();
+        JsonObject stop = stopped.retainedStopProof(machine, work.resolve("session"));
+        if (!session.equals(stop.get("session_id"))) throw new IOException("replacement stop belongs to another session");
+        String retained = stopped.machineManifestSha256();
+        if (retained == null) {
+            throw new IOException("the start receipt of the retained session states no machine manifest digest;"
+                    + " a rebuilt instance cannot be told from the retained one");
+        }
+        MachineInstance current;
+        try {
+            current = MachineInstance.current(machine);
+        } catch (IOException unusable) {
+            throw new IOException("the machine at the retained path has no usable manifest: " + unusable.getMessage(), unusable);
+        }
+        if (retained.equals(current.manifestSha256())) {
+            // Builds of one profile differ in their image digests; a byte-identical rebuild is indistinguishable here
+            // and needs a machine at another path, which is another lease.
+            throw new IOException("BLOCKED: the machine at this path is the instance the retained session ran on"
+                    + " (Voyemu manifest " + retained + "); rebuild it before admission, or build it at another path"
+                    + " when the rebuild reproduces the same manifest");
+        }
+        var replacement = new JsonObject();
+        replacement.add("previousSessionId", session);
+        replacement.addProperty("previousManifestSha256", retained);
+        replacement.addProperty("manifestSha256", current.manifestSha256());
+        var diagnostics = new JsonArray();
+        diagnostics.add(work.relativize(active.path).toString());
+        if (active.input().has("process")) {
+            JsonObject process = active.input().getAsJsonObject("process");
+            for (String key : java.util.List.of("stdout", "stderr")) {
+                diagnostics.add(work.relativize(evidence(process.get(key).getAsString())).toString());
+            }
+        }
+        var disposition = retirementDisposition();
+        disposition.addProperty("report", reportFile.toString());
+        disposition.add("replacement", replacement);
+        disposition.add("diagnostics", diagnostics);
+        Path file = work.resolve("retirement.json");
+        return Files.exists(file, LinkOption.NOFOLLOW_LINKS)
+                ? refreshRuntimeReplacement(file, disposition) : writeRetirement(disposition);
+    }
+
+    /** A later registration of the same stopped failure may only move the admitted instance digest forward. */
+    private Path refreshRuntimeReplacement(Path file, JsonObject disposition) throws IOException {
+        JsonObject existing = RunFiles.read(file);
+        try {
+            JsonObject before = existing.getAsJsonObject("replacement"), after = disposition.getAsJsonObject("replacement");
+            if (!existing.get("runId").equals(disposition.get("runId"))
+                    || !before.get("previousSessionId").equals(after.get("previousSessionId"))
+                    || !before.get("previousManifestSha256").equals(after.get("previousManifestSha256"))
+                    || !MachineInstance.digest(before.get("manifestSha256").getAsString())
+                    || !existing.get("report").equals(disposition.get("report"))
+                    || !existing.get("diagnostics").equals(disposition.get("diagnostics"))) {
+                throw new IOException("existing retirement disposition differs");
+            }
+        } catch (IllegalStateException | ClassCastException | NullPointerException error) {
+            throw new IOException("existing retirement disposition differs", error);
+        }
+        RunFiles.write(file, disposition);
+        record.addProperty("state", StockFixtureQualification.RETIRED);
+        persist();
+        closed = true;
+        lease.close();
+        return file;
+    }
+
+    private Path requireFailedRuntimeFaultReport() throws IOException {
+        Path lane = work.getParent();
+        Path check = lane == null ? null : lane.getParent();
+        JsonElement previousSession = active.value.get("sessionId");
+        if (check == null || !"installer".equals(lane.getFileName().toString())
+                || !check.getFileName().toString().matches("check-[0-9]+")
+                || !work.getFileName().toString().matches("session-[0-9]+")) {
+            throw new IOException("replacement requires the owning failed installer report");
+        }
+        Path reportFile = check.resolve("report.json");
+        JsonObject report;
+        try {
+            report = RunFiles.read(reportFile);
+        } catch (IOException unreadable) {
+            throw new IOException("replacement requires the owning failed installer report: " + unreadable.getMessage(), unreadable);
+        }
+        try {
+            var result = report.getAsJsonObject("lanes").getAsJsonObject("installer");
+            if (!new JsonPrimitive(1).equals(report.get("schemaVersion"))
+                    || !new JsonPrimitive("failed").equals(report.get("status"))
+                    || !new JsonPrimitive("failed").equals(result.get("status"))
+                    || !new JsonPrimitive("test").equals(result.get("stage"))
+                    || !record.get("machine").equals(result.get("machine"))
+                    || !record.get("work").equals(result.get("sessionWork"))
+                    || !previousSession.equals(result.get("session"))
+                    || !active.input().get("manifest").equals(report.get("manifest"))) {
+                throw new IOException("replacement does not match the retained failed installer lane");
+            }
+            int failed = 0;
+            for (JsonElement entry : report.getAsJsonArray("cases")) {
+                var test = entry.getAsJsonObject();
+                if (new JsonPrimitive("installer").equals(test.get("role"))
+                        && new JsonPrimitive("failed").equals(test.get("status"))) {
+                    if (!new JsonPrimitive(RUNTIME_FAULT_CASE).equals(test.get("id")))
+                        throw new IOException("another installer case failed in the retained report");
+                    ++failed;
+                }
+            }
+            if (failed != 1) throw new IOException("matching failed runtime fault case not found");
+        } catch (IllegalStateException | ClassCastException | NullPointerException error) {
+            throw new IOException("invalid retained failed installer report", error);
+        }
+        return reportFile;
+    }
+
     private Path requireFailedAgentsReport(JsonElement previousSession) throws IOException {
         Path lane = work.getParent();
         Path check = lane.getParent();
@@ -724,6 +866,7 @@ public final class ProductRun implements AutoCloseable {
         if (owned.cleanupVerified()) requireStop();
         else owned.beforeStop(this::requireStop);
         session = owned;
+        if (stockQualification != null) stockQualification.requireCurrentInstance(owned.machineManifestSha256());
         record.addProperty("state", active == null ? "ready" : "operation");
         persist();
     }
@@ -778,6 +921,7 @@ public final class ProductRun implements AutoCloseable {
         if (!proof.evidence().isAbsolute() || !proof.evidence().startsWith(work))
             throw new IOException("stock evidence is outside this run");
         Path evidence = evidence(work.relativize(proof.evidence()).toString());
+        stockQualification.requireCurrentInstance(session.machineManifestSha256());
         stockQualification.publish(record, session.session().id(), evidence);
         stockQualification = null;
     }
