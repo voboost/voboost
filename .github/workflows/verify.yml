@@ -13,6 +13,11 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # The committed package-lock.json resolves every tarball through a private registry host that
+      # the runner cannot reach. Let npm serve those exact locked URLs from the default public
+      # registry instead; versions and integrity hashes in the lockfile stay authoritative.
+      npm_config_replace_registry_host: always
     steps:
       - name: Checkout product source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
