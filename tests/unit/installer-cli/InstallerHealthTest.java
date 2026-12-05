@@ -28,6 +28,59 @@ class InstallerHealthTest {
         assertThrows(IOException.class, () -> InstallerDriver.requireAgentCandidateStatus(degraded, VERSION));
     }
 
+    @Test void operatorHoldIsNeitherHealthyNorAFaultAndTheReadyWaitOutlivesIt() throws Exception {
+        JsonObject held = healthy();
+        held.addProperty("health", "paused");
+        // A held product is neither a healthy prerequisite nor an agent candidate owner.
+        assertThrows(IOException.class, () -> InstallerDriver.requireHealthyStatus(held, VERSION));
+        assertThrows(IOException.class, () -> InstallerDriver.requireAgentCandidateStatus(held, VERSION));
+        // The ready wait samples a hold like any other not-yet-healthy state and ends with the release.
+        JsonArray attempts = new JsonArray();
+        ArrayDeque<JsonObject> samples = new ArrayDeque<>();
+        samples.add(held); samples.add(held); samples.add(healthy());
+        List<Long> pauses = new ArrayList<>();
+        JsonObject accepted = InstallerDriver.awaitHealthy(samples::poll, VERSION,
+                () -> 0L, 1_000_000L, pauses::add, attempts);
+        assertNotNull(accepted);
+        assertEquals("healthy", accepted.get("health").getAsString());
+        assertEquals(List.of(5000L, 5000L), pauses);
+        assertEquals(List.of("health=paused", "health=paused", "healthy"),
+                attempts.asList().stream().map(JsonElement::getAsString).toList());
+        InstallerDriver.requireHealthyStatus(accepted, VERSION);
+        InstallerDriver.requireAgentCandidateStatus(accepted, VERSION);
+    }
+
+    @Test void admissionReportIsAcceptedOnlyForTheRequestedResultOfAnUnchangedProduct() throws Exception {
+        JsonObject status = healthy();
+        status.addProperty("activeGeneration", "a".repeat(64));
+        status.addProperty("startupMode", "interface");
+        String generation = "a".repeat(64);
+        status.addProperty("health", "paused");
+        assertTrue(InstallerDriver.reportsAdmission(status, VERSION, true, generation, "interface"));
+        assertFalse(InstallerDriver.reportsAdmission(status, VERSION, false, generation, "interface"));
+        for (String health : List.of("healthy", "degraded", "unknown", "unrecoverable", "")) {
+            status.addProperty("health", health);
+            assertFalse(InstallerDriver.reportsAdmission(status, VERSION, true, generation, "interface"), health);
+            assertEquals(health.equals("healthy"),
+                    InstallerDriver.reportsAdmission(status, VERSION, false, generation, "interface"), health);
+        }
+        for (String[] change : List.of(new String[] {"activeGeneration", "b".repeat(64)},
+                new String[] {"startupMode", "hidden"}, new String[] {"daemonStatus", "stopped"},
+                new String[] {"installedVersion", "0.9.0"}, new String[] {"contentRelation", "different"},
+                new String[] {"route", "absent"})) {
+            JsonObject changed = healthy();
+            changed.addProperty("health", "paused");
+            changed.addProperty("activeGeneration", generation);
+            changed.addProperty("startupMode", "interface");
+            changed.addProperty(change[0], change[1]);
+            for (boolean paused : new boolean[] {true, false}) {
+                assertThrows(IOException.class,
+                        () -> InstallerDriver.reportsAdmission(changed, VERSION, paused, generation, "interface"),
+                        change[0] + "=" + change[1]);
+            }
+        }
+    }
+
     private static JsonObject healthy() {
         JsonObject status = new JsonObject();
         status.addProperty("route", "management");

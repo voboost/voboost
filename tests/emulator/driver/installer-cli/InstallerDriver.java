@@ -871,11 +871,108 @@ public final class InstallerDriver implements InstallMonitor.Observer {
         }
     }
 
+    /** Durable phase of the operator pause that precedes the held reinstall. */
+    static final String INJECTION_PAUSE = "pause-injection-admission";
+
+    /**
+     * Reinstall a compatible product while an operator hold closes its injection admissions.
+     * The hold changes neither signed files nor the saved plan; only new injection work waits.
+     */
+    public Path reinstallPausedRuntime() throws Exception {
+        requireHealthy();
+        requireOwnedStatus(owned.liveStatus());
+        BootData before = boot(null);
+        requireInstalledTerminal(before.operation());
+        var initial = observeRuntime(text(status(), "activeGeneration"), null, null, before.id());
+        var saved = initial;
+        String savedMode = saved.startup();
+        Path originalRuntime = lastRuntimeOfficial;
+        JsonObject installed = status();
+        String generation = text(installed, "activeGeneration");
+        Path pausedEvidence = work.resolve("paused-before-reinstall.json");
+        // The hold is one operator command inside its own durable operation,
+        // and that operation ends before the reinstall starts.
+        try (var operation = reserve(ProductRun.Kind.CONFIGURE, INJECTION_PAUSE)) {
+            operation.observePriorBoot(before.id());
+            operation.dispatch();
+            JsonObject paused = setInjectionAdmission(true, generation, savedMode);
+            RunFiles.write(pausedEvidence, paused);
+            BootData observed = boot(null);
+            if (!before.id().equals(observed.id()) || !observed.complete() || !observed.enforcing()
+                    || !before.operation().equals(observed.operation()))
+                throw new IOException("injection pause crossed the ready boot or native operation");
+            operation.complete(pausedEvidence, observed.evidence());
+        }
+        Path reinstall = applyVehiclePackage(true, true);
+        BootData after = boot(null);
+        JsonObject repaired = status();
+        requireHealthyStatus(repaired, version);
+        var recovered = observeRuntime(text(repaired, "activeGeneration"), null, null, after.id());
+        recovered.requireSameSavedAgentConfiguration(saved);
+        if (!savedMode.equals(recovered.startup()) || recovered.publisher().equals(saved.publisher())
+                || !detachedClusterConfirmed(object(recovered.runtime(), "cluster"), catalog)) {
+            throw new IOException("reinstallation did not restore the Android and Cluster runtime with the saved settings");
+        }
+        owned.verifyQnxDelivery();
+        requireOwnedStatus(owned.liveStatus());
+        BootData fence = boot(null);
+        if (!after.id().equals(fence.id()) || !after.operation().equals(fence.operation())
+                || !fence.complete() || !fence.enforcing()) throw new IOException("reinstall readback crossed boot or operation");
+        var proof = new JsonObject();
+        proof.addProperty("paused", pausedEvidence.toString());
+        proof.addProperty("reinstall", reinstall.toString());
+        proof.addProperty("originalRuntime", originalRuntime.toString());
+        proof.addProperty("verifiedRuntime", lastRuntimeOfficial.toString());
+        proof.addProperty("savedStartupMode", savedMode);
+        proof.add("recovered", repaired);
+        Path evidence = work.resolve("reinstalled-paused-runtime.json");
+        RunFiles.write(evidence, proof);
+        return evidence;
+    }
+
+    /**
+     * One operator command of the packaged CLI. The installed product must then report the
+     * resulting admission with an unchanged identity, saved startup mode and resident lifetime.
+     */
+    private JsonObject setInjectionAdmission(boolean paused, String generation, String savedMode) throws Exception {
+        CliProcess.Result result = run(List.of(paused ? "--pause-injection" : "--resume-injection"),
+                Duration.ofMinutes(2), null, null);
+        output(result);
+        return awaitObservation(paused ? "same signed installation paused" : "same signed installation resumed",
+                Duration.ofSeconds(30), (scope, deadline) -> {
+                    var status = status(scope);
+                    return reportsAdmission(status, version, paused, generation, savedMode) ? status : null;
+                });
+    }
+
+    /**
+     * True once the installed product reports the requested admission. A changed identity, saved startup
+     * mode or resident lifetime fails at once; another health value only keeps the caller waiting.
+     */
+    static boolean reportsAdmission(JsonObject inspected, String version, boolean paused, String generation,
+            String savedMode) throws IOException {
+        requireHealthyIdentity(inspected, version);
+        if (!generation.equals(text(inspected, "activeGeneration")) || !savedMode.equals(text(inspected, "startupMode"))
+                || !"running".equals(text(inspected, "daemonStatus")))
+            throw new IOException("injection admission change crossed installed identity, settings or resident lifetime");
+        return (paused ? "paused" : "healthy").equals(text(inspected, "health"));
+    }
+
     private Path applyVehiclePackage(boolean reapply) throws Exception {
+        return applyVehiclePackage(reapply, false);
+    }
+
+    private Path applyVehiclePackage(boolean reapply, boolean requireHeld) throws Exception {
         String phase = reapply ? "vehicle-reapply" : "offline-update";
         if(productRun==null||!productRun.owns(owned))throw new IOException("update requires the current exclusive owner");
         BootData before=boot(null);if(!before.complete()||!before.enforcing())throw new IOException("normal reapply needs a ready Enforcing initial boot");
         JsonObject prior=status();Path priorFile=work.resolve("reapply-prior-status-"+(++counter)+".json");RunFiles.write(priorFile,prior);
+        if (requireHeld) {
+            requireHealthyIdentity(prior, version);
+            if (!"paused".equals(text(prior, "health"))) {
+                throw new IOException("injection pause ended before force reinstall could dispatch");
+            }
+        }
         JsonObject input=new JsonObject();input.addProperty("manifest",manifest);input.addProperty("device",device);input.addProperty("phase",phase);input.addProperty("binary",binary.toString());
         try(ProductRun.Operation operation=productRun.reserve(ProductRun.Kind.UPDATE,input)) {
             operation.observePriorBoot(before.id());operation.dispatch();
@@ -887,6 +984,9 @@ public final class InstallerDriver implements InstallMonitor.Observer {
             String transaction=applyReceipt(operation.input(),completed,output(result),after.id(),after.operation(),reapply);
             CliProcess.Control control=new CliProcess.Control(System.nanoTime()+Duration.ofMinutes(3).toNanos(),null);
             try{verifyNativeBoot(after.id(),control);}finally{control.close();}
+            // The hold belongs to one boot: a reboot ended it, otherwise the operator command releases it.
+            if(requireHeld&&before.id().equals(after.id()))
+                setInjectionAdmission(false,text(prior,"activeGeneration"),text(prior,"startupMode"));
             requireHealthy();BootData fence=boot(null);if(!after.id().equals(fence.id())||!fence.complete()||!fence.enforcing())throw new IOException("normal reapply verification crossed boot or policy");
             applyReceipt(operation.input(),completed,output(result),fence.id(),fence.operation(),reapply);
             JsonObject proof=new JsonObject();proof.addProperty("kind",phase);proof.addProperty("transaction",transaction);
@@ -10227,7 +10327,7 @@ public final class InstallerDriver implements InstallMonitor.Observer {
         if (control != null) control.check();
         List<String> command = command(arguments);
         int index = ++counter; Path out = work.resolve("cli-" + index + ".out"), err = work.resolve("cli-" + index + ".err");
-        if (Set.of("--install", "--update", "--uninstall", "--restore", "--mode").contains(arguments.get(0))
+        if (Set.of("--install", "--update", "--uninstall", "--restore", "--mode", "--pause-injection", "--resume-injection").contains(arguments.get(0))
                 || arguments.get(0).equals("--emulator-check") && arguments.size() == 2
                     && Set.of("observe-settings-uninstall", "fault-window", "uninstall-normal").contains(text(RunFiles.read(Path.of(arguments.get(1))), "action"))) {
             if (productRun == null || productRun.pending() == null) throw new IOException("product process lacks a durable operation");
