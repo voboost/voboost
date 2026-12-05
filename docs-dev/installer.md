@@ -10,7 +10,7 @@ Desktop CLI commands run the shared backend directly. Only the graphical install
 
 Before Welcome, the installer performs a bounded inspection of the selected device. An active or failed operation opens **Current operation** before the installer compares release versions. While the operation is running or waiting for a reboot, the screen polls the device status. The device owns execution. A failed Install, Restore or Uninstall can offer **Retry**. Before retrying, the installer checks the operation type, transaction ID and status sequence. Retrying Install also requires the original signed package. For Update, the screen displays the status without a Retry action.
 
-A healthy installation opens Management with startup mode, Restore, logs and Uninstall as supported by device inspection. A degraded installation with recovery authority offers Restore and Uninstall. An unknown or unrecoverable state shows diagnostics and disables changes. An absent product enters the installation flow.
+A healthy installation opens Management with startup mode, Restore, logs and Uninstall as supported by device inspection. A degraded installation with recovery authority offers Restore and Uninstall. A paused installation — new injection work is held by an operator request for the running boot — shows `Injection paused`, keeps the actions of a healthy installation and offers Update only after the hold is released. An unknown or unrecoverable state shows diagnostics and disables changes. An absent product enters the installation flow.
 
 The startup selector saves intent for the next vehicle boot. Its canonical receipt confirms durable configuration, not immediate runtime activation. The current boot keeps its existing startup session; saving does not restart inject or wait for its status. The storage daemon remains resident even when the selected startup mode is `none`.
 
@@ -74,7 +74,7 @@ If normal uninstall fails, its existing diagnostic reports the SELinux context, 
 
 Installation does not display a mandatory license screen or ask for license acceptance. License texts and third-party notices remain available in the distribution.
 
-All three builds also provide CLI `--status` and `--mode interface|hidden|none`; Windows and macOS expose the same controls on the graphical Management screen. On Windows and macOS, adding `--dry-run` to a headless operation validates its arguments without starting the GUI runtime, resolving ADB, contacting a vehicle, or writing logs; Install also validates the embedded signed product closure.
+All three builds also provide CLI `--status`, `--mode interface|hidden|none`, `--pause-injection` and `--resume-injection`; Windows and macOS expose the startup mode control on the graphical Management screen. A pause holds new injection work of the installed product for the running boot. It ends with `--resume-injection` or a reboot; the Management screen only reports it as `Injection paused`. On Windows and macOS, adding `--dry-run` to a headless operation validates its arguments without starting the GUI runtime, resolving ADB, contacting a vehicle, or writing logs; Install also validates the embedded signed product closure.
 
 `voboost-installer-1.0.0-beta1.exe` is one portable Windows x86-64 executable. Its GUI requires Microsoft Edge WebView2 Runtime, while CLI commands work without WebView2. It extracts only `adb.exe`, `AdbWinApi.dll`, and `AdbWinUsbApi.dll` into a private temporary directory.
 
