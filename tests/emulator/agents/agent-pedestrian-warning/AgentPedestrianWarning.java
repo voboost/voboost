@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
+import ru.voboost.tests.installer.cli.InstallerDriver;
 import ru.voboost.tests.installer.cli.InstallerDriver.PedestrianWarningSession;
 import ru.voboost.tests.installer.cli.InstallerDriver.PedestrianWarningView;
 import ru.voboost.voyemu.EmulatorFixture;
@@ -26,7 +27,13 @@ class AgentPedestrianWarning {
     private PedestrianWarningView prepareView(EmulatorPreparation prepared) throws Exception {
         if (prepared == null) throw new IOException("Run emulatorStart before the PW cases");
         Path references = Path.of("tests/emulator/agents/agent-pedestrian-warning").toRealPath();
-        selection = prepared.installer.pedestrianWarningSession(prepared.catalog);
+        // A release package may ship the agent on Android only. Its OFF-indicator cases then stay
+        // an open fixture capability instead of a product failure, and the sound case still runs.
+        try {
+            selection = prepared.installer.pedestrianWarningSession(prepared.catalog);
+        } catch (InstallerDriver.PedestrianWarningClusterUnavailable unavailable) {
+            throw EmulatorFixture.blocked(unavailable.getMessage());
+        }
         selection.prepare();
         return prepared.installer.pedestrianWarningView(prepared.catalog, references, prepared.machineName);
     }
