@@ -834,4 +834,146 @@ class InstallerDriverTest {
         assertFalse(InstallerDriver.pendingUiObservation(retained, failure));
     }
 
+    @Test void oneObservationBudgetCoversTheAttachedTreeReadAndBoundsAHang() {
+        // Run 0000003y, 897 reads of 14-15 windows: p99 1.478 s, slowest 2.654 s, plus about 0.2 s for the
+        // process, the 4 MB reply and its parsing.
+        long overhead = Duration.ofMillis(200).toNanos();
+        long minimum = InstallerDriver.UI_OBSERVATION_NANOS, maximum = InstallerDriver.MAXIMUM_OBSERVATION_NANOS;
+        assertTrue(minimum >= Duration.ofMillis(1478).toNanos() + overhead);
+        assertTrue(minimum >= Duration.ofMillis(2654).toNanos() + overhead);
+        assertEquals(minimum, InstallerDriver.observationBudgetNanos(0));
+        assertEquals(minimum, InstallerDriver.observationBudgetNanos(minimum - 1));
+        assertEquals(minimum, InstallerDriver.observationBudgetNanos(minimum));
+        assertEquals(minimum + 1, InstallerDriver.observationBudgetNanos(minimum + 1));
+        assertEquals(Duration.ofSeconds(4).toNanos(), InstallerDriver.observationBudgetNanos(Duration.ofSeconds(4).toNanos()));
+        assertEquals(maximum, InstallerDriver.observationBudgetNanos(maximum));
+        assertEquals(maximum, InstallerDriver.observationBudgetNanos(Duration.ofMinutes(4).toNanos()));
+        assertTrue(maximum <= Duration.ofSeconds(5).toNanos(), "A hung read is abandoned within the former limit, not waited out");
+    }
+
+    @Test void aStepWithLessThanOneObservationLeftStillGetsItsRead(@TempDir Path directory) throws Exception {
+        // The 41 lost reads of run 0000003y were issued with 0.12-1.58 s of the step left, under the 2.65 s the
+        // slowest read needs; they were killed and reported as UNKNOWN instead of the step's own outcome.
+        try (var harness = new SettingsHarness(directory, 2654, Observer.READ)) {
+            JsonObject tree = harness.driver.settingsUi(harness.boot, System.nanoTime() + Duration.ofMillis(1200).toNanos());
+            assertEquals(harness.boot, tree.get("boot_id").getAsString());
+            assertEquals(List.of(3000), harness.requestedMs);
+            assertEquals(List.of(Duration.ofSeconds(3)), harness.waits);
+            harness.driver.settingsUi(harness.boot, System.nanoTime() + Duration.ofMillis(4000).toNanos());
+            assertEquals(2, harness.requestedMs.size());
+            assertTrue(harness.requestedMs.get(1) > 3000 && harness.requestedMs.get(1) <= 4000, harness.requestedMs::toString);
+            assertTrue(harness.waits.get(1).compareTo(Duration.ofMillis(harness.requestedMs.get(1))) >= 0);
+        }
+    }
+
+    @Test void aHungReadIsStillAbandonedWithinTheFormerLimit(@TempDir Path directory) throws Exception {
+        try (var harness = new SettingsHarness(directory, 0, Observer.HANG)) {
+            long started = System.nanoTime();
+            IOException failure = assertThrows(IOException.class,
+                    () -> harness.driver.settingsUi(harness.boot, started + Duration.ofSeconds(60).toNanos()));
+            assertTrue(failure.getMessage().contains("state=UNKNOWN"), failure::getMessage);
+            assertEquals(List.of(5000), harness.requestedMs, "A request never outlives the hang limit, whatever the step has left");
+            assertTrue(harness.waits.get(0).compareTo(Duration.ofSeconds(59)) > 0, "The transport still lets a late retryable reply through");
+            assertTrue(System.nanoTime() - started < Duration.ofSeconds(5).toNanos(), "An unknown read is not resampled");
+        }
+    }
+
+    @Test void resamplingStopsWhenLessThanOneObservationRemains(@TempDir Path directory) throws Exception {
+        try (var harness = new SettingsHarness(directory, 0, Observer.PENDING)) {
+            long started = System.nanoTime(), deadline = started + Duration.ofSeconds(4).toNanos();
+            IOException failure = assertThrows(IOException.class, () -> harness.driver.settingsUi(harness.boot, deadline));
+            assertTrue(failure.getMessage().contains("code=TREE_TIMEOUT"), failure::getMessage);
+            assertTrue(harness.requestedMs.size() > 1, "A pending rejection is resampled while one observation still fits");
+            assertTrue(harness.requestedMs.stream().allMatch(ms -> ms >= 3000), harness.requestedMs::toString);
+            assertTrue(System.nanoTime() < deadline, "No read starts once less than one observation remains");
+        }
+    }
+
+    private enum Observer { READ, HANG, PENDING }
+
+    /** A real driver over a fake attached-tree observer whose one read costs {@code readMs}. */
+    private static final class SettingsHarness implements AutoCloseable {
+        final String boot = "12345678-1234-1234-1234-123456789abc";
+        final List<Integer> requestedMs = new java.util.ArrayList<>();
+        final List<Duration> waits = new java.util.ArrayList<>();
+        final InstallerDriver driver;
+        private final ru.voboost.voyemu.OwnedSession owned;
+
+        SettingsHarness(Path directory, int readMs, Observer observer) throws Exception {
+            String profile = "profile", sessionId = "a".repeat(32), owner = "b".repeat(32);
+            Path machine = Files.createDirectory(directory.resolve("machine")).toRealPath();
+            Files.writeString(machine.resolve("runtime.json"),
+                    "{\"kind\":\"portable-guest-runtime\",\"profile\":\"profile\"}");
+            var observations = new AtomicInteger();
+            var client = new ru.voboost.voyemu.VoyemuClient((request, timeout) -> {
+                JsonObject call = json(request);
+                String operation = call.get("op").getAsString();
+                if (!"session.ui".equals(operation)) return reply(call, switch (operation) {
+                    case "info" -> json("{\"api\":\"voyemu.test\",\"schema\":1}");
+                    case "profile.get" -> json("{\"id\":\"profile\"}");
+                    case "session.start" -> {
+                        var started = json("{\"profile\":\"profile\",\"background\":true,\"session\":{\"id\":\"%s\",\"ownership_id\":\"%s\"}}"
+                                .formatted(sessionId, owner));
+                        started.addProperty("machine_seed", machine.toString());
+                        yield started;
+                    }
+                    case "session.status" -> json("""
+                            {"session_id":"%s","ok":true,"stopped":false,"android_pid":100,"qnx_pid":200,
+                             "deliveries":{"android":{"serial":"emulator-5554","pid":100},"qnx":{"pid":200}}}
+                            """.formatted(sessionId));
+                    case "session.stop" -> json("""
+                            {"session_id":"%s","accepted":true,"cleanup":{"verified":true,
+                             "supervisor_endpoint_closed":true,"supervisor_lock_released":true}}
+                            """.formatted(sessionId));
+                    default -> throw new AssertionError("Unexpected emulator request: " + operation);
+                });
+                requestedMs.add(call.get("timeout_ms").getAsInt());
+                waits.add(timeout);
+                if (observer == Observer.HANG) return new ru.voboost.voyemu.VoyemuClient.ProcessResult(null, true, "", "");
+                if (observer == Observer.PENDING) {
+                    var rejected = new JsonObject();
+                    rejected.addProperty("schema", 1);
+                    rejected.add("request_id", call.get("request_id"));
+                    rejected.addProperty("operation_id", "c".repeat(32));
+                    rejected.addProperty("elapsed_ms", 0);
+                    rejected.addProperty("ok", false);
+                    rejected.add("error", json("""
+                            {"code":"TREE_TIMEOUT","message":"TREE_TIMEOUT: observer control deadline elapsed",
+                             "retryable":true,"outcome":"unknown"}
+                            """));
+                    return new ru.voboost.voyemu.VoyemuClient.ProcessResult(3, false, rejected.toString(), "");
+                }
+                // A read issued with less than it needs ends like a process killed at the transport wait.
+                if (call.get("timeout_ms").getAsInt() < readMs) return new ru.voboost.voyemu.VoyemuClient.ProcessResult(null, true, "", "");
+                return reply(call, json("""
+                        {"format":"voyemu.session.ui.v1","profile":"profile","session_id":"%s","atomic_ui_state":false,
+                         "cluster":null,"complete":true,"status":"ready","multimedia":[
+                          {"screen":"primary","status":"ok","complete":true,"source":"android.ui","nodes":[],"windows":[],
+                           "boot_id":"%s","android_pid":100,"observer_pid":112,"source_instance":"observer-1","revision":"r1",
+                           "observation_id":"observation-%d"},null]}
+                        """.formatted(sessionId, boot, observations.incrementAndGet())));
+            });
+            owned = ru.voboost.voyemu.OwnedSession.start(client, profile, machine,
+                    ru.voboost.tests.RunFiles.directory(directory.resolve("session")), false);
+            driver = new InstallerDriver(directory.resolve("driver"),
+                    ru.voboost.tests.RunFiles.directory(directory.resolve("evidence")),
+                    client, owned, profile, "manifest", "version", "catalog");
+        }
+
+        private static ru.voboost.voyemu.VoyemuClient.ProcessResult reply(JsonObject call, JsonObject result) {
+            JsonObject reply = new JsonObject();
+            reply.addProperty("schema", 1);
+            reply.add("request_id", call.get("request_id"));
+            reply.addProperty("operation_id", "c".repeat(32));
+            reply.addProperty("elapsed_ms", 0);
+            reply.addProperty("ok", true);
+            reply.add("result", result);
+            return new ru.voboost.voyemu.VoyemuClient.ProcessResult(0, false, reply.toString(), "");
+        }
+
+        @Override public void close() throws Exception {
+            if (owned != null) owned.close();
+        }
+    }
+
 }

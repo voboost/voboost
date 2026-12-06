@@ -44,9 +44,17 @@ public final class InstallerDriver implements InstallMonitor.Observer {
     private static final String LAUNCHER = "com.qinggan.app.launcher";
     private static final String UNVERIFIED_WINDOW = "TREE_REJECTED: guest could not verify current UI tree; "
             + "reason=application_window_unverified; error_type=IllegalStateException";
-    /** One observation needs about 0.8 s on this device (0.46 s device read plus process start), so an
-     * iteration that cannot be given this much of its loop budget is not attempted at all. */
+    /** Reserve an observation loop keeps for one more iteration; a UI read itself is budgeted by
+     * {@link #UI_OBSERVATION_NANOS} and may outlast the remainder. An iteration that cannot be given this much of
+     * its loop budget is not attempted at all. */
     private static final long MINIMUM_OBSERVATION_NANOS = Duration.ofMillis(1500).toNanos();
+    /** One UI observation under the attached-tree observer: run 0000003y read 14-15 windows in p50 1.18 s, p99 1.48 s
+     * and at most 2.65 s, plus about 0.2 s for the process, the 4 MB reply and its parsing. A request never gets less. */
+    static final long UI_OBSERVATION_NANOS = Duration.ofSeconds(3).toNanos();
+    /** A single observation request never waits longer: none of the 897 reads of run 0000003y needed more than
+     * 2.65 s, so a slower one is a hang to abandon (retryable TREE_TIMEOUT or UNKNOWN) and resample while the
+     * step still has one observation left, not a slow read to wait out. */
+    static final long MAXIMUM_OBSERVATION_NANOS = Duration.ofSeconds(5).toNanos();
     private final Path binary, work;
     private Path emulatorDriver;
 
@@ -5328,18 +5336,19 @@ public final class InstallerDriver implements InstallMonitor.Observer {
         owned.tap(ru.voboost.voyemu.UiTarget.select(tree, profile, owned.session(), "primary", node -> nodeId.equals(text(node, "id"))));
     }
 
-    /** Settings input reads the default (Accessibility) source: API 28 hides platform-opaque wallpaper windows there. */
-    private JsonObject settingsUi(String expectedBoot, long deadline) throws Exception {
+    /** Settings input reads the attached-window tree, the only scope the current observer accepts; every read
+     * gets the budget of one observation (see {@link #observationBudgetNanos}). */
+    JsonObject settingsUi(String expectedBoot, long deadline) throws Exception {
         return settingsUi(expectedBoot, deadline, null);
     }
     private JsonObject settingsUi(String expectedBoot, long deadline, String scope) throws Exception {
         JsonObject tree;
         for(;;) {
-            long remaining=Math.max(1,java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime()));
+            long left = deadline - System.nanoTime(), budget = observationBudgetNanos(left);
             Path priorEvidence = lastNativeEvidence;
             try {
                 tree=nativeRead(client.multimediaUi(id(),profile,owned.session(),List.of("primary"),scope,null,null,
-                    (int)Math.min(5000,remaining)),"settings-ui",Duration.ofMillis(remaining));
+                    (int)(budget / 1_000_000)),"settings-ui",Duration.ofNanos(Math.max(left, budget)));
                 break;
             }catch(IOException unavailable) {
                 Path rejected = lastNativeEvidence;
@@ -5352,7 +5361,7 @@ public final class InstallerDriver implements InstallMonitor.Observer {
                     unverifiedWindowCaptured = true;
                     captureUnverifiedWindow(expectedBoot, rejected, unavailable);
                 }
-                if (deadline - System.nanoTime() < MINIMUM_OBSERVATION_NANOS || !pendingUiError(error)) throw unavailable;
+                if (deadline - System.nanoTime() < UI_OBSERVATION_NANOS || !pendingUiError(error)) throw unavailable;
                 Thread.sleep(50); // Read-only resampling; accepted input is never sent again.
             }
         }
@@ -5364,6 +5373,12 @@ public final class InstallerDriver implements InstallMonitor.Observer {
                 || observedUiIds.size() >= 10000 || !observedUiIds.add(observation))
             throw new IOException("Setting UI observation is stale or lacks source identity");
         return tree;
+    }
+
+    /** The request budget of one observation for a step with {@code remainingNanos} left: the remainder itself,
+     * never less than one read (a shorter remainder cannot complete one) and never more than the hang limit. */
+    static long observationBudgetNanos(long remainingNanos) {
+        return Math.max(UI_OBSERVATION_NANOS, Math.min(MAXIMUM_OBSERVATION_NANOS, remainingNanos));
     }
 
     static boolean pendingUiObservation(JsonObject retained) {
