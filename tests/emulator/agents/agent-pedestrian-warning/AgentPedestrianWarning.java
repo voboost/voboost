@@ -27,8 +27,9 @@ class AgentPedestrianWarning {
     private PedestrianWarningView prepareView(EmulatorPreparation prepared) throws Exception {
         if (prepared == null) throw new IOException("Run emulatorStart before the PW cases");
         Path references = Path.of("tests/emulator/agents/agent-pedestrian-warning").toRealPath();
-        // A release package may ship the agent on Android only. Its OFF-indicator cases then stay
-        // an open fixture capability instead of a product failure, and the sound case still runs.
+        // The release package ships the agent's light module. A candidate without it (a
+        // development or older package) keeps these cases an open fixture capability instead
+        // of a product failure, and the sound case still runs.
         try {
             selection = prepared.installer.pedestrianWarningSession(prepared.catalog);
         } catch (InstallerDriver.PedestrianWarningClusterUnavailable unavailable) {

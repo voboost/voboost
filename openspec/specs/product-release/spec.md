@@ -422,6 +422,23 @@ The completed output SHALL contain the signed closure, inventory, source snapsho
 
 Gate contract: Maps: `AVD beta1 uses one complete signed production-path closure` and `A complete production-path AVD closure is requested`. Preconditions: The chain sources are present. Observable result: The test requires the retired-marker rejection table and the production-init contract in the closure chain. Evidence boundary: Static orchestration contract; source builds and AVD runtime are separate evidence.
 
+### Requirement: The release closure ships the pedestrian warning cluster module
+
+The machine-profile closure chain SHALL compile the pedestrian warning QNX module `libagent-vehicle-drive-pedestrian-warning.so` from current agent sources in every build with `runQnxPwModuleBuild`, SHALL pass the compiled directory to the agents `buildRelease` through `pwNativeModuleDirectory` regardless of the requested configuration, and SHALL reject an agent catalog in which `vehicle-drive-pedestrian-warning` lacks exactly one QNX `light` target bound to that module, or a bundle that lacks the module file. Development candidates and localization resources remain excluded: the module is a release input, not a development one.
+
+#### Scenario: A release closure is built from current sources
+
+- **WHEN** the closure chain runs with any accepted configuration, including one that bypasses config validation
+- **THEN** the agents build receives the pedestrian warning module directory, and a catalog or bundle without the agent's `light` target and module file is rejected before signing
+
+# Gate: node --test --test-name-pattern="agent producer always builds the release set and ships the pedestrian warning cluster module despite ambient Gradle defaults" tools/release/build-closure.test.ts
+
+Gate contract: Maps: `The release closure ships the pedestrian warning cluster module` and `A release closure is built from current sources`. Preconditions: The closure chain sources are present. Observable result: The named test requires the module directory in the agents `buildRelease` arguments for the parsed and every forged configuration while `bundleAgents`, the localization module directory and the development set stay absent. Evidence boundary: Argument construction only; module compilation and the agents build are separate evidence.
+
+# Gate: node --test --test-name-pattern="the release catalog must carry exactly one pedestrian warning light target bound to the module" tools/release/build-closure.test.ts
+
+Gate contract: Maps: `The release closure ships the pedestrian warning cluster module` and `A release closure is built from current sources`. Preconditions: The closure chain sources are present. Observable result: The named test accepts the agent catalog with its Android targets plus one `light` target bound to the module and rejects the Android-only catalog, a foreign process or file, duplicate targets, other QNX modules and a missing agent. Evidence boundary: Catalog admission only; QNX loading and indicator masking remain separate evidence.
+
 ### Requirement: A functional emulator cycle has closed action authority
 
 The product runner SHALL preserve the original seventeen functional case IDs and add exactly ten required cases, recording all twenty-seven in canonical number order. Original cases 1–17 SHALL retain their relative execution order; additional observations SHALL execute before the destructive Settings uninstall, and the cross-cutting boot aggregate SHALL be finalized afterward. Android actions SHALL use only the verified packaged installer CLI and its closed emulator requests; machine observation SHALL use only the official Voyemu CLI. The required runner SHALL NOT invoke ADB directly, accept caller scripts, shell, coordinate presets or passed results, or perform fault cuts. Prepared runtime PID/port and immutable package, closure, DMG, machine manifest and Voyemu entry-point identities SHALL be revalidated before actions.

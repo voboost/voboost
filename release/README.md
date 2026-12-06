@@ -13,7 +13,7 @@ The product repository no longer contains a Gradle project or component source t
 ## TS build chain
 
 - `tools/release/release-identity.ts` — reads `release/version.toml`, produces the immutable resolved `<release>.toml` snapshot and digest.
-- `tools/release/build-closure.ts` — the full source build (machine profile): natives → app APK → agents → sign/compose/verify via this crate → profile marker checks → source snapshot before/after → receipt, published atomically with a complete marker. Never reads a retained base closure.
+- `tools/release/build-closure.ts` — the full source build (machine profile): natives → app APK → QNX cluster modules and runtime (including the pedestrian warning `light` module, mandatory in every release: a catalog without the agent's `light` target is rejected) → agents → sign/compose/verify via this crate → profile marker checks → source snapshot before/after → receipt, published atomically with a complete marker. Never reads a retained base closure.
 - `tools/release/installer-version.ts` — generates installer compile-time version inputs (`VOBOOST_PRODUCT_VERSION`, Tauri config override, frontend metadata) from the frozen resolved definition.
 - Shared primitives: `tools/release/paths.ts` (durable output policy), `process.ts` (argv runner with redaction/timeout), `closure-steps.ts` (sign/verify orchestration, publication with single-writer reservation).
 

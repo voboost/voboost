@@ -242,7 +242,12 @@ jobs:
           ./gradlew runOemTestDriverBuild -PoemTestDriverInjectProjectDir="$GITHUB_WORKSPACE/inject" -PoemTestDriverOut="$RUNNER_TEMP/oem-driver.json" --no-daemon -q
           driver_sha=$(jq -r .sha256 "$RUNNER_TEMP/oem-driver.json")
           [[ "$driver_sha" =~ ^[0-9a-f]{64}$ ]]
-          ./gradlew check buildRelease --no-daemon -PoemInjectProjectDir="$GITHUB_WORKSPACE/inject" -PoemDriverSha="$driver_sha"
+          # The pedestrian warning cluster module ships in every release: build it from the
+          # current sources so the release catalog stages the agent's light target.
+          pw_module="$PWD/build/cluster/pw-inert"
+          ./gradlew runQnxPwModuleBuild --no-daemon --console=plain "-PqnxPwModuleArguments=$(jq -cn --arg agents "$PWD" --arg inject "$GITHUB_WORKSPACE/inject" --arg sdk "$GITHUB_WORKSPACE/inject/cluster/sdk" --arg ndk "${ANDROID_NDK_HOME:-$ANDROID_SDK_ROOT/ndk/29.0.14206865}" --arg output "$pw_module" '["--agents",$agents,"--inject",$inject,"--sdk",$sdk,"--ndk",$ndk,"--output",$output]')"
+          test -f "$pw_module/libagent-vehicle-drive-pedestrian-warning.so"
+          ./gradlew check buildRelease --no-daemon -PoemInjectProjectDir="$GITHUB_WORKSPACE/inject" -PoemDriverSha="$driver_sha" -PpwNativeModuleDirectory="$pw_module"
           test -f "$PWD/build/agents-bundle/agents.json"
           budget_test=status::tests::current_beta1_inventory_fits_resident_budget
           budget_log="$RUNNER_TEMP/resident-status-budget.log"

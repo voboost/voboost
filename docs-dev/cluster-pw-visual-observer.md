@@ -18,6 +18,10 @@ The mask adds its own false source to `Node.Visible` on the verified indicator c
 
 The active path does not depend on a live lease, CAN observation age or transient proof. The dedicated periodic PW courier is no longer scheduled. Retained source files for the previous channel still require separate reference-checked retirement; they do not authorize the mask.
 
+## Release package
+
+The module ships in every release. The product closure builder compiles `libagent-vehicle-drive-pedestrian-warning.so` from this source with `runQnxPwModuleBuild`, passes the compiled directory to `buildRelease`, and refuses a catalog in which the agent has no `light` target. The generated `agents.json` lists the target as `qnx`/`cluster`/`voboost-agent3-v1` beside the agent's three Android targets, and the bundle carries the module file.
+
 ## Automated checks
 
 From the product `voboost` repository:

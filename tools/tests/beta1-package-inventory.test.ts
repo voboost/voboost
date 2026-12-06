@@ -101,3 +101,24 @@ test("agent preparation runs the resident budget test against the generated rele
   assert.ok(stage.includes('--bin voboost-inject "$budget_test" -- --exact | tee "$budget_log"'));
   assert.ok(stage.includes('grep -Fx "test $budget_test ... ok" "$budget_log"'));
 });
+
+test("agent preparation builds the pedestrian warning cluster module before the release catalog", () => {
+  const source = readFileSync(join(root, ".github/workflows/beta1-ci.yml"), "utf8");
+  const stage = source.split("\n  prepare-agents:\n")[1].split("\n  prepare-native:\n")[0];
+  const module = "libagent-vehicle-drive-pedestrian-warning.so";
+  // The same Java-only QNX builder the product closure uses; the budget above
+  // reviews 86 targets including the agent's light target.
+  const build = stage.indexOf("./gradlew runQnxPwModuleBuild --no-daemon --console=plain ");
+  assert.ok(build > 0);
+  const command = stage.slice(build).split("\n")[0];
+  assert.ok(command.includes("'-PqnxPwModuleArguments=") || command.includes("-PqnxPwModuleArguments="));
+  assert.ok(command.includes("'[\"--agents\",$agents,\"--inject\",$inject,\"--sdk\",$sdk,\"--ndk\",$ndk,\"--output\",$output]'"));
+  assert.ok(command.includes('--arg inject "$GITHUB_WORKSPACE/inject" --arg sdk "$GITHUB_WORKSPACE/inject/cluster/sdk"'), "the module is built against the checked-out inject checkout and SDK");
+  assert.ok(command.includes('--arg output "$pw_module"'));
+  const release = stage.indexOf("./gradlew check buildRelease --no-daemon");
+  assert.ok(release > build, "the module is built before the release catalog");
+  assert.ok(stage.slice(release).split("\n")[0].includes('-PpwNativeModuleDirectory="$pw_module"'));
+  const staged = stage.indexOf(`test -f "$pw_module/${module}"`);
+  assert.ok(staged > build && staged < release, "the compiled module is required before buildRelease");
+  assert.equal(stage.split('"$pw_module"').length, 3, "one module directory is declared and passed once");
+});
