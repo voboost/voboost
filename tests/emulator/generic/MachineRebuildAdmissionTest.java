@@ -2,10 +2,13 @@ package ru.voboost.tests;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -22,15 +25,33 @@ import ru.voboost.voyemu.OwnedSession;
 /**
  * Host regressions of the admission of a rebuilt machine at the canonical path of a retained unknown operation.
  *
- * <p>The evidence is the one the standard interfaces state: the manifest digest in the Voyemu start receipt of the
- * stopped session, the manifest now at the path, the Voyemu stop receipt and the failed check report. The journal is
- * real; only Voyemu is a substitute. A same instance, an active owner, a live session and incomplete or stale
- * evidence stay {@code BLOCKED}, and the old operation keeps its {@code unknown} outcome in every case.
+ * <p>The faults are the installer runtime fault and the unknown mid-lane install of the interrupted cluster
+ * reinstall. The evidence is the one the standard interfaces state: the manifest digest in the Voyemu start receipt
+ * of the stopped session, the manifest now at the path, the Voyemu stop receipt and the failed check report. The
+ * journal is real; only Voyemu is a substitute. A same instance, an active owner, a live session and incomplete or
+ * stale evidence stay {@code BLOCKED}, and the old operation keeps its {@code unknown} outcome in every case.
  */
 class MachineRebuildAdmissionTest {
     private static final String BOOT = "12345678-1234-1234-1234-123456789abc";
     private static final String MANIFEST = "a".repeat(64);
     private static final String FAULT_CASE = ProductRun.RUNTIME_FAULT_CASE;
+    private static final String REINSTALL_CASE = ProductRun.INTERRUPTED_REINSTALL_CASE;
+    private static final String REINSTALL_DIAGNOSTIC = ProductRun.INTERRUPTED_REINSTALL_DIAGNOSTIC;
+    /** The terminal failure as the installer log states it, without the prefix the runner adds to a case diagnostic. */
+    private static final String REINSTALL_FAILURE =
+            REINSTALL_DIAGNOSTIC.substring("installer reported terminal failure: ".length());
+    private static final String OTHER_FAILURE = "Install failed: installed content identity is unavailable";
+    private static final String EARLIER_CASE = "ru.voboost.tests.installer.cli.InstallerCliLifecycleTest."
+            + "reappliesCurrentPackageAndPreservesSettings";
+    private static final String LATER_CASE = "ru.voboost.tests.installer.cli.InstallerCliLifecycleTest."
+            + "restoresInstalledPackage";
+    private static final String NONTERMINAL = "BLOCKED: product operation is nonterminal; session shutdown and"
+            + " further mutations are forbidden";
+    private static final String DEVICE = "emulator-5574";
+    private static final String CANDIDATE_BINARY = "candidate/volume/Voboost Installer.app/Contents/MacOS/voboost-installer";
+    private static final String OBSERVATIONS = "observations-00000000-0000-4000-8000-000000000001";
+    private static final String TIMING = "{\"schemaVersion\":1,\"startedAt\":\"%s\",\"exitedAt\":\"%s\","
+            + "\"monotonicElapsedNanos\":494713416,\"scope\":\"launch-through-exit-observation\",\"status\":\"exited\",\"exit\":%d}";
     private static final String RETAINED = "{\"schema\":1,\"kind\":\"portable-guest-runtime\",\"profile\":\"profile\",\"qnx\":{}}";
     private static final String REBUILT = "{\"schema\":1,\"kind\":\"portable-guest-runtime\",\"profile\":\"profile\",\"qnx\":{},\"build\":2}";
     private static final String REBUILT_AGAIN = "{\"schema\":1,\"kind\":\"portable-guest-runtime\",\"profile\":\"profile\",\"qnx\":{},\"build\":3}";
@@ -106,11 +127,159 @@ class MachineRebuildAdmissionTest {
         long stops() { return voyemu.ops.stream().filter("session.stop"::equals).count(); }
     }
 
+    /**
+     * A failed installer lane whose retained unknown operation is the install of {@link #REINSTALL_CASE} after the
+     * final removal of an earlier case. An earlier case failed on its own terminal operation and later cases were
+     * blocked by the nonterminal one, as in a retained retest.
+     */
+    private final class Reinstall {
+        final Path machine, check, work, operation, owner, report, leases, observations;
+        final List<String> command;
+        final HostVoyemu voyemu;
+        final String session;
+
+        /** {@code phase} is the install phase of the retained operation; {@code removed} precedes it with a verified uninstall. */
+        Reinstall(String name, String manifest, boolean reportedDigest, String phase, boolean removed) throws Exception {
+            machine = Files.createDirectory(directory.resolve(name + "-machine")).toRealPath();
+            Files.writeString(machine.resolve("runtime.json"), manifest);
+            voyemu = new HostVoyemu(machine, "profile");
+            voyemu.digest = reportedDigest ? HostVoyemu.Digest.MANIFEST : HostVoyemu.Digest.NONE;
+            check = RunFiles.directory(RunFiles.directory(directory.resolve("check-" + CHECKS.incrementAndGet())));
+            Path lane = RunFiles.directory(check.resolve("installer"));
+            work = RunFiles.directory(lane.resolve("session-456")).toRealPath();
+            leases = RunFiles.directory(directory.resolve("leases"));
+            observations = RunFiles.directory(work.resolve(OBSERVATIONS));
+            command = List.of(check.resolve(CANDIDATE_BINARY).toString(), "--install", "--device", DEVICE);
+            Path out = Files.createFile(observations.resolve("cli-11.out"));
+            Path err = Files.writeString(observations.resolve("cli-11.err"), transcript(REINSTALL_FAILURE));
+            writeExit(1, REINSTALL_DIAGNOSTIC);
+            writePriorBoot(BOOT);
+            RunFiles.write(observations.resolve("cli-9.out.timing.json"), RunFiles.parse(TIMING.formatted(
+                    "2026-12-06T02:45:18.359Z", "2026-12-06T02:45:18.854Z", 0)));
+            RunFiles.write(observations.resolve("cli-11.out.timing.json"), RunFiles.parse(TIMING.formatted(
+                    "2026-12-06T02:45:18.894Z", "2026-12-06T02:51:08.196Z", 1)));
+            ProductRun run = ProductRun.open(leases, machine, work);
+            try (run) {
+                run.start(voyemu.client(), "profile", false, false);
+                session = voyemu.session();
+                if (removed) {
+                    JsonObject removal = RunFiles.parse("{\"phase\":\"final\",\"device\":\"" + DEVICE + "\"}");
+                    removal.addProperty("manifest", MANIFEST);
+                    Path absence = Files.createFile(work.resolve("final-absence.json"));
+                    try (var prior = run.reserve(ProductRun.Kind.UNINSTALL, removal)) {
+                        prior.observePriorBoot(BOOT);
+                        prior.dispatch();
+                        prior.complete(absence);
+                    }
+                }
+                JsonObject input = RunFiles.parse("{\"phase\":\"" + phase + "\",\"device\":\"" + DEVICE + "\"}");
+                input.addProperty("manifest", MANIFEST);
+                try (var pending = run.reserve(ProductRun.Kind.INSTALL, input)) {
+                    pending.observePriorBoot(BOOT);
+                    pending.dispatch();
+                    pending.process(command, out, err);
+                    operation = pending.receiptPath();
+                }
+                // The nonterminal operation keeps the machine owner: this is the retained block.
+                assertThrows(IOException.class, run::close);
+            }
+            try (var lease = MachineLease.acquire(leases, machine)) {
+                owner = lease.directory().resolve("owner.json");
+            }
+            report = check.resolve("report.json");
+            writeReport(true, REINSTALL_CASE, REINSTALL_DIAGNOSTIC);
+        }
+
+        /** The failed check report; without {@code failedCase} the reinstall case was blocked instead of failing. */
+        void writeReport(boolean failedCase, String caseId, String diagnostic) throws IOException {
+            JsonArray cases = new JsonArray();
+            if (failedCase) cases.add(test(EARLIER_CASE, "failed",
+                    "native observation unavailable: settings-ui; state=UNKNOWN"));
+            cases.add(test(caseId, failedCase ? "failed" : "blocked", failedCase ? diagnostic : NONTERMINAL));
+            cases.add(test(LATER_CASE, "blocked", NONTERMINAL));
+            JsonObject report = RunFiles.parse("{\"schemaVersion\":1,\"status\":\"failed\"}");
+            report.addProperty("manifest", MANIFEST);
+            report.add("cases", cases);
+            JsonObject lane = RunFiles.parse("{\"status\":\"failed\",\"stage\":\"test\"}");
+            lane.addProperty("machine", machine.toString());
+            lane.addProperty("sessionWork", work.toString());
+            lane.addProperty("session", session);
+            report.add("lanes", RunFiles.parse("{\"installer\":" + lane + "}"));
+            RunFiles.write(this.report, report);
+        }
+
+        private static JsonObject test(String id, String status, String diagnostic) throws IOException {
+            return RunFiles.parse("{\"id\":\"" + id + "\",\"role\":\"installer\",\"status\":\"" + status
+                    + "\",\"diagnostic\":\"" + diagnostic + "\"}");
+        }
+
+        /** The exit receipt of the retained installer process. */
+        void writeExit(int exit, String diagnostic) throws IOException {
+            JsonObject receipt = RunFiles.parse(
+                    "{\"schemaVersion\":1,\"acceptanceVerified\":false,\"baseLifecycle\":\"failed\"}");
+            receipt.addProperty("exit", exit);
+            JsonArray arguments = new JsonArray();
+            command.forEach(arguments::add);
+            receipt.add("command", arguments);
+            receipt.addProperty("diagnostic", "java.io.IOException: " + diagnostic);
+            RunFiles.write(observations.resolve("cli-11.out.exit.json"), receipt);
+        }
+
+        /** The retained installer log; its last row is the terminal failure. */
+        void writeLog(String failure) throws IOException {
+            Files.writeString(observations.resolve("cli-11.err"), transcript(failure));
+        }
+
+        /** The boot observation {@code install()} reads immediately before dispatching the packaged installer. */
+        void writePriorBoot(String boot) throws IOException {
+            RunFiles.write(observations.resolve("cli-9.out"), RunFiles.parse("{\"schemaVersion\":1,\"serial\":\"" + DEVICE
+                    + "\",\"body\":\"bootCompleted=1\\nbootId=" + boot + "\\nenforcing=Enforcing\\noperation:\\n\"}"));
+        }
+
+        String digest() throws IOException { return MachineInstance.current(machine).manifestSha256(); }
+
+        void rebuild(String manifest) throws IOException { Files.writeString(machine.resolve("runtime.json"), manifest); }
+
+        long starts() { return voyemu.ops.stream().filter("session.start"::equals).count(); }
+
+        long stops() { return voyemu.ops.stream().filter("session.stop"::equals).count(); }
+    }
+
+    /** Canonical installer log rows in the order and shape {@code InstallMonitor} reads them; the last row is the failure. */
+    private static String transcript(String failure) throws IOException {
+        String[] messages = {"Connecting to the head unit over USB",
+                "Device installation finished; verifying the installed product",
+                "Waiting for the head unit to finish setting up the instrument cluster", failure};
+        StringBuilder lines = new StringBuilder();
+        for (int index = 0; index < messages.length; index++) {
+            JsonObject row = new JsonObject();
+            row.addProperty("schemaVersion", 1);
+            row.addProperty("sequence", 13L * (index + 1));
+            row.addProperty("timestamp", "2026-12-06T02:45:0" + index + ".000Z");
+            row.add("source", RunFiles.parse("{\"kind\":\"installer\",\"id\":\"desktop\"}"));
+            row.addProperty("level", index == messages.length - 1 ? "error" : "info");
+            row.addProperty("component", "installer");
+            row.addProperty("message", messages[index]);
+            row.add("fields", new JsonObject());
+            lines.append(row).append('\n');
+        }
+        return lines.toString();
+    }
+
     @FunctionalInterface interface Attempt<T> { T run(ProductRun run) throws Exception; }
 
     /** Resumes the retained run for retirement and releases its lease even when the registration is refused. */
     private static <T> T registering(Fault fault, Attempt<T> body) throws Exception {
         ProductRun run = ProductRun.resumeForRetirement(fault.leases, fault.machine, fault.work);
+        try {
+            return body.run(run);
+        } finally {
+            run.releaseLease();
+        }
+    }
+
+    private static <T> T registering(Reinstall reinstall, Attempt<T> body) throws Exception {
+        ProductRun run = ProductRun.resumeForRetirement(reinstall.leases, reinstall.machine, reinstall.work);
         try {
             return body.run(run);
         } finally {
@@ -124,6 +293,17 @@ class MachineRebuildAdmissionTest {
             assertTrue(run.retainsRuntimeFault(), "the retained fault must be recognized before any Voyemu call");
             var stopped = OwnedSession.verifyStoppedForRetirement(fault.voyemu.client(), "profile", fault.machine,
                     fault.work.resolve("session"));
+            return run.retireRebuiltRuntime(stopped);
+        });
+    }
+
+    /** The stop-registration path of {@code retireFailedFixture} for the interrupted cluster reinstall. */
+    private static Path register(Reinstall reinstall) throws Exception {
+        return registering(reinstall, run -> {
+            assertTrue(run.retainsInterruptedReinstall(),
+                    "the retained fault must be recognized before any Voyemu call");
+            var stopped = OwnedSession.verifyStoppedForRetirement(reinstall.voyemu.client(), "profile", reinstall.machine,
+                    reinstall.work.resolve("session"));
             return run.retireRebuiltRuntime(stopped);
         });
     }
@@ -444,5 +624,240 @@ class MachineRebuildAdmissionTest {
         assertThrows(IllegalArgumentException.class, () -> new MachineInstance(Path.of("relative"), "a".repeat(64)));
         assertThrows(IllegalArgumentException.class, () -> new MachineInstance(Path.of("/machine"), null));
         assertTrue(MachineInstance.digest("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+    }
+
+    @Test void anInterruptedClusterReinstallIsRegisteredForAnotherInstanceAndAdmittedThroughItsStockQualification()
+            throws Exception {
+        var reinstall = new Reinstall("reinstall", RETAINED, true, "first", true);
+        String retained = reinstall.digest();
+        String oldSession = reinstall.session;
+        String oldRun = RunFiles.read(reinstall.owner).get("runId").getAsString();
+        reinstall.voyemu.stopped = true;
+        reinstall.rebuild(REBUILT);
+        String rebuilt = reinstall.digest();
+        byte[] operation = Files.readAllBytes(reinstall.operation);
+
+        Path retirement = register(reinstall);
+
+        JsonObject disposition = RunFiles.read(retirement);
+        assertEquals(DISPOSITION, disposition.keySet());
+        assertEquals("retired-failed", disposition.get("disposition").getAsString());
+        assertEquals("FAILED", disposition.get("acceptance").getAsString());
+        assertEquals("retained", disposition.get("operationResolution").getAsString());
+        assertTrue(disposition.get("baselineRequired").getAsBoolean());
+        assertEquals(reinstall.report.toString(), disposition.get("report").getAsString());
+        JsonObject replacement = disposition.getAsJsonObject("replacement");
+        assertEquals(Set.of("previousSessionId", "previousManifestSha256", "manifestSha256"), replacement.keySet());
+        assertEquals(oldSession, replacement.get("previousSessionId").getAsString());
+        assertEquals(retained, replacement.get("previousManifestSha256").getAsString());
+        assertEquals(rebuilt, replacement.get("manifestSha256").getAsString());
+        // The original installer attempt is what binds the operation to its failed case; it stays as evidence.
+        assertEquals(List.of("operations/000002/operation.json", OBSERVATIONS + "/cli-11.out",
+                OBSERVATIONS + "/cli-11.err", OBSERVATIONS + "/cli-11.out.exit.json",
+                OBSERVATIONS + "/cli-11.out.timing.json", OBSERVATIONS + "/cli-9.out",
+                OBSERVATIONS + "/cli-9.out.timing.json"), strings(disposition.getAsJsonArray("diagnostics")));
+        assertArrayEquals(operation, Files.readAllBytes(reinstall.operation));
+        assertEquals("unknown", RunFiles.read(reinstall.operation).get("state").getAsString());
+        JsonObject retiredOwner = RunFiles.read(reinstall.owner);
+        assertEquals("retired-failed", retiredOwner.get("state").getAsString());
+        assertEquals(oldRun, retiredOwner.get("runId").getAsString());
+        assertEquals(1, reinstall.starts());
+
+        // The readiness guard releases the lease to the stock qualification; the retired owner stays until its proof.
+        assertDoesNotThrow(() -> MachineReadiness.requireQuiescent(reinstall.leases, reinstall.machine, "test"));
+        Path next = RunFiles.directory(directory.resolve("reinstall-next")).toRealPath();
+        reinstall.voyemu.stopped = false;
+        var run = ProductRun.openForStockQualification(reinstall.leases, reinstall.machine, next, null, MANIFEST,
+                reinstall.voyemu.client(), "profile");
+        assertTrue(run.stockQualificationPending());
+        assertThrows(IOException.class, () -> run.reserve(ProductRun.Kind.INSTALL, new JsonObject()));
+        var owned = run.start(reinstall.voyemu.client(), "profile", true, true);
+        assertNotEquals(oldSession, owned.session().id());
+        assertEquals(rebuilt, owned.machineManifestSha256());
+        run.releaseLease();
+        assertEquals(retiredOwner, RunFiles.read(reinstall.owner));
+        assertArrayEquals(operation, Files.readAllBytes(reinstall.operation));
+    }
+
+    @Test void theOperatorStopOfAnInterruptedClusterReinstallIsRegisteredTheSameWay() throws Exception {
+        var reinstall = new Reinstall("operator-stop", RETAINED, true, "first", true);
+        String retained = reinstall.digest();
+        reinstall.voyemu.stopped = true;
+        reinstall.rebuild(REBUILT);
+        operatorStop(reinstall, "task-stop-1");
+
+        Path retirement = registering(reinstall, run -> {
+            assertTrue(run.retainsInterruptedReinstall());
+            var stopped = OwnedSession.verifyOperatorStop(reinstall.voyemu.client(), "profile", reinstall.machine,
+                    reinstall.work.resolve("session"), "task-stop-1");
+            return run.retireRebuiltRuntime(stopped);
+        });
+
+        JsonObject replacement = RunFiles.read(retirement).getAsJsonObject("replacement");
+        assertEquals(reinstall.session, replacement.get("previousSessionId").getAsString());
+        assertEquals(retained, replacement.get("previousManifestSha256").getAsString());
+        assertEquals(reinstall.digest(), replacement.get("manifestSha256").getAsString());
+        assertEquals("retired-failed", RunFiles.read(reinstall.owner).get("state").getAsString());
+        assertEquals("unknown", RunFiles.read(reinstall.operation).get("state").getAsString());
+        assertEquals(1, reinstall.stops());
+    }
+
+    @Test void theSameInstanceStaysBlockedForAnInterruptedClusterReinstall() throws Exception {
+        var reinstall = new Reinstall("reinstall-same", RETAINED, true, "first", true);
+        String digest = reinstall.digest();
+        reinstall.voyemu.stopped = true;
+        byte[] operation = Files.readAllBytes(reinstall.operation);
+        byte[] owner = Files.readAllBytes(reinstall.owner);
+        var blocked = assertThrows(IOException.class, () -> register(reinstall));
+        assertTrue(blocked.getMessage().startsWith("BLOCKED: "), blocked.getMessage());
+        assertTrue(blocked.getMessage().contains("the instance the retained session ran on"), blocked.getMessage());
+        assertTrue(blocked.getMessage().contains("(Voyemu manifest " + digest + ")"), blocked.getMessage());
+        assertFalse(Files.exists(reinstall.work.resolve("retirement.json")));
+        assertArrayEquals(operation, Files.readAllBytes(reinstall.operation));
+        assertArrayEquals(owner, Files.readAllBytes(reinstall.owner));
+        var readiness = assertThrows(IOException.class,
+                () -> MachineReadiness.requireQuiescent(reinstall.leases, reinstall.machine, "test"));
+        assertTrue(readiness.getMessage().contains("BLOCKED: a nonterminal product operation"), readiness.getMessage());
+        assertTrue(readiness.getMessage().contains(
+                "machineInstance: same instance as the retained session (Voyemu manifest " + digest + ")"),
+                readiness.getMessage());
+
+        // An operator stop changes nothing here: only another machine instance releases the owner.
+        var byOperator = new Reinstall("reinstall-same-operator", RETAINED, true, "first", true);
+        byOperator.voyemu.stopped = true;
+        operatorStop(byOperator, "task-stop-1");
+        var refusal = assertThrows(IOException.class, () -> registering(byOperator, run -> run.retireRebuiltRuntime(
+                OwnedSession.verifyOperatorStop(byOperator.voyemu.client(), "profile", byOperator.machine,
+                        byOperator.work.resolve("session"), "task-stop-1"))));
+        assertTrue(refusal.getMessage().contains("the instance the retained session ran on"), refusal.getMessage());
+        assertFalse(Files.exists(byOperator.work.resolve("retirement.json")));
+        assertEquals("operation", RunFiles.read(byOperator.owner).get("state").getAsString());
+    }
+
+    @Test void anInterruptedClusterReinstallWithoutAVerifiedStopIsNeverRegistered() throws Exception {
+        // The guests still run: Voyemu does not confirm the stop, no stop is sent and nothing is registered.
+        var live = new Reinstall("reinstall-live", RETAINED, true, "first", true);
+        live.rebuild(REBUILT);
+        byte[] owner = Files.readAllBytes(live.owner);
+        var running = assertThrows(IOException.class, () -> register(live));
+        assertTrue(running.getMessage().contains("retained session is still live"), running.getMessage());
+        assertEquals(0, live.stops());
+        assertFalse(Files.exists(live.work.resolve("retirement.json")));
+        assertArrayEquals(owner, Files.readAllBytes(live.owner));
+
+        // The stop receipt does not verify the cleanup.
+        var unverified = new Reinstall("reinstall-unverified", RETAINED, true, "first", true);
+        unverified.voyemu.stopped = true;
+        unverified.voyemu.verifiedCleanup = false;
+        unverified.rebuild(REBUILT);
+        byte[] retainedOwner = Files.readAllBytes(unverified.owner);
+        var cleanup = assertThrows(IOException.class, () -> register(unverified));
+        assertTrue(cleanup.getMessage().contains("cleanup unverified"), cleanup.getMessage());
+        assertEquals(1, unverified.stops());
+        assertFalse(Files.exists(unverified.work.resolve("retirement.json")));
+        assertArrayEquals(retainedOwner, Files.readAllBytes(unverified.owner));
+    }
+
+    @Test void anotherInstallPhaseIsNeverRegisteredAsAnInterruptedClusterReinstall() throws Exception {
+        for (String phase : new String[] {"second", "reinstall", "after-settings"}) {
+            var foreign = new Reinstall("reinstall-" + phase, RETAINED, true, phase, true);
+            foreign.voyemu.stopped = true;
+            foreign.rebuild(REBUILT);
+            byte[] operation = Files.readAllBytes(foreign.operation);
+            byte[] owner = Files.readAllBytes(foreign.owner);
+            registering(foreign, run -> {
+                assertFalse(run.retainsInterruptedReinstall(), phase);
+                assertFalse(run.retainsRuntimeFault(), phase);
+                var stopped = OwnedSession.verifyStoppedForRetirement(foreign.voyemu.client(), "profile",
+                        foreign.machine, foreign.work.resolve("session"));
+                var failure = assertThrows(IOException.class, () -> run.retireRebuiltRuntime(stopped));
+                assertTrue(failure.getMessage().contains(
+                        "replacement requires the unresolved installer runtime fault or the interrupted cluster reinstall"),
+                        failure.getMessage());
+                return null;
+            });
+            assertFalse(Files.exists(foreign.work.resolve("retirement.json")), phase);
+            assertArrayEquals(operation, Files.readAllBytes(foreign.operation));
+            assertArrayEquals(owner, Files.readAllBytes(foreign.owner));
+            assertEquals("unknown", RunFiles.read(foreign.operation).get("state").getAsString(), phase);
+        }
+    }
+
+    @Test void theFirstInstallOfALaneKeepsTheStopRegistrationInsteadOfAReplacement() throws Exception {
+        var first = new Reinstall("reinstall-first", RETAINED, true, "first", false);
+        first.voyemu.stopped = true;
+        Path retirement = registering(first, run -> {
+            assertEquals("operations/000001/operation.json",
+                    first.work.relativize(run.pending().receiptPath()).toString());
+            assertFalse(run.retainsInterruptedReinstall());
+            return run.importExistingStop(OwnedSession.verifyStoppedForRetirement(first.voyemu.client(), "profile",
+                    first.machine, first.work.resolve("session")));
+        });
+        JsonObject disposition = RunFiles.read(retirement);
+        assertTrue(disposition.has("stop"), "the first install of a lane is registered by its verified stop alone");
+        assertFalse(disposition.has("replacement"));
+        assertEquals("retired-failed", RunFiles.read(first.owner).get("state").getAsString());
+        assertEquals("unknown", RunFiles.read(first.operation).get("state").getAsString());
+    }
+
+    @Test void contradictedInterruptedClusterReinstallEvidenceNeverRegisters() throws Exception {
+        for (String gap : new String[] {"case", "diagnostic", "another case", "lane session", "lane manifest",
+                "exit", "attempt", "binding", "prior boot", "log"}) {
+            var fault = new Reinstall("reinstall-" + gap.replace(' ', '-'), RETAINED, true, "first", true);
+            fault.voyemu.stopped = true;
+            fault.rebuild(REBUILT);
+            switch (gap) {
+                case "case" -> fault.writeReport(false, REINSTALL_CASE, REINSTALL_DIAGNOSTIC);
+                case "diagnostic" -> fault.writeReport(true, REINSTALL_CASE,
+                        "installer reported terminal failure: " + OTHER_FAILURE);
+                case "another case" -> fault.writeReport(true, EARLIER_CASE, REINSTALL_DIAGNOSTIC);
+                case "lane session" -> {
+                    JsonObject report = RunFiles.read(fault.report);
+                    report.getAsJsonObject("lanes").getAsJsonObject("installer").addProperty("session", "e".repeat(32));
+                    RunFiles.write(fault.report, report);
+                }
+                case "lane manifest" -> {
+                    JsonObject report = RunFiles.read(fault.report);
+                    report.addProperty("manifest", "b".repeat(64));
+                    RunFiles.write(fault.report, report);
+                }
+                case "exit" -> fault.writeExit(0, REINSTALL_DIAGNOSTIC);
+                case "attempt" -> fault.writeExit(1, "installer reported terminal failure: " + OTHER_FAILURE);
+                case "binding" -> {
+                    fault.writeExit(1, "installer reported terminal failure: " + OTHER_FAILURE);
+                    fault.writeLog(OTHER_FAILURE);
+                }
+                case "prior boot" -> fault.writePriorBoot("22345678-1234-1234-1234-123456789abc");
+                case "log" -> Files.writeString(fault.observations.resolve("cli-11.err"), "");
+                default -> throw new AssertionError(gap);
+            }
+            byte[] owner = Files.readAllBytes(fault.owner);
+            var failure = assertThrows(IOException.class, () -> register(fault), gap);
+            assertTrue(failure.getMessage().contains(switch (gap) {
+                case "case", "diagnostic" -> "matching failed interrupted cluster reinstall case not found";
+                case "another case" -> "another installer case reported the interrupted cluster reinstall";
+                case "lane session", "lane manifest" -> "does not match the retained failed installer lane";
+                case "binding" -> "retained installer attempt reported another terminal failure";
+                default -> "interrupted cluster reinstall has no proved original installer attempt";
+            }), failure.getMessage());
+            assertFalse(Files.exists(fault.work.resolve("retirement.json")), gap);
+            assertEquals(0, fault.stops(), "the evidence is checked before Voyemu is asked to confirm a stop: " + gap);
+            assertArrayEquals(owner, Files.readAllBytes(fault.owner), gap);
+            assertEquals("unknown", RunFiles.read(fault.operation).get("state").getAsString(), gap);
+        }
+    }
+
+    /** The operator stops the retained session through Voyemu, outside the journal of the runner. */
+    private static void operatorStop(Reinstall reinstall, String request) throws Exception {
+        JsonObject stop = RunFiles.parse("{\"schema\":1,\"op\":\"session.stop\",\"profile\":\"profile\","
+                + "\"request_id\":\"" + request + "\"}");
+        stop.add("session", RunFiles.read(reinstall.work.resolve("session/owned-session.json")).deepCopy());
+        assertEquals(0, reinstall.voyemu.execute(stop.toString(), Duration.ofSeconds(5)).exitCode().intValue());
+    }
+
+    private static List<String> strings(JsonArray values) {
+        List<String> strings = new ArrayList<>();
+        values.forEach(value -> strings.add(value.getAsString()));
+        return strings;
     }
 }
