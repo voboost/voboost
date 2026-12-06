@@ -5,7 +5,7 @@ channel = "beta"
 [repositories]
 app = "f0b8e81a40660b7018b179dc6dad0fab86f41b57"
 agents = "7d47f3834763213a98d3f786a068e63be1b14089"
-inject = "7b9af08d5531be6f9041783e98fe8c97b1fe4141"
+inject = "b9365e2b2ddb3c496c5b5f6136b75f0207104ce0"
 installer = "2fbab88a330e50ae648f4f85bd2257121648fb76"
 logo = "1be9b2fd03966ccf00f883d18a4e34b383c15942"
 
