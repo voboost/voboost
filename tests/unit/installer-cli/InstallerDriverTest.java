@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import ru.voboost.tests.RunFiles;
 
 class InstallerDriverTest {
     @Test void normalUninstallCanFinishThePackagedInstallerReconnectWindow() {
@@ -889,7 +890,99 @@ class InstallerDriverTest {
         }
     }
 
+    @Test void walksTheOemMenuUntilTheVoboostRowIsOnScreenBeforeTappingIt(@TempDir Path directory) throws Exception {
+        // Run 0000003y: 31 cases re-read the appended entry below the fold of the left menu for 30 s each --
+        // visible by its own flags, clip height 0, refused by the input API -- without one walk of the menu.
+        // Reachable is a resolved tap target, never "visible": the menu is walked until the target resolves.
+        try (var harness = new SettingsHarness(directory, 0, Observer.READ, new SettingsScene())) {
+            Path evidence = harness.driver.verifySettingsTab();
+            JsonObject tree = RunFiles.read(evidence);
+            assertEquals(harness.boot, tree.get("boot_id").getAsString());
+            assertTrue(ru.voboost.voyemu.UiEvidence.visibleText(ru.voboost.voyemu.UiEvidence.surface(tree, "primary"),
+                    "com.qinggan.app.setting", "Voboost version"), "the tab proof carries the version heading");
+            assertEquals(List.of("launch:com.qinggan.app.setting", "scroll", "tap"), harness.scene.inputs,
+                    "one observed walk of the menu, then the tap: no tap is ever aimed at the clipped row");
+            JsonObject tapped = harness.scene.taps.get(0).getAsJsonObject("expected").getAsJsonObject("target");
+            assertEquals("Voboost", tapped.get("text").getAsString());
+            assertEquals(590, tapped.getAsJsonObject("clipped_bounds").get("y").getAsInt(), "the tapped row is inside the 720 px screen");
+        }
+    }
+
     private enum Observer { READ, HANG, PENDING }
+
+    /**
+     * The OEM Setting scene of run 0000003y on a fake attached-tree observer: the appended Voboost entry is the
+     * last row of the left menu and starts below the fold (visible by its own flags, {@code actionable_candidate}
+     * false, clip height 0 at y=1170 of the 720 px screen). One observed walk of the menu brings it into the
+     * viewport; the tap on it opens the tab, whose version heading then leads the content pane.
+     */
+    private static final class SettingsScene {
+        static final String OWNER = "com.qinggan.app.setting";
+        /** Every input the driver dispatched, in order. */
+        final List<String> inputs = new java.util.ArrayList<>();
+        final List<JsonObject> taps = new java.util.ArrayList<>();
+        int walks;
+
+        boolean handles(String operation) {
+            return List.of("multimedia.launch", "input.gesture", "input.tap").contains(operation);
+        }
+        JsonObject apply(JsonObject call) {
+            switch (call.get("op").getAsString()) {
+                case "multimedia.launch" -> inputs.add("launch:" + call.get("package").getAsString());
+                case "input.gesture" -> {
+                    JsonObject target = call.getAsJsonObject("expected").getAsJsonObject("target");
+                    if (!"scroll".equals(call.get("intent").getAsString()) || !OWNER.equals(target.get("package").getAsString())
+                            || !"android.widget.ScrollView".equals(target.get("class").getAsString()))
+                        throw new AssertionError("not an observed walk of the OEM menu: " + call);
+                    inputs.add("scroll"); ++walks;
+                }
+                default -> { inputs.add("tap"); taps.add(call); }
+            }
+            return new JsonObject();
+        }
+        void populate(JsonObject slot) throws IOException {
+            slot.addProperty("width", 1920); slot.addProperty("height", 720);
+            slot.add("windows", RunFiles.parse("""
+                {"values":[{"id":"window","type":1,"layer":3,"bounds":{"x":0,"y":0,"width":1920,"height":720},
+                           "title":"Setting","package":"%s"}]}
+                """.formatted(OWNER)).getAsJsonArray("values"));
+            JsonArray nodes = new JsonArray();
+            nodes.add(node("28", "27", "android.widget.ScrollView", ":id/layout_menu_setting_left", "", true, 175, 0, 268, 720));
+            nodes.add(node("27", "", "android.widget.RelativeLayout", ":id/content_main_left_menu_layout", "", false, 175, 0, 268, 720));
+            nodes.add(node("29", "28", "android.widget.LinearLayout", ":id/content_main_left_menu", "", false, 175, 0, 268, 720));
+            nodes.add(node("30", "29", "android.widget.RadioGroup", ":id/menu_radio_group", "", false, 175, 0, 268, 720));
+            JsonObject row = node("39", "30", "android.widget.RadioButton", "", "Voboost", false, 175, 1170, 268, 100);
+            row.addProperty("clickable", true);
+            if (walks > 0) { // walked into the menu viewport, and the input API accepts it
+                row.add("bounds", bounds(175, 590, 268, 100)); row.add("clipped_bounds", bounds(175, 590, 268, 100));
+                row.addProperty("actionable_candidate", true);
+            } else { // below the fold: its own flags say visible, its clip is empty
+                row.add("bounds", bounds(175, 1170, 268, 100)); row.add("clipped_bounds", bounds(175, 1170, 268, 0));
+                row.addProperty("actionable_candidate", false);
+            }
+            nodes.add(row);
+            nodes.add(node("45", "44", "android.widget.ScrollView", "", "", true, 485, 50, 1380, 670));
+            nodes.add(node("44", "", "android.widget.LinearLayout", ":id/main_contentView", "", false, 485, 50, 1380, 670));
+            if (!taps.isEmpty()) nodes.add(node("60", "44", "android.widget.TextView", ":id/tv_header_title", "Voboost version",
+                    false, 485, 60, 1380, 60));
+            slot.add("nodes", nodes);
+        }
+        private static JsonObject node(String id, String parent, String clazz, String resource, String text, boolean scrollable,
+                int x, int y, int width, int height) {
+            JsonObject node = new JsonObject();
+            node.addProperty("id", id); node.addProperty("parent", parent); node.addProperty("window_id", "window");
+            node.addProperty("resource_id", OWNER + resource); node.addProperty("package", OWNER); node.addProperty("class", clazz);
+            node.addProperty("text", text); node.addProperty("visible", true); node.addProperty("enabled", true);
+            node.addProperty("clickable", false); node.addProperty("scrollable", scrollable);
+            node.add("bounds", bounds(x, y, width, height)); node.add("clipped_bounds", bounds(x, y, width, height));
+            return node;
+        }
+        private static JsonObject bounds(int x, int y, int width, int height) {
+            JsonObject bounds = new JsonObject();
+            bounds.addProperty("x", x); bounds.addProperty("y", y); bounds.addProperty("width", width); bounds.addProperty("height", height);
+            return bounds;
+        }
+    }
 
     /** A real driver over a fake attached-tree observer whose one read costs {@code readMs}. */
     private static final class SettingsHarness implements AutoCloseable {
@@ -898,16 +991,32 @@ class InstallerDriverTest {
         final List<Duration> waits = new java.util.ArrayList<>();
         final InstallerDriver driver;
         private final ru.voboost.voyemu.OwnedSession owned;
+        private final SettingsScene scene;
 
         SettingsHarness(Path directory, int readMs, Observer observer) throws Exception {
+            this(directory, readMs, observer, null);
+        }
+
+        /** With a scene, {@code boot-observation} is answered by a fixture installer executable as well. */
+        SettingsHarness(Path directory, int readMs, Observer observer, SettingsScene scene) throws Exception {
+            this.scene = scene;
             String profile = "profile", sessionId = "a".repeat(32), owner = "b".repeat(32);
             Path machine = Files.createDirectory(directory.resolve("machine")).toRealPath();
             Files.writeString(machine.resolve("runtime.json"),
                     "{\"kind\":\"portable-guest-runtime\",\"profile\":\"profile\"}");
+            Path binary = directory.resolve("installer-fixture");
+            if (scene != null) {
+                Path response = directory.resolve("boot-observation.json");
+                Files.writeString(response, "{\"schemaVersion\":1,\"serial\":\"emulator-5554\",\"body\":"
+                        + "\"bootCompleted=1\\nbootId=" + boot + "\\nenforcing=Enforcing\\noperation:\\n\"}\n");
+                Files.writeString(binary, "#!/bin/sh\ncat '" + response + "'\n");
+                assertTrue(binary.toFile().setExecutable(true));
+            }
             var observations = new AtomicInteger();
             var client = new ru.voboost.voyemu.VoyemuClient((request, timeout) -> {
                 JsonObject call = json(request);
                 String operation = call.get("op").getAsString();
+                if (scene != null && scene.handles(operation)) return reply(call, scene.apply(call));
                 if (!"session.ui".equals(operation)) return reply(call, switch (operation) {
                     case "info" -> json("{\"api\":\"voyemu.test\",\"schema\":1}");
                     case "profile.get" -> json("{\"id\":\"profile\"}");
@@ -945,19 +1054,22 @@ class InstallerDriverTest {
                 }
                 // A read issued with less than it needs ends like a process killed at the transport wait.
                 if (call.get("timeout_ms").getAsInt() < readMs) return new ru.voboost.voyemu.VoyemuClient.ProcessResult(null, true, "", "");
-                return reply(call, json("""
+                JsonObject result = json("""
                         {"format":"voyemu.session.ui.v1","profile":"profile","session_id":"%s","atomic_ui_state":false,
                          "cluster":null,"complete":true,"status":"ready","multimedia":[
                           {"screen":"primary","status":"ok","complete":true,"source":"android.ui","nodes":[],"windows":[],
                            "boot_id":"%s","android_pid":100,"observer_pid":112,"source_instance":"observer-1","revision":"r1",
                            "observation_id":"observation-%d"},null]}
-                        """.formatted(sessionId, boot, observations.incrementAndGet())));
+                        """.formatted(sessionId, boot, observations.incrementAndGet()));
+                if (scene != null) scene.populate(result.getAsJsonArray("multimedia").get(0).getAsJsonObject());
+                return reply(call, result);
             });
             owned = ru.voboost.voyemu.OwnedSession.start(client, profile, machine,
                     ru.voboost.tests.RunFiles.directory(directory.resolve("session")), false);
-            driver = new InstallerDriver(directory.resolve("driver"),
+            driver = new InstallerDriver(binary,
                     ru.voboost.tests.RunFiles.directory(directory.resolve("evidence")),
                     client, owned, profile, "manifest", "version", "catalog");
+            if (scene != null) driver.configureEmulatorDriver(binary);
         }
 
         private static ru.voboost.voyemu.VoyemuClient.ProcessResult reply(JsonObject call, JsonObject result) {
