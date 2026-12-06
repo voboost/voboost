@@ -2,7 +2,7 @@
 
 Owner: root case19. This record cites retained OEM source; it is not runtime acceptance or a firmware inventory gate. No APK or source corpus is copied here.
 
-Retained source root: `/Users/vitaly/Yandex.Disk.localized/voyah-source/decompiled/PateoNaviAuto_C53_Release-c0adba8fd784-free-09-chinese-20260106-6.0.3/app/src/main`. The directory identity identifies this evidence only; executable probes never compare its hash or enumerate firmware versions.
+Retained source root: identified in the local corpus index; the directory identity identifies this evidence only; executable probes never compare its hash or enumerate firmware versions.
 
 | Source | Observed contract | Root runtime probe |
 | --- | --- | --- |
