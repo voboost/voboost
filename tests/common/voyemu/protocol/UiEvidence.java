@@ -109,6 +109,12 @@ public final class UiEvidence {
         return false;
     }
 
+    /**
+     * The observed clickable ancestor of a visible label, for a tap. {@code visible} is the view's own flag,
+     * not its place on the screen: a row composed below the fold of its ScrollView is reported visible with an
+     * empty clip (run 0000003y: the appended Voboost entry, clip height 0 at y=1170 of a 720 px screen) and
+     * cannot be tapped, so a declared clip that is empty or outside the observed screen is not an action.
+     */
     public static String actionForText(JsonObject surface, String owner, String expected) throws IOException {
         JsonObject selected = null;
         for (JsonElement element : surface.getAsJsonArray("nodes")) {
@@ -126,6 +132,7 @@ public final class UiEvidence {
                     || !window.equals(text(selected, "window_id")))
                 throw new IOException("control ancestor identity or visibility differs");
             if (!yes(selected, "visible") || !yes(selected, "enabled")) throw new Unavailable("control ancestor is not ready");
+            if (!onScreen(surface, selected)) throw new Unavailable("control is clipped off the screen");
             if (yes(selected, "clickable")) return id;
             String parent = text(selected, "parent"); JsonObject found = null;
             for (JsonElement element : surface.getAsJsonArray("nodes")) {
@@ -138,6 +145,28 @@ public final class UiEvidence {
             if (found == null) throw new Unavailable("no observed actionable control ancestor");
             selected = found;
         }
+    }
+    /**
+     * Whether the node's declared clip is a non-empty area inside the observed screen. Geometry an observation
+     * does not declare is not judged here -- readers of surfaces that carry none keep their relation -- while a
+     * declared clip that is malformed, empty or beyond the screen bounds never supplies input authority.
+     */
+    private static boolean onScreen(JsonObject surface, JsonObject node) {
+        JsonElement clip = node.get("clipped_bounds");
+        if (clip == null) return true;
+        int left = coordinate(clip, "x"), top = coordinate(clip, "y"), width = coordinate(clip, "width"), height = coordinate(clip, "height");
+        if (left < 0 || top < 0 || width < 1 || height < 1) return false;
+        int screenWidth = coordinate(surface.get("width")), screenHeight = coordinate(surface.get("height"));
+        if (screenWidth < 0 || screenHeight < 0) return true;
+        return (long) left + width <= screenWidth && (long) top + height <= screenHeight;
+    }
+    /** A declared non-negative integer of at most nine digits, or -1 when the member is absent or malformed. */
+    private static int coordinate(JsonElement geometry, String key) {
+        return geometry != null && geometry.isJsonObject() ? coordinate(geometry.getAsJsonObject().get(key)) : -1;
+    }
+    private static int coordinate(JsonElement member) {
+        return member != null && member.isJsonPrimitive() && member.getAsJsonPrimitive().isNumber()
+                && member.getAsString().matches("0|[1-9][0-9]{0,8}") ? member.getAsInt() : -1;
     }
     private static String text(JsonObject object, String key) {
         JsonElement value = object.get(key);

@@ -2921,47 +2921,29 @@ public final class InstallerDriver implements InstallMonitor.Observer {
         if (!before.complete() || !before.enforcing()) throw new IOException("Setting requires a ready Enforcing boot");
         owned.launch("com.qinggan.app.setting", before.id(), "primary");
         // The appended Voboost entry is the last row of the OEM menu, so it starts below the fold of
-        // the left menu ScrollView. Walk the menu toward its end with observed gestures until the row
-        // reports itself visible, exactly as a person would. This search owns its own budget: the
-        // version-heading search below must not inherit a spent deadline.
+        // the left menu ScrollView. Walk the menu toward its end with observed gestures until the row is
+        // reachable, exactly as a person would. Reachable is what the input API would accept -- a resolved
+        // settingsTabTarget -- never "visible": the observer reports visible from the view's own flags, so a
+        // row composed below the fold is visible with an empty clip (run 0000003y: clipped height 0 at
+        // y=1170 of a 720 px screen) while UiTarget refuses it, and the 31 cases of that run re-read such a
+        // row for 30 s each without one scroll. This search owns its own budget: the version-heading search
+        // below must not inherit a spent deadline.
         long menuDeadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
-        JsonObject tree = null; String selected = null; int menuScrolls = 0;
-        while (System.nanoTime() < menuDeadline) {
+        JsonObject tree = null; int menuScrolls = 0; boolean reachable = false;
+        while (!reachable && System.nanoTime() < menuDeadline) {
             tree = settingsUi(before.id(), menuDeadline);
-            JsonObject surface = ru.voboost.voyemu.UiEvidence.surface(tree, "primary");
-            if (ru.voboost.voyemu.UiEvidence.visibleText(surface, "com.qinggan.app.setting", "Voboost")) {
-                try {
-                    selected = ru.voboost.voyemu.UiEvidence.actionForText(surface, "com.qinggan.app.setting", "Voboost");
-                    break;
-                } catch (ru.voboost.voyemu.UiEvidence.Unavailable transition) {
-                    // A visible label can precede an enabled row during composition.
-                }
-            } else if (menuScrolls < 8 && menuEntryObserved(surface)) {
-                // The row exists but is outside the menu viewport, so the menu has to be walked toward
-                // its end. Until the row is composed at all there is nothing to walk.
-                // The OEM menu recomposes while it is walked, so an observation taken between the mutation and
-                // the settled scene can be an incomplete surface that UiEvidence.surface() legitimately admits
-                // (status partial) while UiTarget demands a complete one (13q: UiTarget.select refused with
-                // "UI input coverage is incomplete or unsupported for this target" at settingsMenuScrollTarget
-                // after the Voboost row had been observed but was outside the viewport). That refusal happens
-                // while the scroll handle is resolved, before any gesture is dispatched, so the next bounded
-                // iteration re-reads and re-resolves; a refusal does not consume a scroll, so menuScrolls still
-                // counts only completed gestures. Only a correlated not_started dispatch can be reselected;
-                // unknown outcomes still escape without sending another gesture.
-                ru.voboost.voyemu.UiTarget menuScroll=null;
-                try {menuScroll=settingsMenuScrollTarget(tree);}
-                catch(IOException unresolvedMenuScroll) { /* No gesture has been dispatched yet. */ }
-                if(menuScroll!=null) {
-                    try {owned.scrollSettings(menuScroll); ++menuScrolls;}
-                    catch(OwnedSession.NotStarted transition) { /* Proved not executed; re-read and select a fresh target. */ }
-                }
-            }
+            reachable = settingsTabTarget(tree, profile, owned.session()) != null;
+            if (reachable) break;
+            // Until the row is composed at all there is nothing to walk.
+            if (menuScrolls < 8 && menuEntryObserved(UiEvidence.surface(tree, "primary"))
+                    && scrollSettingsMenu(tree)) ++menuScrolls;
             Thread.sleep(100);
         }
-        if (selected == null) throw new IOException("Voboost tab not observed in OEM Setting");
+        if (!reachable) throw new IOException("Voboost tab not observed in OEM Setting");
         // The row is re-resolved from the newest observation on every attempt: the OEM menu recomposes
         // while it is walked, and the tap API refuses a target whose node is no longer live
-        // (TEST_INPUT_BLOCKED/target_missing, surfaced as a proved not-executed NotStarted).
+        // (TEST_INPUT_BLOCKED/target_missing, surfaced as a proved not-executed NotStarted). A recomposition
+        // that left the row below the fold again is walked back into view the same bounded way.
         long tapDeadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
         boolean tapped = false;
         while (!tapped && System.nanoTime() < tapDeadline) {
@@ -2974,7 +2956,8 @@ public final class InstallerDriver implements InstallMonitor.Observer {
                 } catch (OwnedSession.NotStarted proved) {
                     // Only a correlated not_started reply reaches here: the tap did not execute.
                 }
-            }
+            } else if (menuScrolls < 8 && menuEntryObserved(UiEvidence.surface(tree, "primary"))
+                    && scrollSettingsMenu(tree)) ++menuScrolls;
             Thread.sleep(100);
             tree = settingsUi(before.id(), tapDeadline);
         }
@@ -3005,6 +2988,29 @@ public final class InstallerDriver implements InstallMonitor.Observer {
             Thread.sleep(100);
         }
         throw new IOException("OEM Setting did not show the current Voboost version heading");
+    }
+
+    /**
+     * One observed gesture of the OEM left menu toward its end, located through the appended Voboost entry;
+     * false when no gesture was dispatched.
+     *
+     * <p>The OEM menu recomposes while it is walked, so an observation taken between the mutation and
+     * the settled scene can be an incomplete surface that UiEvidence.surface() legitimately admits
+     * (status partial) while UiTarget demands a complete one (13q: UiTarget.select refused with
+     * "UI input coverage is incomplete or unsupported for this target" at settingsMenuScrollTarget
+     * after the Voboost row had been observed but was outside the viewport). That refusal happens
+     * while the scroll handle is resolved, before any gesture is dispatched, so the next bounded
+     * iteration re-reads and re-resolves; a refusal does not consume a scroll, so the caller's counter still
+     * counts only completed gestures. Only a correlated not_started dispatch can be reselected;
+     * unknown outcomes still escape without sending another gesture.
+     */
+    private boolean scrollSettingsMenu(JsonObject tree) throws Exception {
+        UiTarget menuScroll = null;
+        try { menuScroll = settingsMenuScrollTarget(tree); }
+        catch (IOException unresolvedMenuScroll) { /* No gesture has been dispatched yet. */ }
+        if (menuScroll == null) return false;
+        try { owned.scrollSettings(menuScroll); return true; }
+        catch (OwnedSession.NotStarted transition) { return false; } // Proved not executed; re-read and select a fresh target.
     }
 
     /**

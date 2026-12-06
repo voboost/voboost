@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import java.io.IOException;
 import org.junit.jupiter.api.Test;
 import ru.voboost.tests.RunFiles;
+import ru.voboost.voyemu.UiEvidence;
 import ru.voboost.voyemu.VoyemuClient;
 
 /**
@@ -126,5 +127,56 @@ class InstallerDriverSettingsScrollTest {
 
         screen.getAsJsonArray("nodes").add(screen.getAsJsonArray("nodes").get(0).deepCopy());
         assertThrows(IOException.class, () -> InstallerDriver.settingsTabTarget(tree, "profile", session));
+    }
+
+    /**
+     * Run 0000003y, 856 readings: the appended entry composed below the fold of the left menu -- {@code visible},
+     * {@code enabled}, {@code clickable} by its own flags, {@code actionable_candidate=false}, clip height 0 at
+     * y=1170 of the 720 px screen. The observer's {@code visible} is not a place on the screen, so only the tap
+     * target decides whether the row is reachable.
+     */
+    private static JsonObject settingsTabTree(String clip, boolean actionable) throws IOException {
+        return RunFiles.parse("""
+            {"format":"voyemu.ui.v1","profile":"profile","session_id":"%s",
+             "boot_id":"boot","source_instance":"source","revision":"1","screens":[{
+              "screen":"primary","status":"ok","complete":true,"width":1920,"height":720,
+              "windows":[{"id":"window","type":1,"layer":3,"bounds":{"x":0,"y":0,"width":1920,"height":720},
+                          "title":"Setting","package":"com.qinggan.app.setting"}],
+              "nodes":[
+               {"id":"28","parent":"27","window_id":"window","resource_id":"com.qinggan.app.setting:id/layout_menu_setting_left",
+                "package":"com.qinggan.app.setting","class":"android.widget.ScrollView","text":"","visible":true,"enabled":true,
+                "clickable":false,"scrollable":true,"actionable_candidate":true,
+                "bounds":{"x":175,"y":0,"width":268,"height":720},"clipped_bounds":{"x":175,"y":0,"width":268,"height":720}},
+               {"id":"27","parent":"","window_id":"window","resource_id":"com.qinggan.app.setting:id/content_main_left_menu_layout",
+                "package":"com.qinggan.app.setting","class":"android.widget.RelativeLayout","text":"","visible":true,"enabled":true,
+                "clickable":false,"scrollable":false,
+                "bounds":{"x":175,"y":0,"width":268,"height":720},"clipped_bounds":{"x":175,"y":0,"width":268,"height":720}},
+               {"id":"30","parent":"29","window_id":"window","resource_id":"com.qinggan.app.setting:id/menu_radio_group",
+                "package":"com.qinggan.app.setting","class":"android.widget.RadioGroup","text":"","visible":true,"enabled":true,
+                "clickable":false,"scrollable":false,
+                "bounds":{"x":175,"y":0,"width":268,"height":720},"clipped_bounds":{"x":175,"y":0,"width":268,"height":720}},
+               {"id":"29","parent":"28","window_id":"window","resource_id":"com.qinggan.app.setting:id/content_main_left_menu",
+                "package":"com.qinggan.app.setting","class":"android.widget.LinearLayout","text":"","visible":true,"enabled":true,
+                "clickable":false,"scrollable":false,
+                "bounds":{"x":175,"y":0,"width":268,"height":720},"clipped_bounds":{"x":175,"y":0,"width":268,"height":720}},
+               {"id":"39","parent":"30","window_id":"window","package":"com.qinggan.app.setting","class":"android.widget.RadioButton",
+                "resource_id":"","text":"Voboost","visible":true,"enabled":true,"clickable":true,"scrollable":false,
+                "actionable_candidate":ACTIONABLE,
+                "bounds":{"x":175,"y":1170,"width":268,"height":100},"clipped_bounds":CLIP}]}]}
+            """.formatted(VoyemuClient.Session.attached("a".repeat(32)).id())
+                .replace("ACTIONABLE", Boolean.toString(actionable)).replace("CLIP", clip));
+    }
+
+    @Test void aVoboostRowBelowTheFoldHasNoTapTargetThoughItsWalkHandleIsObserved() throws Exception {
+        var session = VoyemuClient.Session.attached("a".repeat(32));
+        JsonObject below = settingsTabTree("{\"x\":175,\"y\":1170,\"width\":268,\"height\":0}", false);
+        JsonObject surface = UiEvidence.surface(below, "primary");
+        assertTrue(UiEvidence.visibleText(surface, "com.qinggan.app.setting", "Voboost"), "The former criterion: the view's own visibility only");
+        assertEquals("28", InstallerDriver.menuScrollNodeId(surface), "The menu to walk is still located through the clipped entry");
+        assertNull(InstallerDriver.settingsTabTarget(below, "profile", session));
+        // Inside the screen by its clip but still refused by the observer: not reachable either.
+        assertNull(InstallerDriver.settingsTabTarget(settingsTabTree("{\"x\":175,\"y\":590,\"width\":268,\"height\":100}", false), "profile", session));
+        // Walked into the viewport and accepted by the input API.
+        assertNotNull(InstallerDriver.settingsTabTarget(settingsTabTree("{\"x\":175,\"y\":590,\"width\":268,\"height\":100}", true), "profile", session));
     }
 }
