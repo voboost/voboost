@@ -25,6 +25,17 @@ public final class ProductRun implements AutoCloseable {
     /** The only case that opens {@link #RUNTIME_FAULT}. */
     static final String RUNTIME_FAULT_CASE =
             "ru.voboost.tests.installer.cli.InstallerCliLifecycleTest.reinstallsSignedProductAfterBoundedInjectionFailure";
+    /**
+     * The only case whose unknown install in the middle of an installer lane is registered as a replaced machine
+     * instance: the head unit kept installing the instrument cluster and the installer gave up waiting for it.
+     */
+    static final String INTERRUPTED_REINSTALL_CASE =
+            "ru.voboost.tests.installer.cli.InstallerCliLifecycleTest.reinstallsAfterInterruptedClusterRemoval";
+    /** The only installer diagnostic of {@link #INTERRUPTED_REINSTALL_CASE}; the guest outcome stays unresolved. */
+    static final String INTERRUPTED_REINSTALL_DIAGNOSTIC = "installer reported terminal failure: Install failed: "
+            + "The head unit is still installing the instrument cluster. Rerun Install to check its progress.";
+    private static final String REPLACEMENT_SCOPE =
+            "replacement requires the unresolved installer runtime fault or the interrupted cluster reinstall";
     private static final Set<String> RETAINED_OWNER_STATES = Set.of(
             "starting", "ready", "operation", StockFixtureQualification.RETIRED);
     private static final Set<String> OWNER_IDENTITY_FIELDS = Set.of("schemaVersion", "runId", "machine", "work");
@@ -347,8 +358,7 @@ public final class ProductRun implements AutoCloseable {
             throw new IOException("retirement requires an unknown install or its unknown cleanup");
         }
         JsonObject input = active.input();
-        boolean initial = active.kind() == Kind.INSTALL && new JsonPrimitive("first").equals(input.get("phase"))
-                && (sequence == 1 || followsVerifiedPreparationRemoval(input));
+        boolean initial = initialInstall(input);
         boolean startup = isStoppedStartupRejection();
         if (!initial && !startup && (!failedInstallHistory || active.kind() != Kind.UNINSTALL
                 || !new JsonPrimitive("failed-install-cleanup").equals(input.get("phase")))) {
@@ -490,27 +500,34 @@ public final class ProductRun implements AutoCloseable {
         if (!retirementOnly || active == null || !active.recovered || active.kind() != Kind.CONFIGURE
                 || !new JsonPrimitive("unknown").equals(active.value.get("state"))
                 || !new JsonPrimitive(RUNTIME_FAULT).equals(active.input().get("phase"))) return false;
-        requireFailedRuntimeFaultReport();
+        requireFailedInstallerReport(RUNTIME_FAULT_CASE, null);
         return true;
     }
 
     /**
-     * Registers the failed installer runtime fault after the machine at the same canonical path became another
-     * Voyemu instance. The retained session must be stopped with a verified Voyemu stop receipt, and the manifest
-     * digest of its start receipt must differ from the digest of the manifest now at the path. A changed digest
-     * is no proof of a rebuild by itself: the stock qualification of the next run still has to observe both guests
-     * stock before the owner is replaced. The operation keeps its unknown outcome.
+     * True when the retained unknown operation is the install of {@link #INTERRUPTED_REINSTALL_CASE} in the middle of
+     * an installer lane. Like the runtime fault it is registered only for another machine instance, so its failed
+     * report and the original installer attempt must state that exact terminal failure first. The first install of a
+     * lane stays with {@link #importExistingStop}.
+     */
+    public synchronized boolean retainsInterruptedReinstall() throws IOException {
+        if (closed || !retirementOnly || !interruptedReinstallRetained()) return false;
+        interruptedReinstallEvidence(new JsonArray());
+        return true;
+    }
+
+    /**
+     * Registers a fault that only a replaced machine instance retires — the installer runtime fault or the
+     * interrupted cluster reinstall — after the machine at the same canonical path became another Voyemu instance.
+     * The retained session must be stopped with a verified Voyemu stop receipt, and the manifest digest of its start
+     * receipt must differ from the digest of the manifest now at the path. A changed digest is no proof of a rebuild
+     * by itself: the stock qualification of the next run still has to observe both guests stock before the owner is
+     * replaced. The operation keeps its unknown outcome.
      */
     public synchronized Path retireRebuiltRuntime(OwnedSession stopped) throws IOException {
-        if (closed || !retirementOnly || active == null || !active.recovered || active.kind() != Kind.CONFIGURE
-                || !new JsonPrimitive("unknown").equals(active.value.get("state"))
-                || !new JsonPrimitive(RUNTIME_FAULT).equals(active.input().get("phase"))
-                || Files.exists(work.resolve("gui-owner.json"), LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("replacement requires the unresolved installer runtime fault");
-        }
+        ReplacedFault fault = requireReplacedFault();
         Path machine = Path.of(record.get("machine").getAsString());
         JsonElement session = active.value.get("sessionId");
-        Path reportFile = requireFailedRuntimeFaultReport();
         JsonObject stop = stopped.retainedStopProof(machine, work.resolve("session"));
         if (!session.equals(stop.get("session_id"))) throw new IOException("replacement stop belongs to another session");
         String retained = stopped.machineManifestSha256();
@@ -535,18 +552,10 @@ public final class ProductRun implements AutoCloseable {
         replacement.add("previousSessionId", session);
         replacement.addProperty("previousManifestSha256", retained);
         replacement.addProperty("manifestSha256", current.manifestSha256());
-        var diagnostics = new JsonArray();
-        diagnostics.add(work.relativize(active.path).toString());
-        if (active.input().has("process")) {
-            JsonObject process = active.input().getAsJsonObject("process");
-            for (String key : java.util.List.of("stdout", "stderr")) {
-                diagnostics.add(work.relativize(evidence(process.get(key).getAsString())).toString());
-            }
-        }
         var disposition = retirementDisposition();
-        disposition.addProperty("report", reportFile.toString());
+        disposition.addProperty("report", fault.report().toString());
         disposition.add("replacement", replacement);
-        disposition.add("diagnostics", diagnostics);
+        disposition.add("diagnostics", fault.diagnostics());
         Path file = work.resolve("retirement.json");
         return Files.exists(file, LinkOption.NOFOLLOW_LINKS)
                 ? refreshRuntimeReplacement(file, disposition) : writeRetirement(disposition);
@@ -576,7 +585,69 @@ public final class ProductRun implements AutoCloseable {
         return file;
     }
 
-    private Path requireFailedRuntimeFaultReport() throws IOException {
+    /** The failed check report and the retained evidence of the fault the active unknown operation is. */
+    private record ReplacedFault(Path report, JsonArray diagnostics) {}
+
+    /** The retained unknown operation must be one of the faults that only a replaced machine instance retires. */
+    private ReplacedFault requireReplacedFault() throws IOException {
+        if (closed || !retirementOnly || active == null || !active.recovered
+                || !new JsonPrimitive("unknown").equals(active.value.get("state"))
+                || Files.exists(work.resolve("gui-owner.json"), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException(REPLACEMENT_SCOPE);
+        }
+        var diagnostics = new JsonArray();
+        diagnostics.add(work.relativize(active.path).toString());
+        if (active.kind() == Kind.CONFIGURE && new JsonPrimitive(RUNTIME_FAULT).equals(active.input().get("phase"))) {
+            if (active.input().has("process")) {
+                JsonObject process = active.input().getAsJsonObject("process");
+                for (String key : java.util.List.of("stdout", "stderr")) {
+                    diagnostics.add(work.relativize(evidence(process.get(key).getAsString())).toString());
+                }
+            }
+            return new ReplacedFault(requireFailedInstallerReport(RUNTIME_FAULT_CASE, null), diagnostics);
+        }
+        if (interruptedReinstallRetained()) {
+            return new ReplacedFault(interruptedReinstallEvidence(diagnostics), diagnostics);
+        }
+        throw new IOException(REPLACEMENT_SCOPE);
+    }
+
+    /** The retained unknown install is the interrupted cluster reinstall only in the middle of its installer lane. */
+    private boolean interruptedReinstallRetained() throws IOException {
+        if (active == null || !active.recovered || active.kind() != Kind.INSTALL
+                || !new JsonPrimitive("unknown").equals(active.value.get("state"))) return false;
+        JsonObject input = active.input();
+        return new JsonPrimitive("first").equals(input.get("phase")) && !initialInstall(input);
+    }
+
+    /**
+     * Binds the retained operation to its failed case without replaying anything: the report must name
+     * {@link #INTERRUPTED_REINSTALL_CASE} as the only installer case that reported that terminal failure, and the
+     * original installer attempt — packaged command, empty stdout, exit receipt, ordered timing and prior boot
+     * observation — must state the same failure. Nothing is concluded about the guest.
+     */
+    private Path interruptedReinstallEvidence(JsonArray diagnostics) throws IOException {
+        Path reportFile = requireFailedInstallerReport(INTERRUPTED_REINSTALL_CASE, INTERRUPTED_REINSTALL_DIAGNOSTIC);
+        ru.voboost.tests.installer.cli.InstallerInstallRejection.FailedAttempt attempt;
+        try {
+            attempt = ru.voboost.tests.installer.cli.InstallerInstallRejection.readFailedAttempt(work,
+                    work.getParent().getParent(), active.input());
+        } catch (IOException | IllegalArgumentException | IllegalStateException | NullPointerException unproved) {
+            throw new IOException("interrupted cluster reinstall has no proved original installer attempt", unproved);
+        }
+        if (!INTERRUPTED_REINSTALL_DIAGNOSTIC.equals(attempt.diagnostic())) {
+            throw new IOException("retained installer attempt reported another terminal failure: " + attempt.diagnostic());
+        }
+        attempt.files().forEach(file -> diagnostics.add(work.relativize(file).toString()));
+        return reportFile;
+    }
+
+    /**
+     * The failed check report of the installer lane that owns the retained operation. The fault case must be the only
+     * failed installer case or, with {@code reportedFailure}, the only failed case that reported that exact diagnostic:
+     * earlier cases of the lane may have failed on their own terminal operations.
+     */
+    private Path requireFailedInstallerReport(String failedCase, String reportedFailure) throws IOException {
         Path lane = work.getParent();
         Path check = lane == null ? null : lane.getParent();
         JsonElement previousSession = active.value.get("sessionId");
@@ -607,14 +678,23 @@ public final class ProductRun implements AutoCloseable {
             int failed = 0;
             for (JsonElement entry : report.getAsJsonArray("cases")) {
                 var test = entry.getAsJsonObject();
-                if (new JsonPrimitive("installer").equals(test.get("role"))
-                        && new JsonPrimitive("failed").equals(test.get("status"))) {
-                    if (!new JsonPrimitive(RUNTIME_FAULT_CASE).equals(test.get("id")))
-                        throw new IOException("another installer case failed in the retained report");
-                    ++failed;
+                if (!new JsonPrimitive("installer").equals(test.get("role"))
+                        || !new JsonPrimitive("failed").equals(test.get("status"))
+                        || reportedFailure != null && !new JsonPrimitive(reportedFailure).equals(test.get("diagnostic"))) {
+                    continue;
                 }
+                if (!new JsonPrimitive(failedCase).equals(test.get("id"))) {
+                    throw new IOException(reportedFailure == null
+                            ? "another installer case failed in the retained report"
+                            : "another installer case reported the interrupted cluster reinstall");
+                }
+                ++failed;
             }
-            if (failed != 1) throw new IOException("matching failed runtime fault case not found");
+            if (failed != 1) {
+                throw new IOException(reportedFailure == null
+                        ? "matching failed runtime fault case not found"
+                        : "matching failed interrupted cluster reinstall case not found");
+            }
         } catch (IllegalStateException | ClassCastException | NullPointerException error) {
             throw new IOException("invalid retained failed installer report", error);
         }
@@ -680,6 +760,12 @@ public final class ProductRun implements AutoCloseable {
         closed = true;
         lease.close();
         return file;
+    }
+
+    /** The first install of a lane: nothing of the product preceded it, or only the verified preparation removal did. */
+    private boolean initialInstall(JsonObject install) throws IOException {
+        return active.kind() == Kind.INSTALL && new JsonPrimitive("first").equals(install.get("phase"))
+                && (sequence == 1 || followsVerifiedPreparationRemoval(install));
     }
 
     private boolean followsVerifiedPreparationRemoval(JsonObject install) throws IOException {

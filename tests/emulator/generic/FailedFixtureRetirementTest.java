@@ -42,17 +42,19 @@ class FailedFixtureRetirementTest {
                 VoyemuClient client = VoyemuClient.process(config.voyemu(), api);
                 Path session = work.resolve("session");
                 String operatorStop = System.getProperty("operatorStopRequest");
-                // The installer runtime fault is registered only for another machine instance (checked last).
+                // The runtime fault and the interrupted cluster reinstall are registered only for another machine
+                // instance (checked last); the report is verified before Voyemu is asked to confirm a stop.
                 boolean runtimeFault = run.retainsRuntimeFault();
+                boolean replacement = runtimeFault || run.retainsInterruptedReinstall();
                 if (operatorStop != null) {
                     OwnedSession stopped = OwnedSession.verifyOperatorStop(client, config.profile(),
                             config.machine(), session, operatorStop);
-                    proof = runtimeFault ? run.retireRebuiltRuntime(stopped)
+                    proof = replacement ? run.retireRebuiltRuntime(stopped)
                             : run.importInterruptedPreparationStop(stopped);
-                } else if (runtimeFault || run.isStoppedStartupRejection()) {
+                } else if (replacement || run.isStoppedStartupRejection()) {
                     OwnedSession stopped = OwnedSession.verifyStoppedForRetirement(client, config.profile(),
                             config.machine(), session);
-                    proof = runtimeFault ? run.retireRebuiltRuntime(stopped) : run.importExistingStop(stopped);
+                    proof = replacement ? run.retireRebuiltRuntime(stopped) : run.importExistingStop(stopped);
                 } else {
                     proof = run.importExistingStop(
                             OwnedSession.resume(client, config.profile(), config.machine(), session));
