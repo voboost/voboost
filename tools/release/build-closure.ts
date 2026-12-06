@@ -169,9 +169,36 @@ export function nativeRegistryArguments(config: BuildClosureConfig): string[] {
 }
 
 // Release-only: the stable release set is built, never bundleAgents or development modules.
+// The pedestrian warning cluster module ships in every release: its compiled
+// directory is always passed, so the catalog stages the `light` target.
 export function agentBuildArguments(config: BuildClosureConfig, qnxAgents: string, llvmBin: string): string[] {
   return ["buildRelease", "--no-daemon", "-PvoboostAgentSet=release", `-PclusterNativeDirectory=${qnxAgents}`, `-PvoboostI18nLlvmBin=${llvmBin}`,
-    `-PnativeContract=${join(repositoryDirectory(config.workspaceRoot, config, "inject"), "contract/native_agent.rs")}`];
+    `-PnativeContract=${join(repositoryDirectory(config.workspaceRoot, config, "inject"), "contract/native_agent.rs")}`,
+    `-PpwNativeModuleDirectory=${pwNativeModuleDirectory(qnxAgents)}`];
+}
+
+export const PEDESTRIAN_WARNING_AGENT = "vehicle-drive-pedestrian-warning";
+export const PEDESTRIAN_WARNING_CLUSTER_MODULE = "libagent-vehicle-drive-pedestrian-warning.so";
+
+// The module is built beside the catalogued native modules (see qnxPwModuleInputs).
+export function pwNativeModuleDirectory(qnxAgents: string): string {
+  return join(dirname(qnxAgents), "pw-inert");
+}
+
+// The pedestrian warning cluster module is mandatory in every release: the
+// agent must be catalogued with exactly one QNX `light` target bound to it.
+export function requirePedestrianWarningClusterModule(catalog: Buffer): string {
+  const parsed = JSON.parse(catalog.toString("utf8")) as { agents?: unknown };
+  if (typeof parsed !== "object" || parsed === null || !Array.isArray(parsed.agents))
+    failBuild("agent catalog has no agents array");
+  const agent = (parsed.agents as Array<{ id?: unknown; targets?: unknown }>).find((entry) => entry?.id === PEDESTRIAN_WARNING_AGENT);
+  if (agent === undefined || !Array.isArray(agent.targets))
+    failBuild(`${PEDESTRIAN_WARNING_AGENT} is missing from the agent catalog`);
+  const rows = (agent.targets as Array<{ process?: unknown; platform?: unknown; file?: unknown }>)
+    .filter((target) => target?.platform === "qnx");
+  if (rows.length !== 1 || rows[0].process !== "light" || rows[0].file !== PEDESTRIAN_WARNING_CLUSTER_MODULE)
+    failBuild(`${PEDESTRIAN_WARNING_AGENT} must ship exactly one QNX light target for ${PEDESTRIAN_WARNING_CLUSTER_MODULE}; the release package is incomplete`);
+  return PEDESTRIAN_WARNING_CLUSTER_MODULE;
 }
 
 // JSON preserves paths containing spaces as individual Java arguments.
@@ -765,6 +792,11 @@ async function buildClosureReserved(
       qnxRuntimeInputs(agents, inject, config.androidNdkHome, qnxAgents), llvmBin), {
       cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
     });
+    // Build the pedestrian warning cluster module from current sources before
+    // the release catalog stages its light target; the module ships in every release.
+    await runProcess(join(agents, "gradlew"), qnxJavaBuildArguments("pw-module", qnxPwModuleInputs(agents, inject, config.androidNdkHome), llvmBin), {
+      cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
+    });
     await runProcess(join(agents, "gradlew"), qnxJavaBuildArguments("minimalist-module", [
       "--agents", agents, "--inject", inject, "--sdk", join(qnxNative, "sdk-v3"),
       "--ndk", config.androidNdkHome, "--output", qnxAgents], llvmBin), {
@@ -779,6 +811,7 @@ async function buildClosureReserved(
     cpSync(join(qnxAgents, "i18n-native-build.json"), join(inputsDir, "qnx-i18n-build.json"));
     cpSync(join(qnxNative, "build-evidence.json"), join(inputsDir, "qnx-native-build.json"));
     cpSync(join(qnxAgents, "bundle.json"), join(inputsDir, "qnx-agent-build.json"));
+    cpSync(join(pwNativeModuleDirectory(qnxAgents), "pw-native-build.json"), join(inputsDir, "qnx-pw-build.json"));
 
     // 5. Export the exact unsigned native inventory (component-owned TS
     // exporter; the shell exporter stays available for parity checks).
@@ -833,6 +866,11 @@ async function buildClosureReserved(
       if (/^libagent-[a-z0-9]+(?:-[a-z0-9]+)*\.so$/.test(entry))
         cpSync(join(agents, "build/agents-bundle", entry), join(closure, entry));
     }
+    // The pedestrian warning cluster module is a mandatory release input: a
+    // catalog or bundle without it is an incomplete package, never a release.
+    const pwModule = requirePedestrianWarningClusterModule(readFileSync(join(closure, "agents.json")));
+    if (!existsSync(join(closure, pwModule)))
+      failBuild(`${pwModule} is catalogued but missing from the agent bundle`);
     await stageResourceArtifacts(join(agents, "build/agents-bundle"), closure, async (input, output) => {
       await runProcess(join(config.androidSdkRoot, "build-tools", PINNED_BUILD_TOOLS, "apksigner"), [
         "sign", "--ks", join(authority, "app.jks"), "--ks-pass", "pass:changeit",

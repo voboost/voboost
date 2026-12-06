@@ -20,6 +20,9 @@ import {
   snapshotRepository,
   captureToolVersion,
   requireUnchangedSourceSnapshots,
+  requirePedestrianWarningClusterModule,
+  pwNativeModuleDirectory,
+  PEDESTRIAN_WARNING_CLUSTER_MODULE,
   type RepositorySnapshot,
 } from "./build-closure.ts";
 
@@ -343,19 +346,61 @@ test("agent set defaults to release and rejects development in every source mode
     throws(() => parseBuildClosureConfig({ ...validConfig(), agentSet }), /agentSet must be release/);
 });
 
-test("agent producer always builds the release set despite ambient Gradle defaults", () => {
-  const release = ["buildRelease", "--no-daemon", "-PvoboostAgentSet=release", "-PclusterNativeDirectory=/cluster", "-PvoboostI18nLlvmBin=/llvm/bin", "-PnativeContract=/Users/example/workspace/voboost-inject/contract/native_agent.rs"];
-  const forbidden = ["bundleAgents", "-Pi18nNativeModuleDirectory", "-PpwNativeModuleDirectory", "development"];
+test("agent producer always builds the release set and ships the pedestrian warning cluster module despite ambient Gradle defaults", () => {
+  const nativeContract = "-PnativeContract=/Users/example/workspace/voboost-inject/contract/native_agent.rs";
+  const release = ["buildRelease", "--no-daemon", "-PvoboostAgentSet=release", "-PclusterNativeDirectory=/cluster", "-PvoboostI18nLlvmBin=/llvm/bin", nativeContract,
+    "-PpwNativeModuleDirectory=/pw-inert"];
+  const forbidden = ["bundleAgents", "-Pi18nNativeModuleDirectory", "development"];
   const parsed = parseBuildClosureConfig(validConfig());
   deepStrictEqual(agentBuildArguments(parsed, "/cluster", "/configured ndk/llvm/bin"),
-    ["buildRelease", "--no-daemon", "-PvoboostAgentSet=release", "-PclusterNativeDirectory=/cluster", "-PvoboostI18nLlvmBin=/configured ndk/llvm/bin", "-PnativeContract=/Users/example/workspace/voboost-inject/contract/native_agent.rs"]);
-  // Forged configs that bypass parseBuildClosureConfig cannot restore the retired development branch.
+    ["buildRelease", "--no-daemon", "-PvoboostAgentSet=release", "-PclusterNativeDirectory=/cluster", "-PvoboostI18nLlvmBin=/configured ndk/llvm/bin", nativeContract,
+      "-PpwNativeModuleDirectory=/pw-inert"]);
+  // Forged configs that bypass parseBuildClosureConfig can neither restore the retired development branch nor drop the module.
   const forge = (override: Record<string, unknown>) => ({ ...parsed, ...override }) as unknown as typeof parsed;
   for (const forged of [forge({}), forge({ agentSet: "development" }), forge({ agentSet: "development", sourceMode: "exact-source" })]) {
     const arguments_ = agentBuildArguments(forged, "/cluster", "/llvm/bin");
     deepStrictEqual(arguments_, release);
     for (const value of forbidden) ok(!arguments_.some((argument) => argument.includes(value)), `${value} is never passed to Gradle`);
+    ok(arguments_.includes("-PpwNativeModuleDirectory=/pw-inert"), "the pedestrian warning cluster module directory is always passed");
   }
+});
+
+test("the pedestrian warning cluster module directory is the built module output for every agents checkout", () => {
+  for (const agents of ["/Users/example/workspace/voboost-agents", "/other agents", "/work/source"]) {
+    const qnxAgents = join(agents, "build/cluster/product");
+    const built = qnxPwModuleInputs(agents, "/Users/example/workspace/voboost-inject", "/opt/android-sdk/ndk/27.0.0");
+    const output = built[built.indexOf("--output") + 1];
+    strictEqual(pwNativeModuleDirectory(qnxAgents), output);
+    const arguments_ = agentBuildArguments(parseBuildClosureConfig({ ...validConfig(), repositories: { agents } }), qnxAgents, "/llvm/bin");
+    ok(arguments_.includes(`-PpwNativeModuleDirectory=${output}`), "the catalog stages the module the closure built");
+  }
+  strictEqual(pwNativeModuleDirectory("/cluster"), "/pw-inert");
+});
+
+test("the release catalog must carry exactly one pedestrian warning light target bound to the module", () => {
+  const row = (process: string, platform: string, file = "agent-vehicle-drive-pedestrian-warning.dex") => ({ process, platform, file });
+  const android = [row("com.qinggan.app.vehiclesetting", "android"), row("com.qinggan.app.launcher", "android"), row("com.qinggan.canbus.service", "android")];
+  const light = row("light", "qnx", PEDESTRIAN_WARNING_CLUSTER_MODULE);
+  const catalog = (targets: unknown[], extra: unknown[] = []) => Buffer.from(JSON.stringify({ schemaVersion: 2, agents: [
+    { id: "font-cyrillic", targets: [row("gauge", "qnx", "libagent-font-cyrillic.so")] },
+    { id: "vehicle-drive-pedestrian-warning", targets }, ...extra,
+  ] }));
+  strictEqual(requirePedestrianWarningClusterModule(catalog([...android, light])), PEDESTRIAN_WARNING_CLUSTER_MODULE);
+  strictEqual(requirePedestrianWarningClusterModule(catalog([light, ...android])), PEDESTRIAN_WARNING_CLUSTER_MODULE);
+  // The 2026-12-06 release-only catalog: Android targets only is an incomplete package, not a release.
+  throws(() => requirePedestrianWarningClusterModule(catalog(android)), /must ship exactly one QNX light target/);
+  throws(() => requirePedestrianWarningClusterModule(catalog([...android, row("point", "qnx", PEDESTRIAN_WARNING_CLUSTER_MODULE)])), /must ship exactly one QNX light target/);
+  throws(() => requirePedestrianWarningClusterModule(catalog([...android, row("light", "qnx", "libagent-i18n-ru.so")])), /must ship exactly one QNX light target/);
+  throws(() => requirePedestrianWarningClusterModule(catalog([...android, light, light])), /must ship exactly one QNX light target/);
+  throws(() => requirePedestrianWarningClusterModule(catalog([...android, row("light", "android", PEDESTRIAN_WARNING_CLUSTER_MODULE)])), /must ship exactly one QNX light target/);
+  // Other QNX modules never count for the pedestrian warning agent.
+  const others = [{ id: "cluster-theme-minimalist", targets: [row("point", "qnx", "libagent-cluster-theme-minimalist.so")] }];
+  throws(() => requirePedestrianWarningClusterModule(catalog(android, others)), /must ship exactly one QNX light target/);
+  throws(() => requirePedestrianWarningClusterModule(Buffer.from(JSON.stringify({ schemaVersion: 2, agents: [
+    { id: "font-cyrillic", targets: [row("gauge", "qnx", "libagent-font-cyrillic.so")] }] }))), /is missing from the agent catalog/);
+  throws(() => requirePedestrianWarningClusterModule(Buffer.from("{}")), /no agents array/);
+  throws(() => requirePedestrianWarningClusterModule(Buffer.from(JSON.stringify({ agents: [{ id: "vehicle-drive-pedestrian-warning" }] }))), /is missing from the agent catalog/);
+  throws(() => requirePedestrianWarningClusterModule(Buffer.from("not json")), SyntaxError);
 });
 
 test("declared NDK must contain exactly one LLVM prebuilt", () => {
