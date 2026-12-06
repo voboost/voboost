@@ -70,7 +70,7 @@ The root `testDesiredOwner` task owns the JSON scenarios in `tests/integration/d
 - [Security](security.md)
 - [Agent development](agent-development.md)
 
-The [beta1 acceptance checklist](../release/BETA1-CHECKLIST.md) records the verification order, closure criteria and evidence. The [executable plan](../release/beta1-functional-plan.json) retains all 27 required cases.
+The beta1 acceptance checklist (verification order, closure criteria and evidence) is maintained outside the repository. The [executable plan](../release/beta1-functional-plan.json) retains all 27 required cases.
 
 Cross-boot cache admission retains an independently authenticated native-bracketed beforeWitness rather than borrowing the old cursor from rotated current logs; altered witnesses, missing brackets and wrong cursors fail. The closed `anr-server-stack` action samples fixed Launcher then Navi, binds each process and the pair before/after, and records `simultaneous=false` with capture intervals. Missing or late idle stacks cannot prove absence of ANR. Packaged runtime capture remains a separate required gate.
 
