@@ -4,10 +4,10 @@ channel = "beta"
 
 [repositories]
 app = "f0b8e81a40660b7018b179dc6dad0fab86f41b57"
-agents = "ba731c6cae3304b2dffc7bd45a219bc66ce54cac"
-inject = "e9c290f38d6cc948415dc9119a22f3ab9891e30e"
-installer = "63d2e66d954c43335231f7ef3548cafbabae4948"
-logo = "1be9b2fd03966ccf00f883d18a4e34b383c15942"
+agents = "e857c26dcf3013eed132e6b8ca0b531a2b0245d9"
+inject = "4c250402d5432e06fee21e440122009ad29af667"
+installer = "c316efaa7c16b10f202e778a876cd3270c3a4fc3"
+logo = "9893b0b8b065ba6a775b5c96e976511d0de48932"
 
 [android]
 versionCode = 1000022
