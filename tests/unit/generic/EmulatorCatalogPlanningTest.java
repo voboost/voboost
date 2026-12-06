@@ -60,6 +60,39 @@ class EmulatorCatalogPlanningTest {
         assertEquals("incomplete", report.get("status").getAsString());
     }
 
+    @Test void aCandidateWithoutThePedestrianWarningClusterModuleKeepsItsIconCasesAnOpenGap() throws Exception {
+        // The agent is packaged, so its cases stay planned; only the five OFF-indicator cases need its light module.
+        var agents = packagedAgents(false);
+        var plan = EmulatorRun.select("all", null).forCandidate(agents);
+        var iconCases = plan.caseNames().stream()
+                .filter(name -> name.contains(".AgentPedestrianWarning.")
+                        && !name.endsWith(".keepsSoundDisabledAfterColdRestart"))
+                .toList();
+        assertEquals(List.of(
+                "ru.voboost.tests.agents.AgentPedestrianWarning.hidesAndRestoresOffIconAfterColdRestart",
+                "ru.voboost.tests.agents.AgentPedestrianWarning.hidesOffIconFromDrawer",
+                "ru.voboost.tests.agents.AgentPedestrianWarning.hidesOffIconFromVehicleSettings",
+                "ru.voboost.tests.agents.AgentPedestrianWarning.keepsOffIconHiddenAfterColdRestart",
+                "ru.voboost.tests.agents.AgentPedestrianWarning.keepsSoundDisabledAndIconsUnchangedAfterMultimediaRestart"),
+                iconCases);
+
+        var functions = EmulatorCoverage.required(agents);
+        var outcomes = new HashMap<String, EmulatorCheckReport.Outcome>();
+        plan.caseNames().forEach(id -> outcomes.put(id, new EmulatorCheckReport.Outcome("passed", null)));
+        // A blocked capability is neither a passed proof nor a product failure, whatever the other cases do.
+        iconCases.forEach(id -> outcomes.put(id, new EmulatorCheckReport.Outcome("blocked",
+                "The candidate has no QNX (cluster) target for vehicle-drive-pedestrian-warning")));
+        var report = EmulatorCheckReport.summarize(plan.reportCases(), outcomes, agents, functions, true, null);
+        assertEquals("incomplete", report.get("status").getAsString());
+        assertEquals("blocked", report.getAsJsonObject("agents").get("vehicle-drive-pedestrian-warning").getAsString());
+        var reported = report.getAsJsonObject("functions");
+        for (String id : List.of("agent-vehicle-drive-pedestrian-warning.vehicle-settings",
+                "agent-vehicle-drive-pedestrian-warning.drawer", "agent-vehicle-drive-pedestrian-warning.cold-boot-icons",
+                // The passing sound case of the same function does not cover its icon case.
+                "agent-vehicle-drive-pedestrian-warning.sound-and-icons-across-restarts"))
+            assertEquals("blocked", reported.getAsJsonObject(id).get("status").getAsString(), id);
+    }
+
     @Test void developmentSelectsAllDiscoveredCasesIncludingUnstableAgents() throws Exception {
         var agents = packagedAgents(true);
         var discovered = EmulatorRun.select("all", null);

@@ -7369,6 +7369,44 @@ public final class InstallerDriver implements InstallMonitor.Observer {
         }
     }
 
+    /** The candidate package has no pedestrian-warning cluster module for an OFF-indicator case. */
+    public static final class PedestrianWarningClusterUnavailable extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private PedestrianWarningClusterUnavailable(String reason) { super(reason); }
+    }
+
+    /** Processes of every stable checkbox agent target on QNX, in catalog order. */
+    static java.util.Map<String, List<String>> clusterCheckboxTargets(JsonObject catalog) throws IOException {
+        java.util.Map<String, List<String>> targets = new java.util.LinkedHashMap<>();
+        for (var entry : ru.voboost.tests.agents.AgentSettings.checkboxes(catalog).entrySet()) {
+            for (JsonElement target : entry.getValue().getAsJsonArray("targets")) {
+                if ("qnx".equals(text(target.getAsJsonObject(), "platform")))
+                    targets.computeIfAbsent(entry.getKey(), agent -> new java.util.ArrayList<>())
+                            .add(text(target.getAsJsonObject(), "process"));
+            }
+        }
+        return targets;
+    }
+
+    /** The release package may ship the agent on Android only; an icon case then has nothing to verify. */
+    static void requirePedestrianWarningClusterModule(JsonObject catalog) throws IOException {
+        if (clusterCheckboxTargets(catalog).containsKey(PedestrianWarningView.AGENT)) return;
+        StringBuilder shipped = new StringBuilder();
+        for (var entry : ru.voboost.tests.agents.AgentSettings.checkboxes(catalog).entrySet()) {
+            if (!PedestrianWarningView.AGENT.equals(entry.getKey())) continue;
+            for (JsonElement target : entry.getValue().getAsJsonArray("targets")) {
+                JsonObject row = target.getAsJsonObject();
+                if (!shipped.isEmpty()) shipped.append(", ");
+                shipped.append(text(row, "process")).append('/').append(text(row, "platform"));
+            }
+        }
+        throw new PedestrianWarningClusterUnavailable("The candidate has no QNX (cluster) target for "
+                + PedestrianWarningView.AGENT + (shipped.isEmpty() ? "" : ": it ships only [" + shipped + "]")
+                + ". The OFF-indicator cases need libagent-" + PedestrianWarningView.AGENT + ".so in the light process;"
+                + " without that module nothing hides the cluster indicator. No agent selection was changed.");
+    }
+
     /** Owns the QNX agent selection and startup prerequisites for a visual case. */
     public final class PedestrianWarningSession implements AutoCloseable {
         private final JsonObject catalog;
@@ -7378,18 +7416,10 @@ public final class InstallerDriver implements InstallMonitor.Observer {
 
         private PedestrianWarningSession(JsonObject catalog) throws Exception {
             this.catalog = catalog;
+            requirePedestrianWarningClusterModule(catalog);
             var current = observeRuntime(text(status(), "activeGeneration"));
             originalVehicleSection = current.desiredGroup("vehicle");
-            for (var entry : ru.voboost.tests.agents.AgentSettings.checkboxes(catalog).entrySet()) {
-                for (JsonElement target : entry.getValue().getAsJsonArray("targets")) {
-                    if ("qnx".equals(text(target.getAsJsonObject(), "platform"))) {
-                        original.put(entry.getKey(), current.desired(entry.getKey()));
-                        break;
-                    }
-                }
-            }
-            if (!original.containsKey(PedestrianWarningView.AGENT))
-                throw new IOException("Candidate does not expose the PW Cluster agent");
+            for (String agent : clusterCheckboxTargets(catalog).keySet()) original.put(agent, current.desired(agent));
         }
 
         public void prepare() throws Exception {
