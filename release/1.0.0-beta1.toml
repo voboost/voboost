@@ -3,10 +3,10 @@ release = "1.0.0-beta1"
 channel = "beta"
 
 [repositories]
-app = "f0b8e81a40660b7018b179dc6dad0fab86f41b57"
+app = "215caeee0e12842d7f6ec7a4485ab60ee0a46825"
 agents = "1d9c765fc641be96e85218c4a46423c483b222b1"
 inject = "d6410690237dd1bd4c5f2d0868832a02f7014918"
-installer = "c8e027086e71380aab213236fa2883f8d1dde19c"
+installer = "019d11835c3f73399afb80ca96dd740c3713160a"
 logo = "1fe596741203643ddc64b40bae08bf7ceb6224a2"
 
 [android]
