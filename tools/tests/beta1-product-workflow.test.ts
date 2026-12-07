@@ -207,7 +207,8 @@ test("durable local beta1 paths reject source temp cache and symlink outputs", (
         ] as const) {
             const result = spawnSync(join(root, "release/build-local-beta1.sh"), [workspace, join(workspace, "retained-authority"), output], {
                 encoding: "utf8",
-                env: { ...process.env, ANDROID_SDK_ROOT: "$HOME/Library/Android/sdk", ANDROID_NDK_HOME: "$HOME/Library/Android/sdk/ndk/29.0.14206865" },
+                // The output gate rejects before any Android toolchain lookup, so no real SDK is reached here.
+            env: { ...process.env, ANDROID_SDK_ROOT: "/nonexistent-android-sdk", ANDROID_NDK_HOME: "/nonexistent-android-sdk/ndk" },
             });
             assert.notEqual(result.status, 0);
             assert.match(result.stderr, message);

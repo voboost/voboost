@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { spawnAdapter } from "../../release/emulator-gate.ts";
@@ -12,8 +13,7 @@ const armed: FaultReceipt = { schemaVersion: 1, phase: "armed", kind: request.ki
 const envelope = (body: FaultReceipt) => ({ schemaVersion: 1, serial, phase: body.phase, body });
 const closed = (): FaultReceipt => ({ ...armed, phase: "closed", cleanup: true, reason: "eof" });
 function child() {
-  const work = "../local-builds-new/emulator-gate-work"; mkdirSync(work, { recursive: true });
-  const root = mkdtempSync(join(work, "fault-child-")), executable = join(root, "emulator-driver"), file = join(root, "request.json");
+  const root = mkdtempSync(join(tmpdir(), "voboost-fault-child-")), executable = join(root, "emulator-driver"), file = join(root, "request.json");
   writeFileSync(file, JSON.stringify(request) + "\n");
   writeFileSync(executable, `#!${process.execPath}\nconst armed=${JSON.stringify(envelope(armed))};\nprocess.stdout.write('[INFO] Synthetic host protocol fixture\\n');\nprocess.stdout.write(JSON.stringify(armed)+'\\n');\nprocess.stdin.resume();\nprocess.stdin.on('data',()=>{process.exitCode=9;});\nprocess.stdin.on('end',()=>{process.stdout.write(JSON.stringify(${JSON.stringify(envelope(closed()))})+'\\n');});\n`);
   chmodSync(executable, 0o700);

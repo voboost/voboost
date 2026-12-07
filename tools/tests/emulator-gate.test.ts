@@ -2119,7 +2119,7 @@ test("System TBOX seek callback routes actual run12 tree through observed author
   const hidden = structuredClone(actualRun12SystemTree), shown = structuredClone(hidden);
   const shownRow = shown.screens[0].nodes.find(n => n.resource_id.endsWith(":id/kv_tbox_mpu_res_version"))!;
   shownRow.visible = true; shownRow.actionable_candidate = true; shownRow.bounds = { x: 1182, y: 313, width: 667, height: 150 }; shownRow.clipped_bounds = { ...shownRow.bounds };
-  const directory = mkdtempSync("../.work162/system-tbox-route-");
+  const directory = mkdtempSync(join(tmpdir(), "voboost-system-tbox-route-"));
   let current = hidden, reads = 0, deliveries = 0;
   const fence = { sessionId: hidden.session_id, pid: hidden.android_pid, bootId: hidden.boot_id, profile: hidden.profile };
   try {
@@ -2161,7 +2161,7 @@ test("actual open callback probes boot before fresh hidden-menu authority and co
   const gate = readFileSync(new URL("../../release/emulator-gate.ts", import.meta.url), "utf8");
   const body = gate.slice(gate.indexOf("  const open = async () => {"), gate.indexOf("  const settingsScrollBox ="));
   const executable = stripTypeScriptTypes(body, { mode: "strip" });
-  const directory = mkdtempSync("../.work162/open-menu-route-");
+  const directory = mkdtempSync(join(tmpdir(), "voboost-open-menu-route-"));
   let scrolled = false, selected = false, reads = 0, rootProbes = 0, swipes = 0;
   const tree = structuredClone(actualRun6OpenTree);
   const fence = { sessionId: tree.session_id, pid: tree.android_pid, bootId: tree.boot_id, profile: tree.profile };
