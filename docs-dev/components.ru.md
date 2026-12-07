@@ -54,7 +54,7 @@
 
 - JDK 17 для сборки (источник и байт-код — Java 11)
 - Android SDK API 28+ (compile SDK 34)
-- Gradle 8.2 (через `./gradlew`)
+- Gradle 8.9 (через `./gradlew`)
 
 ### Сборка
 
@@ -141,7 +141,7 @@ Button(text = "OK", theme = Theme.FREE_LIGHT, language = Language.EN, boldText =
 | JDK для сборки | 17 | Требуется для Gradle и AGP |
 | Java (источник) | 11 | Байт-код для Android 9 и 11 |
 | AGP | 8.2.2 | Зафиксированная версия плагина |
-| Gradle | 8.2 | Зафиксированная версия wrapper |
+| Gradle | 8.9 | Зафиксированная версия wrapper |
 | Kotlin | 2.0.21 | Плагин компилятора Compose |
 | Compile SDK | 34 | Требование AndroidX |
 | Min SDK | 28 | Android 9 (парк автомобилей) |

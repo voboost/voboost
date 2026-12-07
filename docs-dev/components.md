@@ -69,7 +69,7 @@ rationale behind key architectural choices.
 
 - Build JDK 17 (source/bytecode target is Java 11)
 - Android SDK API 28+ (compile SDK 34)
-- Gradle 8.2 (via `./gradlew` wrapper)
+- Gradle 8.9 (via `./gradlew` wrapper)
 
 ### Build
 
@@ -161,7 +161,7 @@ from the recorded baseline. Never modify `_1original.png`.
 | Build JDK | 17 | Required by Gradle/AGP runtime |
 | Java target | 11 | Source and bytecode for Android 9/11 |
 | AGP | 8.2.2 | Project-pinned Android build plugin |
-| Gradle | 8.2 | Checked-in wrapper version |
+| Gradle | 8.9 | Checked-in wrapper version |
 | Kotlin | 2.0.21 | Compose compiler plugin matches |
 | Compile SDK | 34 | AndroidX requirement |
 | Min SDK | 28 | Android 9 automotive fleet |
