@@ -8,8 +8,8 @@ From `voboost-agents`, using the shared SDK/JDK/cache:
 
 ```sh
 JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
-ANDROID_HOME=$PWD/../.toolchains/android-sdk \
-ANDROID_SDK_ROOT=$PWD/../.toolchains/android-sdk \
+ANDROID_HOME="$PWD/../.toolchains/android-sdk" \
+ANDROID_SDK_ROOT="$PWD/../.toolchains/android-sdk" \
 ./gradlew -p stubs/launcher-client-probe --offline --no-daemon testDebugUnitTest assembleDebug
 ```
 

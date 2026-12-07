@@ -35,9 +35,9 @@ The canonical minimal set is [G01–G11](installer-gui-test-cases.md). Repeated 
 {
   "port": 4445,
   "serial": "emulator-5582",
-  "candidateCli": "../PROJECT-CANDIDATE-CLI",
+  "candidateCli": "PROJECT-CANDIDATE-CLI",
   "candidateCliSha256": "REPLACE_WITH_64_HEX_SHA256",
-  "appExecutable": "../DIAGNOSTIC.app/Contents/MacOS/voboost-installer",
+  "appExecutable": "DIAGNOSTIC.app/Contents/MacOS/voboost-installer",
   "appSha256": "REPLACE_WITH_64_HEX_SHA256",
   "output": "plans/DATE/UNIQUE-GUI-RUN",
   "operationTimeoutMs": 600000
