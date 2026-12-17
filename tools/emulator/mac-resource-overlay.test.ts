@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, copyFileSync, writeFileSync, readdirSync, rmSync, chmodSync, unlinkSync, symlinkSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { macDeviceResourceInventory, macResourceOverlaySourceIdentity } from './mac-resource-overlay.ts';
-import { MAC_LICENSE_NAMES } from '../../../voboost-installer/src/build/readable-licenses.ts';
-const source=resolve(import.meta.dirname,'../../../voboost-installer/src-tauri/resources/licenses');
-const scratch=resolve(import.meta.dirname,'../../../fixture-work');
+import { MAC_LICENSE_NAMES } from '../../src/installer/src/build/readable-licenses.ts';
+const source=resolve(import.meta.dirname,'../../src/installer/src-tauri/resources/licenses');
+const scratch=resolve(import.meta.dirname,'../../build/fixture-work');
 mkdirSync(scratch,{recursive:true});
 function fixture(run:(dir:string)=>void) {const dir=mkdtempSync(join(scratch,'licenses-'));try{for(const name of MAC_LICENSE_NAMES){copyFileSync(join(source,name),join(dir,name));chmodSync(join(dir,name),0o644);}writeFileSync(join(dir,'voboost.json'),'device closure');run(dir);}finally{rmSync(dir,{recursive:true,force:true});}}
 const rows=(dir:string)=>readdirSync(dir).sort().map(path=>({path}));

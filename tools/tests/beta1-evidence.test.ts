@@ -1,3 +1,4 @@
+import { deriveIdentity } from "../release/release-identity.ts";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -5,7 +6,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { buildArtifactSet, validateCiVehicleEvidence, validateLocalEvidence, type CiExpected, type LocalExpected } from "../beta1-evidence.ts";
 
-function tmpdir(): string { const directory=join(import.meta.dirname,"../../../.work162"); mkdirSync(directory,{recursive:true}); return directory; }
+function tmpdir(): string { const directory=join(import.meta.dirname,"../../build/tmp"); mkdirSync(directory,{recursive:true}); return directory; }
 
 const sha = (value: string): string => value.repeat(64).slice(0, 64);
 const commit = (value: string): string => value.repeat(40).slice(0, 40);
@@ -28,16 +29,17 @@ function receipts(set: typeof localSet, count: number): Array<Record<string, unk
     });
 }
 
+const { source, sha256 } = deriveIdentity();
 const localExpected: LocalExpected = {
     producer: { workflowCommitSha: commit("1"), workflowBlobSha: commit("2"), runId: "10", runAttempt: "1" },
-    product: { commit: commit("3"), tree: commit("4"), workflowBlobSha: commit("5"), sourceDefinitionSha256: sha("d"), trustDocumentSha256: sha("e") },
-    sources: Object.fromEntries(["app", "agents", "inject", "installer", "license", "logo"].map((name, index) => [name, { commit: commit(String(index + 4)), tree: commit(String(index + 5)) }])) as LocalExpected["sources"],
+    product: { commit: source.commit, tree: source.tree, workflowBlobSha: commit("5"), sourceDefinitionSha256: sha256, trustDocumentSha256: sha("e") },
+    sources: source.components,
 };
 
 function localEvidence(): Record<string, unknown> {
     const [localBuild, vehicle, uninstall, cleanState] = receipts(localSet, 4);
     return {
-        schemaVersion: 1,
+        schemaVersion: 2,
         releaseIdentity: "1.0.0-beta1",
         producer: { repository: "voboost/voboost", workflowPath: ".github/workflows/beta1-evidence-ingest.yml", ...localExpected.producer, ref: "refs/heads/main", job: "ingest", artifactName: "beta1-local-delivery-evidence" },
         product: { ...localExpected.product },
@@ -49,7 +51,7 @@ function localEvidence(): Record<string, unknown> {
 
 const ciExpected: CiExpected = {
     producer: { workflowCommitSha: commit("1"), workflowBlobSha: commit("2"), runId: "20", runAttempt: "1" },
-    product: { commit: commit("3"), workflowBlobSha: commit("5"), sourceDefinitionSha256: sha("d"), trustDocumentSha256: sha("e") },
+    product: localExpected.product, sources: localExpected.sources,
     ci: {
         runId: "30", runAttempt: "2",
         finalClosure: { id: "40", digest: `sha256:${sha("e")}`, payloadSha256: sha("f") },
@@ -61,10 +63,10 @@ const ciExpected: CiExpected = {
 function ciEvidence(): Record<string, unknown> {
     const [vehicle, uninstall, cleanState] = receipts(ciSet, 3);
     return {
-        schemaVersion: 1,
+        schemaVersion: 2,
         releaseIdentity: "1.0.0-beta1",
         producer: { repository: "voboost/voboost", workflowPath: ".github/workflows/beta1-evidence-ingest.yml", ...ciExpected.producer, ref: "refs/heads/main", job: "ingest", artifactName: "beta1-ci-vehicle-evidence" },
-        product: { ...ciExpected.product }, ci: structuredClone(ciExpected.ci), artifactSet: structuredClone(ciSet), artifactSetSha256: digest(ciSet),
+        product: { ...ciExpected.product }, sources: structuredClone(ciExpected.sources), ci: structuredClone(ciExpected.ci), artifactSet: structuredClone(ciSet), artifactSetSha256: digest(ciSet),
         vehicle, uninstall, cleanState,
     };
 }
@@ -109,12 +111,16 @@ test("CI vehicle evidence rejects foreign producer, artifact, product, and clean
 });
 
 
-test("current local evidence does not require archived licensing source metadata", () => {
- const current=structuredClone(localExpected);
- delete current.sources.license;
- const value=localEvidence() as any;
- delete value.sources.license;
- validateLocalEvidence(value,current);
+test("historical and mixed source shapes cannot pass as product evidence", () => {
+  for (const key of ["logo", "license", "codestyle"]) {
+    const value = localEvidence() as any;
+    value.sources[key] = { commit:source.commit, tree:source.tree };
+    assert.throws(() => validateLocalEvidence(value,localExpected));
+  }
+  const forged=structuredClone(ciExpected);
+  forged.sources.app.tree=commit("a");
+  assert.throws(() => validateCiVehicleEvidence({...ciEvidence(),sources:forged.sources},forged));
+  assert.throws(() => validateLocalEvidence({...localEvidence(),schemaVersion:1},localExpected));
 });
 
 test("inventory includes cluster producers and both thin macOS packages", () => {

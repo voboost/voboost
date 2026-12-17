@@ -458,11 +458,7 @@ pub fn verify_fixtures(directory: &Path) -> Result<()> {
 mod tests {
     #[test]
     fn exact_inject_serializer_fixture_is_accepted_by_product_wire_consumer() {
-        let root = std::env::var_os("VOBOOST_INJECT_CONTRACT_ROOT")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../voboost-inject")
-            });
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/inject");
         let fixture: serde_json::Value = serde_json::from_slice(
             &std::fs::read(root.join("daemon/tests/fixtures/current-endpoint146.json")).unwrap(),
         )

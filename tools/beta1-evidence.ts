@@ -1,3 +1,5 @@
+import { components, type ProductSource } from "./release/product-source.ts";
+import { deriveIdentity } from "./release/release-identity.ts";
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
@@ -140,7 +142,7 @@ function artifactSet(value: unknown, expectedDigest: unknown): ArtifactSet {
     for (const [index, raw] of set.artifacts.entries()) {
         const row = object(raw, `artifactSet.artifacts[${index}]`);
         exactKeys(row, ["component", "file", "size", "sha256"], `artifactSet.artifacts[${index}]`);
-        if (typeof row.component !== "string" || !/^(product|app|agents|inject|installer|license|logo)$/u.test(row.component)) throw new Error("artifact component is invalid");
+        if (typeof row.component !== "string" || !/^(product|app|agents|inject|installer)$/u.test(row.component)) throw new Error("artifact component is invalid");
         if (typeof row.file !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,149}$/u.test(row.file)) throw new Error("artifact filename is invalid");
         if (!Number.isSafeInteger(row.size) || Number(row.size) <= 0) throw new Error("artifact size is invalid");
         sha(row.sha256, "artifact sha256");
@@ -181,13 +183,36 @@ function receipt(value: unknown, name: string, artifactSetSha256: string, sequen
 export type LocalExpected = {
     producer: { workflowCommitSha: string; workflowBlobSha: string; runId: string; runAttempt: string };
     product: { commit: string; tree: string; workflowBlobSha: string; sourceDefinitionSha256: string; trustDocumentSha256: string };
-    sources: Record<"app" | "agents" | "inject" | "installer" | "logo", { commit: string; tree: string }> & { license?: { commit: string; tree: string } };
+    sources: ProductSource["components"];
 };
+
+function checkProduct(root: RecordValue, expected: LocalExpected): void {
+    const { source, sha256, definition } = deriveIdentity();
+    equal(root.releaseIdentity, definition.release, "releaseIdentity");
+    const product = object(root.product, "product");
+    const keys = ["commit", "tree", "workflowBlobSha", "sourceDefinitionSha256", "trustDocumentSha256"] as const;
+    exactKeys(product, [...keys], "product");
+    for (const key of keys) equal(product[key], expected.product[key], `product.${key}`);
+    equal(product.commit, source.commit, "product.commit");
+    equal(product.tree, source.tree, "product.tree");
+    equal(product.sourceDefinitionSha256, sha256, "product.sourceDefinitionSha256");
+    const sources = object(root.sources, "sources");
+    exactKeys(sources, [...components], "sources");
+    exactKeys(expected.sources, [...components], "expected sources");
+    for (const name of components) {
+        const row = object(sources[name], name);
+        exactKeys(row, ["path", "tree"], name);
+        for (const key of ["path", "tree"] as const) {
+            equal(row[key], source.components[name][key], name + "." + key);
+            equal(row[key], expected.sources[name][key], name + "." + key);
+        }
+    }
+}
 
 export function validateLocalEvidence(value: unknown, expected: LocalExpected): void {
     const root = object(value, "evidence");
     exactKeys(root, ["schemaVersion", "releaseIdentity", "producer", "product", "sources", "artifactSet", "artifactSetSha256", "localBuild", "vehicle", "uninstall", "cleanState"], "evidence");
-    equal(root.schemaVersion, 1, "schemaVersion");
+    equal(root.schemaVersion, 2, "schemaVersion");
     equal(root.releaseIdentity, "1.0.0-beta1", "releaseIdentity");
     const producer = object(root.producer, "producer");
     exactKeys(producer, ["repository", "workflowPath", "workflowCommitSha", "workflowBlobSha", "ref", "runId", "runAttempt", "job", "artifactName"], "producer");
@@ -197,18 +222,7 @@ export function validateLocalEvidence(value: unknown, expected: LocalExpected): 
     equal(producer.job, "ingest", "producer.job");
     equal(producer.artifactName, "beta1-local-delivery-evidence", "producer.artifactName");
     for (const key of ["workflowCommitSha", "workflowBlobSha", "runId", "runAttempt"] as const) equal(producer[key], expected.producer[key], `producer.${key}`);
-    const product = object(root.product, "product");
-    exactKeys(product, ["commit", "tree", "workflowBlobSha", "sourceDefinitionSha256", "trustDocumentSha256"], "product");
-    for (const key of ["commit", "tree", "workflowBlobSha", "sourceDefinitionSha256", "trustDocumentSha256"] as const) equal(product[key], expected.product[key], `product.${key}`);
-    const sources = object(root.sources, "sources");
-    exactKeys(sources, Object.keys(expected.sources), "sources");
-    for (const [name, identity] of Object.entries(expected.sources)) {
-        if (!identity) throw new Error(`expected source identity is missing: ${name}`);
-        const source = object(sources[name], `sources.${name}`);
-        exactKeys(source, ["commit", "tree"], `sources.${name}`);
-        equal(source.commit, identity.commit, `sources.${name}.commit`);
-        equal(source.tree, identity.tree, `sources.${name}.tree`);
-    }
+    checkProduct(root, expected);
     const setDigest = sha(root.artifactSetSha256, "artifactSetSha256");
     artifactSet(root.artifactSet, setDigest);
     let previous = "0".repeat(64);
@@ -226,15 +240,16 @@ export function validateLocalEvidence(value: unknown, expected: LocalExpected): 
 
 export type CiExpected = {
     producer: { workflowCommitSha: string; workflowBlobSha: string; runId: string; runAttempt: string };
-    product: { commit: string; workflowBlobSha: string; sourceDefinitionSha256: string; trustDocumentSha256: string };
+    product: LocalExpected["product"];
+    sources: LocalExpected["sources"];
     ci: { runId: string; runAttempt: string; finalClosure: { id: string; digest: string; payloadSha256: string }; installerPackages: { id: string; digest: string; payloadSha256: string } };
     artifactSet?: ArtifactSet;
 };
 
 export function validateCiVehicleEvidence(value: unknown, expected: CiExpected): void {
     const root = object(value, "evidence");
-    exactKeys(root, ["schemaVersion", "releaseIdentity", "producer", "product", "ci", "artifactSet", "artifactSetSha256", "vehicle", "uninstall", "cleanState"], "evidence");
-    equal(root.schemaVersion, 1, "schemaVersion");
+    exactKeys(root, ["schemaVersion", "releaseIdentity", "producer", "product", "sources", "ci", "artifactSet", "artifactSetSha256", "vehicle", "uninstall", "cleanState"], "evidence");
+    equal(root.schemaVersion, 2, "schemaVersion");
     equal(root.releaseIdentity, "1.0.0-beta1", "releaseIdentity");
     const producer = object(root.producer, "producer");
     exactKeys(producer, ["repository", "workflowPath", "workflowCommitSha", "workflowBlobSha", "ref", "runId", "runAttempt", "job", "artifactName"], "producer");
@@ -244,9 +259,7 @@ export function validateCiVehicleEvidence(value: unknown, expected: CiExpected):
     equal(producer.job, "ingest", "producer.job");
     equal(producer.artifactName, "beta1-ci-vehicle-evidence", "producer.artifactName");
     for (const key of ["workflowCommitSha", "workflowBlobSha", "runId", "runAttempt"] as const) equal(producer[key], expected.producer[key], `producer.${key}`);
-    const product = object(root.product, "product");
-    exactKeys(product, ["commit", "workflowBlobSha", "sourceDefinitionSha256", "trustDocumentSha256"], "product");
-    for (const key of ["commit", "workflowBlobSha", "sourceDefinitionSha256", "trustDocumentSha256"] as const) equal(product[key], expected.product[key], `product.${key}`);
+    checkProduct(root, expected);
     const ci = object(root.ci, "ci");
     exactKeys(ci, ["runId", "runAttempt", "finalClosure", "installerPackages"], "ci");
     equal(ci.runId, expected.ci.runId, "ci.runId");

@@ -4,12 +4,12 @@
 
 **English** | [Русский](component-tabs.ru.md)
 
+`Tabs` renders the sidebar and animates its selection indicator. See [Screen](component-screen.md) for the mapping between tabs and panels.
+
 ## Architecture
 
 - **[Tabs.java](../../voboost-components/src/main/java/ru/voboost/components/tabs/Tabs.java)** — Java Custom View: vertical sidebar, animated selection, canvas rendering
 - **[Tabs.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/tabs/Tabs.compose.kt)** — Kotlin Compose wrapper
-
-Vertical navigation sidebar with sliding selection indicator.
 
 ## Usage
 
@@ -151,16 +151,7 @@ TabItem item = TabItem.create("vehicle", labels)
     .build();
 ```
 
-A tab with `more(true)` renders a trailing ">" indicator on the right side of the tab. The
-indicator is drawn from 30x30 PNG assets, with a separate pair per theme brightness:
-dark themes use `Tabs_theme_dark.png` / `Tabs_theme_dark.Tabs_pressed.png` (copied byte-for-byte
-from the original Voyah `icon_menu_more_nor.png` / `icon_menu_more_pre.png`, gray+alpha);
-light themes use `Tabs_theme_light.png` / `Tabs_theme_light.Tabs_pressed.png` (from the Voyah
-`resc-defaulttheme-simple` light skin, RGBA with `#2d3442` matching the unselected text color).
-When the user touches such a tab the indicator switches to the `*_pressed` variant — matches
-the original `state_pressed` behavior on the trailing icon. PNGs are loaded lazily from
-classpath alongside `Tabs.class`. The text and background of the tab itself do not change on
-press — only the more-indicator does.
+An enabled `more(true)` tab is an action when tapped, not an ordinary selection. Pressing it changes the text color and the trailing 30 × 30 icon, not the selection background. `Tabs` loads the regular and pressed PNGs lazily for the current light or dark theme. Lifting on the same tab calls `OnValueChangeListener` even on repeated taps, without changing `selectedValue` or dispatching an index. Leaving the tab or cancelling aborts the press. A programmatic `setSelectedValue` can still select an enabled `more` item.
 
 ### Compose Wrapper
 
@@ -177,7 +168,7 @@ fun Tabs(
 
 ### Builder API
 
-Fluent builder for constructing a fully-configured `Tabs` in one call (Tabs.java:933-1001).
+Use `Tabs.create` to configure the sidebar in Java.
 The builder defensively copies the supplied items list at the Builder boundary and rejects null
 context/theme/language/items and null item elements there. It resolves the effective selected
 value — an explicit `selectedValue(value)`, else the first `TabItem` whose `isSelected()` is
@@ -205,7 +196,7 @@ Tabs tabs = Tabs.create(context, Theme.FREE_LIGHT, Language.EN, items)
 matches no item throws `IllegalArgumentException` before any Tabs View state is mutated.
 `topPadding(px)` must be non-negative.
 
-Builder methods (all return `Builder`):
+Configuration methods return the builder. `build()` returns the tabs.
 
 | Method | Description |
 |--------|-------------|
@@ -247,14 +238,9 @@ persist its selection across configuration changes; the caller is responsible fo
 
 ### Selection state
 
-`selectedValue` always references an existing item value or is empty — it is never left as an
-orphan. `setSelectedValue` with an unknown value (no matching item) clears the selection to `""`
-and resets the indicator geometry (`animatedY`/`animatedYInitialized`) so a stale position cannot
-paint a ghost indicator; this orphan clear does not fire `OnValueChangeListener`. `setItems` that
-no longer contains the current value performs the same clear before layout, and an empty item list
-leaves the selection `""`. With duplicate item values, the FIRST matching item owns the indicator
-geometry. As defense-in-depth, `drawSelectionIndicator` also guards on `selectedIndex >= 0`, so no
-draw path can use stale coordinates.
+`setItems(null)` clears the list. If the current value disappears, or `setSelectedValue` receives an unknown value, selection becomes `""` and indicator coordinates are reset. Drawing requires a nonempty selection and a valid index. With duplicates the first matching item owns the indicator.
+
+Programmatic selection of a matching enabled item sends its index even for a repeat. The value listener is separate: it runs only with `triggerCallback = true` if the value changed and is still current after index callbacks. An unknown nonempty value cannot satisfy that test. An explicit clear with `""` or `null` can, since `null` becomes `""`. A disabled item leaves the selection unchanged.
 
 | Constant (TabsTheme) | Value |
 |----------------------|-------|
@@ -319,7 +305,7 @@ tabs.setItems(Arrays.asList(enabledTab, disabledTab));
 ```
 
 Disabled tabs:
-- Are displayed with gray text
+- Use the theme’s disabled text color
 - Do not respond to touch events
 - Are ignored when selected via `setSelectedValue()`
 - Do not trigger `OnValueChangeListener`

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {launcherToggleReturnedHome, waitToggleFocus} from "../../release/emulator-gate.ts";
 import {parseUi} from "../emulator/installer-ui.ts";
-const xml=readFileSync(new URL("../../testdata/emulator/cycle124-case18-home.xml",import.meta.url),"utf8");
+const xml=readFileSync(new URL("./fixtures/emulator/cycle124-case18-home.xml",import.meta.url),"utf8");
 test("actual case18 retained Home is a launcher-only post-confirmation recovery",()=>{
  const nodes=parseUi(xml); assert.equal(launcherToggleReturnedHome("launcher-apps",nodes),true);
  for(const id of ["settings","font-cyrillic","vehicle-drive-forced-ev"]) assert.equal(launcherToggleReturnedHome(id,nodes),false);

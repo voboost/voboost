@@ -73,8 +73,8 @@ test("carried root read baseline requires complete unchanged same-boot operation
   assert.deepEqual(rootVehicleState([record, unavailable], "fev", authority, 11, [record]), { status: "unavailable" });
 });
 function queuedLayout() {
-  const proof = JSON.parse(readFileSync(new URL("../../testdata/emulator-cycle64/queued-layout-proof.json", import.meta.url), "utf8")).record;
-  const actual = JSON.parse(readFileSync(new URL("../../testdata/emulator-cycle64/truncated-layout-events.json", import.meta.url), "utf8"));
+  const proof = JSON.parse(readFileSync(new URL("./fixtures/emulator-cycle64/queued-layout-proof.json", import.meta.url), "utf8")).record;
+  const actual = JSON.parse(readFileSync(new URL("./fixtures/emulator-cycle64/truncated-layout-events.json", import.meta.url), "utf8"));
   const rows = actual.map((record, index) => {
     const row = { ...JSON.parse(record.message.slice(8)), record: { ...record, sequence: 110 + index, timestamp: "2026-10-08T10:00:01Z" } };
     if (row.event === "ui.layout.capture") row.fields = { captureId: row.fields.captureId, desiredRevision: proof.fields.documentGeneration, snapshotSha256: proof.fields.snapshotSha256, generationId: proof.fields.generationId, catalogSha256: proof.fields.catalogSha256, effectiveLanguage: "en", count: 8, rootWidth: 1380 };
@@ -108,7 +108,7 @@ test("no-op locale capture accepts newest independent same-boot enqueue identity
 });
 
 test("actual ordinary diagnostic JSON decodes safe progress and binds the selected serial", () => {
-  const stdout = readFileSync(new URL("../../testdata/emulator-cycle64/diagnostics-stdout.txt", import.meta.url), "utf8");
+  const stdout = readFileSync(new URL("./fixtures/emulator-cycle64/diagnostics-stdout.txt", import.meta.url), "utf8");
   assert.deepEqual(vehicleArmed(diagnosticBody(stdout, "emulator-5562")), { fev: { status: "present", value: false }, pw: { status: "present", value: false } });
   const value = JSON.parse(stdout.split("\n").find((line) => line.startsWith("{"))!);
   for (const changed of [{ ...value, schemaVersion: 2 }, { ...value, deviceSerial: "foreign" }, { ...value, body: false }, { ...value, stderr: null }, { ...value, passed: true }])
@@ -162,7 +162,7 @@ test("actual full layout preserves original eight roles and source radio widths 
   assert.throws(() => layoutCapture(rows.map((row, index) => index === 1 ? { ...row, fields: { ...row.fields, width: 120 } } : row), "en", geometry, authority), /source|geometry/);
 });
 test("actual truncated snapshot identity is rejected independently of the existing revision guard", () => {
-  const records = JSON.parse(readFileSync(new URL("../../testdata/emulator-cycle64/truncated-layout-events.json", import.meta.url), "utf8"));
+  const records = JSON.parse(readFileSync(new URL("./fixtures/emulator-cycle64/truncated-layout-events.json", import.meta.url), "utf8"));
   const rows = records.map((record) => ({ ...JSON.parse(record.message.slice(8)), record }));
   assert.equal(rows[0].fields.snapshotIdentity.length, 256);
   assert.throws(() => JSON.parse(rows[0].fields.snapshotIdentity));

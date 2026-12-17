@@ -1,0 +1,57 @@
+{
+    "$schema": "https://schema.tauri.app/config/2",
+    "productName": "Voboost Installer",
+    "mainBinaryName": "voboost-installer",
+    "version": "1.0.0-beta1",
+    "identifier": "ru.voboost.installer",
+    "build": {
+        "beforeDevCommand": "npm run dev",
+        "devUrl": "http://localhost:5173",
+        "beforeBuildCommand": "npm run tauri:prepare",
+        "frontendDist": "dist"
+    },
+    "app": {
+        "windows": [
+            {
+                "label": "main",
+                "create": false,
+                "url": "index.html",
+                "title": "Voboost Installer",
+                "width": 1060,
+                "height": 740,
+                "minWidth": 900,
+                "minHeight": 640,
+                "center": true,
+                "resizable": true,
+                "fullscreen": false,
+                "visible": true,
+                "decorations": true,
+                "transparent": false,
+                "devtools": false
+            }
+        ],
+        "security": {
+            "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+        }
+    },
+    "bundle": {
+        "active": false,
+        "targets": [],
+        "icon": [
+            "icons/32x32.png",
+            "icons/128x128.png",
+            "icons/128x128@2x.png",
+            "icons/icon.icns",
+            "icons/icon.ico"
+        ],
+        "resources": ["resources-staged/**/*"],
+        "category": "Utility",
+        "shortDescription": "Install Voboost on your vehicle",
+        "longDescription": "Cross-platform installer for Voboost Android application. Supports Windows, macOS and Linux.",
+        "copyright": "© 2026 Voboost",
+        "macOS": {
+            "bundleName": "Voboost Installer",
+            "minimumSystemVersion": "11.0"
+        }
+    }
+}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launcherFinallyCleanup, assertRegressionInvocation, ownedFixtureCleanupAllowed, regressionSummary, EXECUTION_ORDER } from "../../release/emulator-gate.ts";
 const root = resolve(import.meta.dirname, "../..");
@@ -11,14 +11,13 @@ test("only exact absence followed by successful owned install permits removal", 
  assert.equal(ownedFixtureCleanupAllowed({...receipt, source: "tests/fixtures/launcher"}), true);
  for (const mutation of [{owned:false},{package:"foreign"},{source:"foreign"},{originalAbsenceAction:null},{installAction:null},{installAction:9},{originalAbsenceAction:0}]) assert.equal(ownedFixtureCleanupAllowed({...receipt,...mutation}),false);
 });
-test("launcher cannot dispatch Voboost install or uninstall", () => {
+test("launcher cannot dispatch Voboost install or uninstall", t => {
  for(const flag of ["--install","--uninstall","--uninstall-emergency"]) assert.throws(()=>assertRegressionInvocation({args:[flag]} as any,"launcher"));
  for(const action of ["fault-window","observe-settings-uninstall","install-fixture","remove-fixture"]) {
- const scratch=join(root,"build","launcher-regression-test-"+process.pid+"-"+action);mkdirSync(scratch,{recursive:true});const path=join(scratch,"request.json");writeFileSync(path,JSON.stringify({action}));
+ const scratch=launcherTemp(t);const path=join(scratch,"request.json");writeFileSync(path,JSON.stringify({action}));
  const invocation={args:["--emulator-check",path]} as any;
  if(action.endsWith("fixture")) {assert.doesNotThrow(()=>assertRegressionInvocation(invocation,"launcher"));assert.throws(()=>assertRegressionInvocation(invocation,"vehicle"));}
  else assert.throws(()=>assertRegressionInvocation(invocation,"launcher"));
- rmSync(scratch,{recursive:true});
  }
 });
 test("full27 remains unchanged and launcher summary cannot assert full acceptance",()=>{
@@ -72,57 +71,59 @@ test("theme restoration refuses retained transaction, installer, released lease 
  for(const changed of [{activeOperation:{id:"unknown-child"}},{activeOperation:undefined},{installerActive:true},{faultLive:true},{monitorHealthy:false},{leaseStatus:"released"}])assert.equal(launcherThemeRestoreAllowed({...valid,...changed}),false);
 });
 
-test("theme proof uses native session.ui and binds the exact final window frame",async()=>{
- const {stripTypeScriptTypes}=await import("node:module");
- const source=readFileSync(join(root,"release/emulator-gate.ts"),"utf8");
- const start=source.indexOf("export function launcherThemeSnapshotProof("),end=source.indexOf("export function selectedLauncherTheme(",start);
- const compile=Function("nativeTreeAction","uniqueNode","selectedLauncherTheme","readFileSync","digest","jsonReceipt","parseUi",stripTypeScriptTypes(source.slice(start,end)).replace("export function","function")+"return launcherThemeSnapshotProof;");
- const w={id:17,rootPackage:"com.qinggan.app.setting",type:1,inputFocused:true,frameSha256:"frame",captureStart:10,captureEnd:20,capture:{source:"native",observationId:"one"}};
- const nodes=[{resource:"com.qinggan.app.setting:id/recyclerview_theme_pic",windowRef:w}];
- let calls=0;
- const native=(e,a)=>{calls++;if(a.invalid)throw new Error("native retained authority differs");return nodes;};
- const digest=(bytes)=>(awaitDigest)(bytes);
- const {createHash}=await import("node:crypto");
- const awaitDigest=bytes=>createHash("sha256").update(bytes).digest("hex");
- const proof=compile(native,(rows,p)=>{const matches=rows.filter(p);assert.equal(matches.length,1);return matches[0];},()=>({label:"Classic",style:"metal"}),readFileSync,digest,JSON.parse,()=>nodes);
- const action={nativeOperation:"session.ui",exitCode:0,context:{bootId:"boot"},artifacts:[{kind:"stdout",path:"native-response",sha256:"hash"}]};
- assert.deepEqual(proof({},action,nodes,"boot"),{path:"native-response",sha256:"hash"});assert.equal(calls,1);
- for(const changed of [{...action,context:{bootId:"other"}},{...action,artifacts:[]},{...action,invalid:true}])assert.throws(()=>proof({},changed,nodes,"boot"));
- for(const change of [{frameSha256:"other"},{id:18},{captureStart:11},{capture:{source:"native",observationId:"other"}}])assert.throws(()=>proof({},action,[{...nodes[0],windowRef:{...w,...change}}],"boot"),/authority differs/);
- const scratch=join(root,"build","theme-proof-test-"+process.pid);mkdirSync(scratch,{recursive:true});
- try{
-  const request=join(scratch,"request.json"),response=join(scratch,"response.json");
-  writeFileSync(request,JSON.stringify({action:"snapshot"}));writeFileSync(response,JSON.stringify({schemaVersion:1,serial:"emulator-5574",body:"validated-xml"}));
-  const legacy={exitCode:0,args:["--emulator-check",request],context:{bootId:"boot"},artifacts:[{kind:"request",path:request,sha256:digest(readFileSync(request))},{kind:"stdout",path:response,sha256:digest(readFileSync(response))}]};
-  assert.equal(proof({runtime:{serial:"emulator-5574"}},legacy,nodes,"boot").path,response);
-  assert.throws(()=>proof({runtime:{serial:"other"}},legacy,nodes,"boot"),/receipt differs/);
-  writeFileSync(response,"tampered");assert.throws(()=>proof({runtime:{serial:"emulator-5574"}},legacy,nodes,"boot"),/bytes differ/);
- }finally{rmSync(scratch,{recursive:true});}
- assert(source.includes("evidence.actions.slice(firstThemeSnapshot).findLast"));
+import {retainTree} from "./native-capture-fixture.ts";
+import {parseUi} from "../emulator/installer-ui.ts";
+import {serializedWindows} from "../emulator/window-fixture.ts";
+import {createHash} from "node:crypto";
+import {launcherThemeSnapshotProof as proof,nativeTreeAction,finalThemeAction,canRestoreTheme} from "../../release/emulator-gate.ts";
+function launcherTemp(t:import('node:test').TestContext) {
+  const parent=join(root,"build/unit-fixtures");mkdirSync(parent,{recursive:true});
+  const scratch=mkdtempSync(join(parent,"launcher-"));t.after(()=>rmSync(scratch,{recursive:true}));return scratch;
+}
+test("theme proof replays native and legacy receipts and binds the final frame",t=>{
+ const scratch=launcherTemp(t),owner="com.qinggan.app.setting",labels=["Classic","Speedy Dash","Other"];
+ const {action,evidence}=retainTree(scratch,1,screen=>{
+   screen.windows[0].package=owner;
+   const base={...screen.nodes[0],package:owner,text:""};
+   screen.nodes=[{...base,resource_id:owner+":id/recyclerview_theme_pic"}];
+   for(const [i,text] of labels.entries()){
+     const id=String(2+i*2),selected=i===0;
+     screen.nodes.push({...base,id,parent:"1",resource_id:owner+":id/rl_root",selected,clickable:true,actionable_candidate:true},
+       {...base,id:String(3+i*2),parent:id,resource_id:owner+":id/tv_title",text,selected});
+   }
+ });
+ const nodes=nativeTreeAction(evidence,action),boot=action.context.bootId;
+ const observed={...evidence,actions:[{...action,exitCode:1},action]};
+ assert.equal(finalThemeAction(observed,1),action);assert.equal(finalThemeAction(observed,2),undefined);
+ assert.equal(proof(evidence,action,nodes,boot).path,action.artifacts[1].path);
+ for(const patch of [{frameSha256:"other"},{id:18},{captureStart:11},{capture:{source:"native",observationId:"other"}}])
+   assert.throws(()=>proof(evidence,action,nodes.map(n=>({...n,windowRef:{...n.windowRef,...patch}})) as any,boot),/authority differs/);
+ for(const changed of [{...action,context:{bootId:"other"}},{...action,artifacts:[]},{...action,exitCode:1}])assert.throws(()=>proof(evidence,changed,nodes,boot));
+ writeFileSync(action.artifacts[1].path,"tampered");assert.throws(()=>proof(evidence,action,nodes,boot),/response differs/);
+ const template=serializedWindows.match(/<node [^>]*><\/node>/u)![0];
+ const card=(resource:string,index:number,text="",children="",selected=false)=>template.replace('index="0"',`index="${index}"`)
+   .replace(':id/root',':id/'+resource).replace('text=""',`text="${text}"`).replace('selected="false"',`selected="${selected}"`)
+   .replace('clickable="false"',`clickable="${resource==='rl_root'}"`).replace('</node>',children+'</node>');
+ const cards=labels.map((text,i)=>card('rl_root',i,'',card('tv_title',0,text,'',i===0),i===0)).join('');
+ const body=serializedWindows.replace(template,card('recyclerview_theme_pic',0,'',cards)).replaceAll('fixture.navigation',owner);
+ const legacyNodes=parseUi(body),request=join(scratch,"request.json"),response=join(scratch,"response.json");
+ writeFileSync(request,JSON.stringify({action:"snapshot"}));writeFileSync(response,JSON.stringify({schemaVersion:1,serial:evidence.runtime.serial,body}));
+ const artifact=(kind,path)=>({kind,path,sha256:createHash('sha256').update(readFileSync(path)).digest('hex')});
+ const legacy={exitCode:0,args:["--emulator-check",request],context:{bootId:boot},artifacts:[artifact('request',request),artifact('stdout',response)]};
+ assert.equal(proof(evidence,legacy,legacyNodes,boot).path,response);
+ assert.throws(()=>proof({runtime:{serial:"other"}},legacy,legacyNodes,boot),/receipt differs/);
+ writeFileSync(response,"tampered");assert.throws(()=>proof(evidence,legacy,legacyNodes,boot),/bytes differ/);
 });
-
 
 test("theme restore caller maps absent diagnostic window to boolean false",()=>{
- const source=readFileSync(join(root,"release/emulator-gate.ts"),"utf8");
- const expression=source.match(/launcherThemeRestoreAllowed\((\{ activeOperation: evidence\.activeOperation[^\n]+? \})\)/)?.[1];assert(expression);
- const call=Function("launcherThemeRestoreAllowed","evidence","installerActive","faultLive","monitorResult","return launcherThemeRestoreAllowed("+expression+");");
  const evidence={activeOperation:null,leaseStatus:"retained"};
- assert.equal(call(launcherThemeRestoreAllowed,evidence,false,null,null),true);
- assert.equal(call(launcherThemeRestoreAllowed,evidence,false,()=>{},null),false);
- assert.equal(call(launcherThemeRestoreAllowed,evidence,true,null,null),false);
+ assert.equal(canRestoreTheme(evidence,false,null,null),true);
+ assert.equal(canRestoreTheme(evidence,false,()=>{},null),false);
+ assert.equal(canRestoreTheme(evidence,true,null,null),false);
 });
 
 
-import { stripTypeScriptTypes } from "node:module";
-const inventorySource = readFileSync(join(root,"release/emulator-gate.ts"),"utf8");
-const inventoryBody = inventorySource.slice(
- inventorySource.indexOf("  const launcherVisibleInventory = async () => {"),
- inventorySource.indexOf("  let vehicleNodes: UiNode[] = [];"),
-);
-assert(inventoryBody.startsWith("  const launcherVisibleInventory"));
-const inventoryCaseAssertion = inventorySource.match(/const missing = originalOemItems\.filter\(label => !current\.includes\(label\)\);\n\s*if \(missing\.length\) throw new Error\([^\n]+/);
-assert(inventoryCaseAssertion);
-const assertInventoryRetained = Function("originalOemItems","current",inventoryCaseAssertion[0]);
+import { assertInventoryRetained, assertCleanLauncherGrid, visibleLauncherInventory } from "../../release/emulator-gate.ts";
 function visibleInventoryHarness(pages:string[][], options:{cycle?:boolean;windowDrift?:boolean;bootDrift?:boolean;delayedReads?:number;invisible?:string[]}={}) {
  let pageIndex=0, clock=0, bootReads=0, pendingReads=0, pendingIndex=0, gestures=0, snapshots=0;
  let latest:any;
@@ -148,18 +149,10 @@ function visibleInventoryHarness(pages:string[][], options:{cycle?:boolean;windo
   now:()=>clock,
   delay:(resolve:()=>void,ms:number)=>{clock+=ms;resolve();},
  };
- const body=stripTypeScriptTypes(
-  "(async()=>{let launcherCurrentPage; const native=true;"+
-  "const bootObservation=harness.boot;"+
-  "const launcherPage=async()=>{launcherCurrentPage=await harness.page();return launcherCurrentPage;};"+
-  "const launcherGrid=async(first)=>{if(first!==true)throw new Error('not first page');return(await launcherPage()).items;};"+
-  "const unavailable=(message)=>{throw new Error('UNAVAILABLE: '+message);};"+
-  "const ui={call:harness.gesture,launcherPointerAuthority:(grid)=>({authorityGrid:grid})};"+
-  "const performance={now:harness.now};const setTimeout=harness.delay;"+
-  inventoryBody+"return launcherVisibleInventory();})()",
-  {mode:"strip"},
- );
- return {run:()=>Function("harness","return "+body)(harness),
+ return {run:()=>visibleLauncherInventory({native:true, bootObservation:harness.boot, launcherPage:harness.page,
+   currentPage:()=>latest, launcherGrid:async first=>{assert.equal(first,true);return (await harness.page()).items;},
+   ui:{call:harness.gesture,launcherPointerAuthority:grid=>({authorityGrid:grid})}, now:harness.now,
+   pause:async ms=>{clock+=ms;}}),
   counts:()=>({gestures,snapshots})};
 }
 test("visible OEM inventory follows displaced Settings onto next page",async()=>{
@@ -167,8 +160,6 @@ test("visible OEM inventory follows displaced Settings onto next page",async()=>
  const h=visibleInventoryHarness([["Voboost Fixture","Cloud Space","Map","Music"],["Settings","APKPure"]]);
  const found=await h.run();assert.deepEqual(found,["Voboost Fixture","Cloud Space","Map","Music","Settings","APKPure"]);
  assert.doesNotThrow(()=>assertInventoryRetained(baseline,found));assert.equal(h.counts().gestures,2);
- assert(inventorySource.includes("const current = await launcherVisibleInventory();"));
- assert(inventorySource.includes("const retained = await launcherVisibleInventory();"));
 });
 test("visible OEM inventory fails real missing item and ignores invisible neighbor",async()=>{
  for(const invisible of [[],["Settings"]]){
@@ -179,18 +170,18 @@ test("visible OEM inventory fails real missing item and ignores invisible neighb
 });
 test("visible OEM inventory rejects nonterminal page cycle",async()=>{
  const h=visibleInventoryHarness([["Cloud Space"],["Music"]],{cycle:true});
- await assert.rejects(h.run(),/UNAVAILABLE: launcher inventory repeated a nonterminal page/);
+ await assert.rejects(h.run(),/launcher inventory repeated a nonterminal page/);
  assert.equal(h.counts().gestures,2);
 });
 test("visible OEM inventory keeps twelve page bound",async()=>{
  const h=visibleInventoryHarness(Array.from({length:13},(_,i)=>["page"+i]));
- await assert.rejects(h.run(),/UNAVAILABLE: launcher inventory exceeded bounded twelve-page/);
+ await assert.rejects(h.run(),/launcher inventory exceeded bounded twelve-page/);
  assert.equal(h.counts().gestures,12);
 });
 test("visible OEM inventory rejects boot and window drift",async()=>{
  for(const options of [{bootDrift:true},{windowDrift:true}]){
   const h=visibleInventoryHarness([["Cloud Space"],["Settings"]],options);
-  await assert.rejects(h.run(),/UNAVAILABLE: launcher inventory (crossed a boot|window changed)/);
+  await assert.rejects(h.run(),/launcher inventory (crossed a boot|window changed)/);
  }
 });
 test("visible OEM inventory settles delayed animation without input replay",async()=>{
@@ -201,7 +192,8 @@ test("visible OEM inventory settles delayed animation without input replay",asyn
 test("visible OEM inventory cleanup detects removed fixture on another page",async()=>{
  const h=visibleInventoryHarness([["Cloud Space"],["Settings","Voboost Fixture"]]);
  const retained=await h.run();
- const assertion=inventorySource.match(/if \(retained\.some\(\(label\) => \/Voboost Fixture\/i\.test\(label\)\)\) throw new Error\([^\n]+/);
- assert(assertion);
- assert.throws(()=>Function("retained",assertion[0])(retained),/removed fixture remains in fresh OEM grid/);
+ const original=["Cloud Space","Settings"];
+ assert.throws(()=>assertCleanLauncherGrid(original,retained),/removed fixture remains in fresh OEM grid/);
+ assert.throws(()=>assertCleanLauncherGrid(original,["Cloud Space"]),/observed OEM grid item lost after fixture cleanup/);
+ assert.doesNotThrow(()=>assertCleanLauncherGrid(original,original));
 });

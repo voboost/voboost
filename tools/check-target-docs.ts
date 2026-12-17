@@ -13,7 +13,7 @@ const directories = kind === "user"
     : kind === "developer"
       ? ["docs-dev"]
       : ["docs-user", "docs-dev"];
-const errors = validateTargetDocs(kind);
+const errors = validateTargetDocs(kind, requested === "--unit");
 
 if (kind !== "user" && !checkAgentStatus(root)) {
     errors.push(`${join(root, "docs-dev/agents-status.md")}: generated agent status is stale`);

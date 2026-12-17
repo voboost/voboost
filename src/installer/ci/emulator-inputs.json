@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "repositories": [
+    {
+      "name": "voboost",
+      "repository": "voboost/voboost",
+      "commit": "baee84a49a60ce433ec8e9e59e272033f108f356"
+    },
+    {
+      "name": "voboost-inject",
+      "repository": "voboost/voboost-inject",
+      "commit": "d6410690237dd1bd4c5f2d0868832a02f7014918"
+    }
+  ]
+}

@@ -4,14 +4,14 @@
 
 **English** | [Русский](component-screen.ru.md)
 
+`Screen` manages [Tabs](component-tabs.md) in the sidebar and [Panel](component-panel.md) in the content area. The sidebar and each panel scroll separately.
+
 ## Architecture
 
 - **[Screen.java](../../voboost-components/src/main/java/ru/voboost/components/screen/Screen.java)** — Java ViewGroup: full-screen container, layout management
 - **[Screen.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/screen/Screen.compose.kt)** — Kotlin Compose wrapper
 - **[ScreenTheme.java](../../voboost-components/src/main/java/ru/voboost/components/screen/ScreenTheme.java)** — Theme colors and dimension/animation constants
 - **[ScreenView.java](../../voboost-components/src/main/java/ru/voboost/components/screen/ScreenView.java)** — ScrollView wrapper with rubber-band stretch; wraps Tabs and each Panel
-
-Root container that manages Tabs (sidebar) and Panel (content area) layout.
 
 ## Usage
 
@@ -28,6 +28,11 @@ screen.setGapX(0);
 Panel[] panels = new Panel[] { panel1, panel2 };
 screen.setPanels(panels);
 Tabs tabs = new Tabs(context);
+tabs.setItems(Arrays.asList(
+    new TabItem("store", Map.of("en", "Store")),
+    new TabItem("settings", Map.of("en", "Settings"))
+));
+tabs.setSelectedValue("store");
 screen.setTabs(tabs);
 
 // Screen lift
@@ -182,7 +187,7 @@ be non-negative and a negative value throws before any of the three is applied. 
 applies offsets and the animation toggle before panels and tabs, sets panels before tabs so
 `setActivePanel()` can find them, and returns a fully-configured, unattached `Screen`.
 
-Builder methods (all return `Builder`):
+Configuration methods return the builder. `build()` returns the screen.
 
 | Method | Description |
 |--------|-------------|
@@ -239,7 +244,7 @@ panels receive no extra call on reorder, while a removed and later re-added pane
 
 Calling `setPanels` repeatedly with the same instances is idempotent. Reordering preserves the active
 panel by identity and moves its existing wrapper; removing that panel clears the selection. A valid
-`setActivePanel` attaches exactly one visible wrapper, while an invalid index clears both
+`setActivePanel` leaves one panel wrapper after the transition. During animation both incoming and outgoing wrappers are attached. An invalid index clears both
 `getActivePanel()` and every attached panel wrapper. The supplied array and arrays returned by
 `getPanels()` cannot mutate Screen's owned ordering. A null array clears the panels. A null entry
 or the same `Panel` instance at multiple indexes is rejected with `IllegalArgumentException`
@@ -274,7 +279,7 @@ screen/
 ## Limitations
 
 - Screen must be measured before animations work correctly
-- Panel transitions require valid Screen dimensions (width > 0, height > 0)
+- The first activation is immediate. Later transitions need a positive wrapper height: the screen height in compact mode, otherwise that height minus `offsetY`.
 - Rapid panel switching (faster than 300ms) may cancel previous animations
 - Toast messages are not persistent across configuration changes
 - Detaching Screen terminally releases and removes its current Toast and clears `getCurrentToast()`;
@@ -284,7 +289,7 @@ screen/
 ## Performance Considerations
 
 - Panel transition animations run on the UI thread for 300ms
-- Each panel is measured and laid out on every transition
+- The screen measures the active wrapper and, during a transition, the outgoing wrapper. It does not measure every inactive panel.
 - Theme and language propagation snapshots the current logical children; child setters own depth
 - For large numbers of child components, consider lazy loading
 - Toast views are added to the Screen view hierarchy and removed on dismiss or Screen detach
@@ -303,7 +308,7 @@ screen/
 
 ### Toast not showing
 - Ensure theme has been set before showing toast
-- Check that toast duration is valid (DURATION_SHORT or DURATION_LONG)
+- Use a nonnegative duration in milliseconds. Zero disables automatic dismissal.
 - Verify that Screen is attached to window
 
 ### Memory leaks
@@ -348,7 +353,7 @@ fun MyScreen() {
             TabItem("settings", mapOf("en" to "Settings")),
             TabItem("profile", mapOf("en" to "Profile"))
         ),
-        panels = arrayOf(createSettingsPanel(), createProfilePanel()),
+        panels = remember { arrayOf(createSettingsPanel(), createProfilePanel()) },
         selectedTab = selectedTab,
         onTabSelected = { selectedTab = it },
         theme = Theme.FREE_LIGHT,
@@ -426,7 +431,6 @@ Identity and lifecycle:
   general Compose layout system.
 - `onViewCreated` fires exactly once per newly created native Screen, after the first update
   installs initial properties/listeners/tree; it is not replayed on recomposition.
-- Validation throws `IllegalArgumentException` with the parent path and offending key before any
-  native View is created or mutated (unknown `selectedPanelKey`, duplicate/empty keys).
+- The root `Screen` already exists when validation runs. Before updating its properties or creating child views, the validator requires at least one panel, nonempty and unique panel keys, a matching `selectedPanelKey` and unique sibling keys within each panel, section and row. Invalid content throws `IllegalArgumentException`.
 
 The array-based `Screen(...)` overload above remains available during the compatibility period.

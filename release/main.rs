@@ -34,7 +34,11 @@ fn run(arguments: Vec<String>) -> Result<()> {
     match command {
         "check-definition" => {
             exact_arity(&arguments, 2)?;
-            let definition = Definition::load(Path::new(&arguments[1]))?;
+            let path = Path::new(&arguments[1]);
+            let definition = Definition::load(path)?;
+            if definition.schema == 2 {
+                Definition::load_resolved(path, false)?;
+            }
             println!("{}: valid source definition", definition.release);
         }
         "compose" => compose_command(&arguments)?,
@@ -43,8 +47,8 @@ fn run(arguments: Vec<String>) -> Result<()> {
         "verify-restore" => {
             exact_arity(&arguments, 5)?;
             let definition_path = Path::new(&arguments[1]);
-            let definition = Definition::load(definition_path)?;
-            let definition_sha256 = identity(definition_path)?.1;
+            let (definition, definition_sha256) =
+                Definition::load_resolved(definition_path, false)?;
             let manifest = read_manifest(Path::new(&arguments[2]))?;
             let public = load_verifying_key(Path::new(&arguments[4]))?;
             manifest::verify_restore_pair(
@@ -197,8 +201,7 @@ fn compose_command(arguments: &[String]) -> Result<()> {
         "usage: compose <definition> <artifact-directory> <android-sdk> <apk-evidence-or-dash> <restore-public-key> <output> [<base-definition> <base-manifest> <base-artifact-directory>]"
     );
     let definition_path = Path::new(&arguments[1]);
-    let definition = Definition::load(definition_path)?;
-    let definition_sha256 = identity(definition_path)?.1;
+    let (definition, definition_sha256) = Definition::load_resolved(definition_path, false)?;
     let artifact_directory = Path::new(&arguments[2]);
     let android_sdk = Path::new(&arguments[3]);
     let evidence = (arguments[4] != "-")
@@ -209,8 +212,16 @@ fn compose_command(arguments: &[String]) -> Result<()> {
     let base_definition;
     let base_manifest;
     let base = if arguments.len() == 10 {
-        base_definition = Definition::load(Path::new(&arguments[7]))?;
+        let (verified_base, digest) = Definition::load_resolved(Path::new(&arguments[7]), true)?;
+        base_definition = verified_base;
         base_manifest = read_manifest(Path::new(&arguments[8]))?;
+        manifest::verify_restore_pair(
+            &base_definition,
+            &digest,
+            &base_manifest.artifacts,
+            Path::new(&arguments[9]),
+            &restore_public_key,
+        )?;
         Some((&base_definition, &base_manifest, Path::new(&arguments[9])))
     } else {
         None
@@ -239,11 +250,11 @@ fn compose_command(arguments: &[String]) -> Result<()> {
 
 fn inspect_apk_command(arguments: &[String]) -> Result<()> {
     exact_arity(arguments, 5)?;
-    let definition = Definition::load(Path::new(&arguments[1]))?;
+    let (definition, _) = Definition::load_resolved(Path::new(&arguments[1]), false)?;
     let evidence = verify::inspect_apk(
         &Path::new(&arguments[2]).join("voboost-app.apk"),
         Path::new(&arguments[3]),
-        &definition.repositories.app,
+        definition.apk_commit(),
     )?;
     definition.validate_apk_version_code(evidence.version_code)?;
     let mut bytes = serde_json::to_vec(&evidence)?;
@@ -256,8 +267,7 @@ fn inspect_apk_command(arguments: &[String]) -> Result<()> {
 fn produce_restore_command(arguments: &[String]) -> Result<()> {
     exact_arity(arguments, 5)?;
     let definition_path = Path::new(&arguments[1]);
-    let definition = Definition::load(definition_path)?;
-    let definition_sha256 = identity(definition_path)?.1;
+    let (definition, definition_sha256) = Definition::load_resolved(definition_path, false)?;
     let signing_key = load_signing_key(Path::new(&arguments[4]))?;
     produce_restore_pair(
         &definition,

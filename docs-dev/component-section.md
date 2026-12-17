@@ -4,13 +4,13 @@
 
 **English** | [Русский](component-section.ru.md)
 
+A `Section` groups related controls under a heading. For example, put a [Radio](component-radio.md) inside a section and the section inside a [Panel](component-panel.md).
+
 ## Architecture
 
 - **[Section.java](../../voboost-components/src/main/java/ru/voboost/components/section/Section.java)** — Java ViewGroup: titled container with gradient header
 - **[Section.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/section/Section.compose.kt)** — Kotlin Compose wrapper
 - **[Section.kt](../../voboost-components/src/main/java/ru/voboost/components/section/Section.kt)** — Kotlin DSL extensions (`addRadio`, `addButton`, ...)
-
-Titled container with rounded corners for grouping related elements (e.g. Radio inside Section inside Panel).
 
 ## Usage
 
@@ -28,17 +28,14 @@ section.addView(radioComponent);
 
 ### Kotlin (recommended — DSL)
 
-The receiver-lambda extensions defined in `Section.kt` (for children) and `Panel.kt` (for
-sections) wrap the Java Builder so Kotlin callers never write `.create()`/`.build()`. Inside
-the section receiver, child components are added with their own DSL overloads
-(`addButton(...) { }`, `addRadio(...) { }`, ...).
+The theme-first `Panel.addSection` lambda configures a `Section.Builder`. Add controls to the returned `Section`, not to the builder. Supply a nonempty title map: omitting the nullable DSL title passes an empty map to `setTitle`, which rejects it.
 
 ```kotlin
-panel.addSection(Theme.FREE_DARK, Language.EN, mapOf("en" to "Settings", "ru" to "Настройки")) {
+val settings = panel.addSection(Theme.FREE_DARK, Language.EN, mapOf("en" to "Settings", "ru" to "Настройки")) {
     titleCheckbox(true)
-    addRadio(Theme.FREE_DARK, Language.EN, buttons, "en") {
-        title(mapOf("en" to "Language Selection", "ru" to "Выбор языка"))
-    }
+}
+settings.addRadio(Theme.FREE_DARK, Language.EN, buttons, "en") {
+    title(mapOf("en" to "Language Selection", "ru" to "Выбор языка"))
 }
 ```
 
@@ -76,12 +73,14 @@ Section(
 
 ## Using Section in Compose
 
-The Section component can be used in Jetpack Compose through the `Section` composable function or through extension functions.
+`content` receives the Java `Section` once in the `AndroidView` factory. Recomposition updates the title, language, theme, title checkbox and popup but does not rerun `content`. For a changing child list, use the [keyed screen API](component-screen.md).
 
 ### Option 1: Using the Section Composable Wrapper
 
 ```kotlin
 import ru.voboost.components.section.Section
+import ru.voboost.components.section.addRadio
+import ru.voboost.components.radio.RadioButton
 import ru.voboost.components.i18n.Language
 import ru.voboost.components.theme.Theme
 
@@ -110,39 +109,32 @@ fun MyScreen() {
 }
 ```
 
-### Option 2: Using Panel.addSection() Extension (Recommended)
+### Option 2: Attach a panel through AndroidView
 
 ```kotlin
 import ru.voboost.components.panel.Panel
+import androidx.compose.ui.viewinterop.AndroidView
+import ru.voboost.components.radio.RadioButton
 import ru.voboost.components.panel.addSection
 import ru.voboost.components.section.addRadio
 
 @Composable
 fun MyPanel() {
-    val theme = Theme.FREE_LIGHT
-    val language = Language.EN
-    val context = LocalContext.current
-
-    val panel = Panel(context).apply {
-        setTheme(theme)
-        setLanguage(language)
-    }
-
-    panel.addSection(
-        title = mapOf("en" to "Settings"),
-        theme = theme,
-        language = language
-    ) { section ->
-        section.addRadio(
-            buttons = listOf(
-                RadioButton("en", mapOf("en" to "English")),
-                RadioButton("ru", mapOf("en" to "Russian"))
-            ),
-            selectedValue = "en",
-            theme = theme,
-            language = language
-        )
-    }
+    AndroidView(factory = { context ->
+        val theme = Theme.FREE_LIGHT
+        val language = Language.EN
+        Panel(context).apply {
+            setTheme(theme)
+            setLanguage(language)
+            addSection(mapOf("en" to "Settings"), theme, language) {
+                val options = listOf(
+                    RadioButton("en", mapOf("en" to "English")),
+                    RadioButton("ru", mapOf("en" to "Russian"))
+                )
+                addRadio(theme, language, options, "en") {}
+            }
+        }
+    })
 }
 ```
 
@@ -161,7 +153,7 @@ val section = ru.voboost.components.section.Section(context).apply {
 val radio = ru.voboost.components.radio.Radio(context).apply {
     setTheme(Theme.FREE_LIGHT)
     setLanguage(Language.EN)
-    setButtons(listOf(...))
+    setButtons(listOf(RadioButton("en", mapOf("en" to "English"))))
 }
 section.addView(radio)
 ```
@@ -178,9 +170,9 @@ val panel = Panel(context).apply {
 }
 
 // Sections added to panel are scrolled by the surrounding ScreenView
-panel.addSection(title = mapOf("en" to "Section 1", "ru" to "Раздел 1"), theme = theme, language = language) { ... }
-panel.addSection(title = mapOf("en" to "Section 2", "ru" to "Раздел 2"), theme = theme, language = language) { ... }
-panel.addSection(title = mapOf("en" to "Section 3", "ru" to "Раздел 3"), theme = theme, language = language) { ... }
+panel.addSection(theme, language, mapOf("en" to "Section 1", "ru" to "Раздел 1")) {}
+panel.addSection(theme, language, mapOf("en" to "Section 2", "ru" to "Раздел 2")) {}
+panel.addSection(theme, language, mapOf("en" to "Section 3", "ru" to "Раздел 3")) {}
 ```
 
 ### Extension Functions Reference
@@ -206,7 +198,7 @@ Section(
 ) { section ->
     // Add Radio
     section.addRadio(
-        buttons = listOf(...),
+        buttons = listOf(RadioButton("option1", mapOf("en" to "First"))),
         selectedValue = "option1",
         theme = Theme.FREE_LIGHT,
         language = Language.EN
@@ -247,7 +239,7 @@ Section(
     // Radio will automatically receive theme and language from Section
     // but you can also specify explicitly:
     section.addRadio(
-        buttons = listOf(...),
+        buttons = listOf(RadioButton("en", mapOf("en" to "English"))),
         selectedValue = "en",
         theme = Theme.FREE_LIGHT,
         language = Language.EN
@@ -293,11 +285,11 @@ section.setPopupText(Map.of("en", "Generally, the range extender is not started.
 
 // Multiple blocks with titles
 section.setPopupText(List.of(
-    new PopupBlock(
+    new Section.PopupBlock(
         Map.of("en", "Pure EV"),
         Map.of("en", "Description of pure EV mode...")
     ),
-    new PopupBlock(
+    new Section.PopupBlock(
         Map.of("en", "HEV"),
         Map.of("en", "Description of HEV mode...")
     )
@@ -443,7 +435,7 @@ Section section = Section.create(context, Theme.FREE_DARK, Language.EN, titleMap
         .build();
 ```
 
-Builder methods (all return `Builder`):
+Configuration methods return the builder. `build()` returns the section.
 
 | Method | Description |
 |--------|-------------|
@@ -456,8 +448,7 @@ Builder methods (all return `Builder`):
 | `infoBlock(@Nullable Map<String,String> title, Map<String,String> text)` | Append one content block to the info popup |
 | `build()` | Returns configured `Section` |
 
-The latest info-source call wins. Consecutive `infoBlock` calls append to the current block list;
-calling `infoBlock` after `infoText(Map)` replaces that single-text source.
+The last `infoText` source wins. Consecutive `infoBlock` calls append; the first one after `infoText(Map)` replaces the single text. The builder retains the list passed to `infoText(List)` until `build()`. Appending after `List.of(...)` would try to mutate an immutable list. Use a private mutable copy or successive `infoBlock` calls.
 
 Section captures title, popup-block maps, and popup lists defensively in stable iteration order.
 The title and every popup string resolve to the exact requested language, then the first non-null

@@ -26,18 +26,19 @@ import {
   type RepositorySnapshot,
 } from "./build-closure.ts";
 
+import { PRODUCT } from "./product-source.ts";
 const WORKSPACE = join(import.meta.dirname, "..", "..", "..");
 
 test("native registry always selects the release agent set and precedes the native build", () => {
   const config = parseBuildClosureConfig(validConfig());
-  const nativeContract = "-PnativeContract=/Users/example/workspace/voboost-inject/contract/native_agent.rs";
+  const nativeContract = `-PnativeContract=${PRODUCT}/src/inject/contract/native_agent.rs`;
   const releaseRegistry = ["--no-daemon", "generateNativeRegistry", "-PvoboostAgentSet=release", nativeContract];
   deepStrictEqual(nativeRegistryArguments(config), releaseRegistry);
   // A forged config that bypasses parseBuildClosureConfig still yields the release set.
   deepStrictEqual(nativeRegistryArguments({ ...config, agentSet: "development" } as unknown as typeof config), releaseRegistry);
   const relocated = { ...config, repositories: { inject: "/different source/inject" } };
-  ok(nativeRegistryArguments(relocated).includes("-PnativeContract=/different source/inject/contract/native_agent.rs"));
-  ok(agentBuildArguments(relocated, "/cluster", "/llvm/bin").includes("-PnativeContract=/different source/inject/contract/native_agent.rs"));
+  ok(nativeRegistryArguments(relocated).includes(nativeContract));
+  ok(agentBuildArguments(relocated, "/cluster", "/llvm/bin").includes(nativeContract));
   const plan = planBuild(config);
   strictEqual(plan.indexOf("generate-native-registry") + 1, plan.indexOf("build-natives"));
 });
@@ -131,7 +132,7 @@ test("emulator profile is rejected up front, not faked from a retained closure",
 test("repository snapshot records HEAD, tree and status identity", async () => {
   // A real isolated Git repository prevents concurrent host fixtures or edits
   // in the active checkout from changing the measured source identity.
-  const work = join(WORKSPACE, ".work162", "build-closure-snapshot-tests");
+  const work = join(PRODUCT, "build", "build-closure-snapshot-tests");
   mkdirSync(work, { recursive: true });
   const scratch = mkdtempSync(join(work, "identity-"));
   try {
@@ -155,7 +156,7 @@ test("repository snapshot records HEAD, tree and status identity", async () => {
 });
 
 test("submodule content changes are visible even with an unchanged gitlink", async () => {
-  const work = join(WORKSPACE, ".work162", "build-closure-snapshot-tests");
+  const work = join(PRODUCT, "build", "build-closure-snapshot-tests");
   mkdirSync(work, { recursive: true });
   const scratch = mkdtempSync(join(work, "submodule-"));
   try {
@@ -241,7 +242,7 @@ test("submodule content changes are visible even with an unchanged gitlink", asy
 });
 
 test("repository snapshot detects working-tree drift", async () => {
-  const work = join(WORKSPACE, ".work162", "build-closure-snapshot-tests");
+  const work = join(PRODUCT, "build", "build-closure-snapshot-tests");
   mkdirSync(work, { recursive: true });
   const scratch = mkdtempSync(join(work, "drift-"));
   try {
@@ -259,23 +260,13 @@ test("repository snapshot detects working-tree drift", async () => {
   }
 });
 
-test("the committed release snapshot equals the current authoring input", () => {
-  // CI admission compares release/version.toml with the committed snapshot;
-  // this keeps the local contract in the product suite too. When the current
-  // release changes, the new <release>.toml snapshot must be committed and
-  // the CI comparison updated to it.
-  const current = readFileSync(join(WORKSPACE, "voboost", "release/version.toml"));
-  const snapshot = readFileSync(join(WORKSPACE, "voboost", "release/1.0.0-beta1.toml"));
-  ok(current.equals(snapshot), "release/version.toml must equal the committed 1.0.0-beta1.toml snapshot");
-});
-
 test("dry-run plan consumer agrees with the executed plan and freezes identity", async () => {
   // planFromConfig touches the real product tree (version.toml + inputs dir),
   // so it runs against the actual workspace, not the fictional config paths.
   const config = {
     ...validConfig(),
     workspaceRoot: WORKSPACE,
-    output: join(WORKSPACE, "voboost", "build", "dry-run-test", "closure"),
+    output: join(PRODUCT, "build", "dry-run-test", "closure"),
     authorityDir: join(WORKSPACE, "signing-authority"),
   };
   const plan = JSON.parse(await planFromConfig(config));
@@ -285,55 +276,15 @@ test("dry-run plan consumer agrees with the executed plan and freezes identity",
   deepStrictEqual(JSON.parse(await planFromConfig(config)), plan, "dry-run invocations do not share frozen inputs");
 });
 
-// A source build claims all producer checkouts before running any tool.
-// Reusing any checkout with a different output must fail without leaving
-// partial reservations. A stale marker fences off detached producer children
-// until the operator verifies that they are gone and removes the marker.
-test("different closure outputs cannot use the same producer checkout simultaneously", async () => {
-  const root = join(WORKSPACE, ".work162");
-  mkdirSync(root, { recursive: true });
-  const workspaceRoot = mkdtempSync(join(root, "closure-owner-"));
-  const repository = (name: string) => {
-    const directory = join(workspaceRoot, name);
-    execFileSync("git", ["init", "--quiet", directory]);
-    return directory;
-  };
+test("one per-worktree marker fences all producers, even for different outputs", async () => {
+  const gitDir = execFileSync("git", ["-C", PRODUCT, "rev-parse", "--absolute-git-dir"], { encoding:"utf8" }).trim();
+  const marker = join(gitDir, "voboost-closure-build.owner");
+  writeFileSync(marker, "test", { flag:"wx" });
   try {
-    const app = repository("voboost-app");
-    const agents = repository("voboost-agents");
-    const inject = repository("voboost-inject");
-    const injectAlias = join(workspaceRoot, "other-inject");
-    symlinkSync(inject, injectAlias);
-    const authorityDir = join(workspaceRoot, "missing-authority");
-    mkdirSync(join(workspaceRoot, "voboost"));
-    const output = join(workspaceRoot, "voboost", "build");
-    const config = { ...validConfig(), workspaceRoot, authorityDir, output: join(output, "first") };
-    const second = { ...config, output: join(output, "second"), repositories: {
-      app: repository("other-app"), agents: repository("other-agents"), inject: injectAlias,
-    } };
-    const marker = (directory: string) => join(directory, ".git", "voboost-closure-build.owner");
-    const occupied = marker(inject);
-    const owner = "999999999:interrupted-build\n";
-    writeFileSync(occupied, owner);
-
-    await rejects(buildClosure(config), /producer checkout is reserved/);
-    await rejects(buildClosure(second), /producer checkout is reserved/);
-    await rejects(buildClosure({
-      ...second,
-      repositories: { ...second.repositories, inject: repository("different-inject") },
-    }), /release CLI Cargo dependency.*selected Inject checkout/);
-    strictEqual(readFileSync(occupied, "utf8"), owner);
-    for (const directory of [app, agents, second.repositories.app, second.repositories.agents]) {
-      ok(!existsSync(marker(directory)), `partial reservation released in ${directory}`);
-    }
-
-    rmSync(occupied);
-    const missingAuthority = { code: "ENOENT", path: authorityDir };
-    await rejects(buildClosure(second), missingAuthority);
-    await rejects(buildClosure(second), missingAuthority);
-  } finally {
-    rmSync(workspaceRoot, { recursive: true, force: true });
-  }
+    for (const name of ["first", "second"]) await rejects(buildClosure(parseBuildClosureConfig({ ...validConfig(), workspaceRoot: WORKSPACE,
+      output:join(PRODUCT, "build", "reservation-test", name) })), /producer checkout is reserved/);
+    strictEqual(readFileSync(marker,"utf8"), "test");
+  } finally { rmSync(marker); }
 });
 
 test("agent set defaults to release and rejects development in every source mode", () => {
@@ -347,7 +298,7 @@ test("agent set defaults to release and rejects development in every source mode
 });
 
 test("agent producer always builds the release set and ships the pedestrian warning cluster module despite ambient Gradle defaults", () => {
-  const nativeContract = "-PnativeContract=/Users/example/workspace/voboost-inject/contract/native_agent.rs";
+  const nativeContract = `-PnativeContract=${PRODUCT}/src/inject/contract/native_agent.rs`;
   const release = ["buildRelease", "--no-daemon", "-PvoboostAgentSet=release", "-PclusterNativeDirectory=/cluster", "-PvoboostI18nLlvmBin=/llvm/bin", nativeContract,
     "-PpwNativeModuleDirectory=/pw-inert"];
   const forbidden = ["bundleAgents", "-Pi18nNativeModuleDirectory", "development"];
@@ -366,12 +317,12 @@ test("agent producer always builds the release set and ships the pedestrian warn
 });
 
 test("the pedestrian warning cluster module directory is the built module output for every agents checkout", () => {
-  for (const agents of ["/Users/example/workspace/voboost-agents", "/other agents", "/work/source"]) {
+  for (const agents of ["/Users/example/workspace/voboost/src/agents", "/other agents", "/work/source"]) {
     const qnxAgents = join(agents, "build/cluster/product");
-    const built = qnxPwModuleInputs(agents, "/Users/example/workspace/voboost-inject", "/opt/android-sdk/ndk/27.0.0");
+    const built = qnxPwModuleInputs(agents, "/Users/example/workspace/voboost/src/inject", "/opt/android-sdk/ndk/27.0.0");
     const output = built[built.indexOf("--output") + 1];
     strictEqual(pwNativeModuleDirectory(qnxAgents), output);
-    const arguments_ = agentBuildArguments(parseBuildClosureConfig({ ...validConfig(), repositories: { agents } }), qnxAgents, "/llvm/bin");
+    const arguments_ = agentBuildArguments(parseBuildClosureConfig(validConfig()), qnxAgents, "/llvm/bin");
     ok(arguments_.includes(`-PpwNativeModuleDirectory=${output}`), "the catalog stages the module the closure built");
   }
   strictEqual(pwNativeModuleDirectory("/cluster"), "/pw-inert");
@@ -404,7 +355,7 @@ test("the release catalog must carry exactly one pedestrian warning light target
 });
 
 test("declared NDK must contain exactly one LLVM prebuilt", () => {
-  const work = join(WORKSPACE, ".work162", "build-closure-ndk-tests");
+  const work = join(PRODUCT, "build", "build-closure-ndk-tests");
   mkdirSync(work, { recursive: true });
   const scratch = mkdtempSync(join(work, "ndk-"));
   try {
@@ -476,7 +427,7 @@ test("localization resource manifest is rejected: the build is release-only", ()
   ok(!("qnxLocaleInputsManifest" in parseBuildClosureConfig({ ...validConfig(), agentSet: "release" })));
 });
 
-test("runtime source SDK follows explicit overridden inject repository, independently of agents", () => {
+test("runtime source SDK follows the inject path, independently of agents", () => {
   const args=qnxRuntimeInputs("/different agents/source", "/overridden inject/source", "/sdk/ndk29", "/different agents/source/build/native");
   deepStrictEqual(args,["--agents","/different agents/source","--sdk","/overridden inject/source/build/cluster/product/sdk-v3",
     "--source-sdk","/overridden inject/source/cluster/sdk","--ndk","/sdk/ndk29","--output","/different agents/source/build/native"]);
@@ -491,10 +442,8 @@ test("PW source closure declares same-owner module from explicit repositories", 
   ]);
 });
 
-test("config rejects retired license repository override and accepts active overrides", () => {
-  for (const name of ["product", "app", "agents", "inject", "installer", "logo", "codestyle"]) {
-    const config = parseBuildClosureConfig({ ...validConfig(), repositories: { [name]: "/work/source" } });
-    strictEqual(config.repositories?.[name], "/work/source");
+test("config rejects every previous source override", () => {
+  for (const name of ["product", "app", "agents", "inject", "installer", "logo", "license", "codestyle"]) {
+    throws(() => parseBuildClosureConfig({ ...validConfig(), repositories: { [name]: "/work/source" } }), /repositories/);
   }
-  throws(() => parseBuildClosureConfig({ ...validConfig(), repositories: { license: "/work/retired" } }), /unknown repository/);
 });

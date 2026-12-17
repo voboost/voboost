@@ -2,7 +2,7 @@
 
 **English** | [Русский](components-architecture-decisions.ru.md)
 
-These accepted decisions explain the component architecture. Current contracts remain in [component OpenSpec](../../voboost-components/openspec/specs); source files establish the current APIs. See [components](components.md) for the public entry points.
+These decisions explain the component architecture. Check API contracts against the [library sources](../../voboost-components/src/main/java) at the [pinned revision](repository.md). See [components](components.md) for the public entry points.
 
 ## Self-contained components
 
@@ -22,4 +22,4 @@ Keep Compose-free View extensions in `Panel.kt` and `Section.kt`, factories in `
 
 Java callers use constructors or `Component.create(...).build()`. Kotlin callers use receiver-lambda factories/extensions over the same Java builder. Compose callers use `@Composable` wrappers that delegate to the same View implementation. The three surfaces must preserve one behavior, configuration and listener contract; adapters do not own a parallel state machine.
 
-The library compiles its wrappers with Compose dependencies declared `compileOnly`; a Compose application supplies its own runtime. The [Java demo](components-demo-java.md), [Kotlin demo](components-demo-kotlin.md) and [Compose demo](components-demo-compose.md) demonstrate those consumer boundaries. The headless product app is a separate repository and is not a component-demo consumer.
+The library compiles its wrappers with Compose dependencies declared `compileOnly`; a Compose application supplies its own runtime. The [Java demo](components-demo-java.md), [Kotlin demo](components-demo-kotlin.md) and [Compose demo](components-demo-compose.md) demonstrate those consumer boundaries. The [headless product app](application.md) lives in `src/app` and does not use these demos.

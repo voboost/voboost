@@ -28,12 +28,12 @@ class InstallerCliTransactionRecoveryTest {
         Path work = RunFiles.directory(parent.resolve("transaction-recovery-" + UUID.randomUUID()));
         Map<String, String> environment = Map.of("RUSTC", rustc.toString(), "RUSTC_WRAPPER", "", "RUSTC_WORKSPACE_WRAPPER", "",
             "TMPDIR", work.toString(), "CARGO_TERM_COLOR", "never",
-            "CARGO_TARGET_DIR", root.resolve("../.build-cache/inject-host").normalize().toString());
+            "CARGO_TARGET_DIR", root.resolve(".build-cache/inject-host").normalize().toString());
         List<Path> evidence = new ArrayList<>();
-        evidence.add(CanTxPolicyGate.verify(root.resolve("../voboost-inject").normalize(), work));
+        evidence.add(CanTxPolicyGate.verify(root.resolve("src/inject").normalize(), work));
         for (TransactionRecoverySelection.Suite suite : TransactionRecoverySelection.SUITES) {
             Path log = work.resolve(suite.binary() + ".log"); evidence.add(log);
-            HostProcess.Result result = HostProcess.runAt(root.resolve("../voboost-inject").normalize(), log,
+            HostProcess.Result result = HostProcess.runAt(root.resolve("src/inject").normalize(), log,
                 TransactionRecoverySelection.command(cargo, suite), 600000, environment);
             assertEquals(0, result.exit(), "production recovery suite failed; " + log);
             TransactionRecoverySelection.requirePassed(result.output(), suite);

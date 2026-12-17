@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[[ $# -eq 5 ]] || { echo "usage: prepare-package-inputs.sh <product-root> <final-closure> <role-fixtures> <new-roots-directory> <new-package-closure>" >&2; exit 2; }
+[[ $# -eq 6 ]] || { echo "usage: prepare-package-inputs.sh <product-root> <final-closure> <role-fixtures> <new-roots-directory> <new-package-closure> <resolved-definition>" >&2; exit 2; }
 product=$1
 closure=$2
 fixtures=$3
 roots=$4
 package_closure=$5
 trust="$product/release/1.0.0-beta1-trust.json"
-definition="$product/release/1.0.0-beta1.toml"
+definition=$6
+[[ "$product" == "$(cd "$(dirname "$0")/.." && pwd -P)" ]] || exit 2
+node "$product/tools/release/release-identity.ts" --verify "$definition" >/dev/null
 cargo fetch --manifest-path "$product/release/Cargo.toml" --locked
 cli=(cargo run --manifest-path "$product/release/Cargo.toml" --locked --offline --)
 

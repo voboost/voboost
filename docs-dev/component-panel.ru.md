@@ -4,13 +4,13 @@
 
 [English](component-panel.md) | **Русский**
 
+`Panel` располагает [секции](component-section.ru.md) вертикально. В [Screen](component-screen.ru.md) панель представляет содержимое вкладки.
+
 ## Архитектура
 
-- **[Panel.java](../../voboost-components/src/main/java/ru/voboost/components/panel/Panel.java)** — Java ViewGroup: вертикальный контейнер `LinearLayout` для компонентов Section
+- **[Panel.java](../../voboost-components/src/main/java/ru/voboost/components/panel/Panel.java)** — вертикальный контейнер `LinearLayout` для секций
 - **[Panel.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/panel/Panel.compose.kt)** — Kotlin-обёртка для Compose
 - **[Panel.kt](../../voboost-components/src/main/java/ru/voboost/components/panel/Panel.kt)** — Kotlin DSL-расширения (`addSection`)
-
-Вся логика — в Java. Kotlin-обёртка только мостит к Compose.
 
 ## Назначение
 
@@ -37,20 +37,16 @@ section.setTitle(titleMap);
 section.addView(radio);
 panel.addView(section);
 
-// Сложный случай (несколько Section)
-Panel panel = new Panel(context);
-for (int i = 0; i < sectionCount; i++) {
-    Section section = new Section(context);
-    section.setTitle(titleMap);
-    section.addView(radio);
-    panel.addView(section);
+// У каждой новой секции должны быть собственные дочерние элементы.
+for (Section extra : additionalSections) {
+    panel.addView(extra);
 }
-// Поместите Panel внутрь ScreenView; прокрутку обеспечивает ScreenView, а не Panel.
+// Передайте панель в Screen.setPanels(). Обёртку для прокрутки создаёт сам экран.
 ```
 
 ### Java Builder (рекомендуется для нового Java-кода)
 
-`Panel.create(...)` возвращает одноразовый `Builder`. Section проверяются (не null, уникальны по ссылке, без чужого родителя) **до** любого прикрепления, поэтому неудачный `build()` не оставляет частично прикреплённого префикса. Переданный `List` снимается в снимок и никогда не изменяется. Построенный Panel не прикреплён; `Screen` владеет прикреплением.
+`Panel.create(...)` возвращает одноразовый `Builder`. Он копирует список, не меняя оригинал. До добавления первой секции проверяется весь набор: нет `null`, повторных ссылок на один объект и секций с другим родителем. При ошибке проверки ни одна секция не будет добавлена. Готовую панель подключает `Screen`.
 
 ```java
 Panel panel = Panel.create(context, Theme.FREE_LIGHT, Language.EN)
@@ -65,15 +61,15 @@ Panel panel = Panel.create(context, Theme.FREE_LIGHT, Language.EN)
 
 ### Kotlin (рекомендуется — DSL)
 
-Расширение с receiver-lambda `addSection(theme, language, title) { }`, определённое в `Panel.kt`, оборачивает Java `Section.Builder`, поэтому Kotlin-вызывающему коду не нужно писать `.create()`/`.build()`. Лямбда выполняется на `Section.Builder`, поэтому необязательные свойства задаются как вызовы методов Builder (`titleCheckbox(true)`, `infoText(map)`). Внутри построенной Section дочерние компоненты добавляются DSL-перегрузками Section (`addButton(...) { }`, `addRadio(...) { }`, ...).
+Если первый параметр `addSection` — тема, лямбда настраивает `Section.Builder`. Передайте непустой словарь заголовка, хотя параметр допускает `null`. Добавляйте элементы в возвращённую секцию. Если первым указан заголовок, лямбда получает саму секцию. При подключении приоритет имеют уже заданные тема и язык панели.
 
 ```kotlin
 val panel = Panel(context).apply { setTheme(Theme.FREE_LIGHT) }
 
-panel.addSection(Theme.FREE_DARK, Language.EN, mapOf("en" to "Settings")) {
+val settings = panel.addSection(Theme.FREE_LIGHT, Language.EN, mapOf("en" to "Settings")) {
     titleCheckbox(true)
-    addRadio(Theme.FREE_DARK, Language.EN, buttons, "en") { /* ... */ }
 }
+settings.addRadio(Theme.FREE_LIGHT, Language.EN, buttons, "en") { /* ... */ }
 ```
 
 Для самостоятельного создания используйте фабрику `panel()` из `PanelFactory.kt`:
@@ -128,7 +124,7 @@ boolean isCompact()
 void setCompact(boolean compact)
 ```
 
-`addView`, `removeView`, `removeViewAt` переопределены и вызывают `updateChildMargins()` после вызова super; `removeAllViews` переопределён без него. `updateChildMargins()` устанавливает флаг `includeBottomMargin` у дочерних Section так, что только последняя Section опускает свой нижний отступ (Panel.java:82-119).
+После добавления или удаления секции `updateChildMargins()` убирает нижний внешний отступ только у последней `Section`. Нижний внутренний отступ самой панели сохраняется.
 
 ### Обёртка для Compose
 
@@ -137,7 +133,7 @@ void setCompact(boolean compact)
 fun Panel(theme: Theme, language: Language = Language.EN)
 ```
 
-Kotlin-расширения (Panel.kt):
+Обёртка Compose принимает только тему и язык. Чтобы добавить содержимое, используйте API представлений и расширения Kotlin из `Panel.kt`:
 
 ```kotlin
 // DSL (рекомендуется): построить Section через Section.Builder, применить config, добавить в Panel
@@ -164,32 +160,32 @@ fun Panel.addSection(section: Section): Section
 
 ### Архитектура контейнера
 
-- Panel наследует `LinearLayout` (ориентация `VERTICAL`) — Panel.java:19, 77
+- `Panel` — вертикальный `LinearLayout`
 - Дочерние элементы добавляются непосредственно в Panel; промежуточного контейнера нет
 - Panel не имеет визуального оформления — цвета фона и рамки `TRANSPARENT`
 - Прокрутку обеспечивает окружающий `ScreenView` в `Screen`, а не Panel
 
 ### Переходы панелей
 
-Panel предназначен для работы с `Screen.setActivePanel()` для анимированных переходов:
+Переходом управляет `Screen.setActivePanel()`:
 
 - Длительность перехода: 300 мс (определено в `ScreenTheme.PANEL_TRANSITION_DURATION`)
 - Анимация использует `translationY` для плавного эффекта сдвига вверх/вниз
-- Старая панель выезжает, пока новая въезжает, одновременно
+- Прежняя панель уходит за границу, одновременно появляется новая
 
 ### Распространение темы и языка
 
-Panel один раз вызывает каждый setter на snapshot непосредственных детей, реализующих `IThemable` или `ILocalizable`. Более глубокое распространение принадлежит setter дочернего контейнера; обычный `ViewGroup` останавливает его. Поздно добавленный ребёнок сразу и ровно один раз получает каждое текущее ненулевое состояние Panel.
+Панель запоминает список непосредственных дочерних элементов с `IThemable` или `ILocalizable` и один раз передаёт им тему или язык. Дальше значения передаёт сам дочерний контейнер. Обычный `ViewGroup` останавливает распространение. Новый элемент при добавлении один раз получает каждое уже заданное значение.
 
 ### Визуальное оформление
 
 Panel намеренно не имеет визуального оформления:
 
 - `CORNER_RADIUS`, `PADDING`, `ELEVATION`, `BORDER_WIDTH` равны 0
-- Все цвета фона и рамки — `TRANSPARENT` (PanelTheme.java:66-99)
+- Фон и рамки прозрачны (`TRANSPARENT`)
 - Визуальное представление обрабатывается дочерними компонентами `Section`
 
-Panel **определяет** ненулевые константы раскладки, используемые компактным режимом и фоновым изображением (см. Размеры).
+У компактного режима и фонового изображения собственные ненулевые размеры.
 
 ## Размеры
 
@@ -199,8 +195,8 @@ Panel **определяет** ненулевые константы раскл�
 |----------|-------|
 | Ширина фонового изображения | 800px |
 | Правый отступ фонового изображения | -30px (выходит за край) |
-| Верхний отступ в компактном режиме | 50px (применяется как верхний padding в компактном режиме) |
-| Нижний padding | 25px (место после последней section) |
+| Верхний внутренний отступ | 50 пикселей в компактном режиме |
+| Нижний внутренний отступ | 25 пикселей после последней секции |
 
 Цвета определены в [PanelTheme.java](../../voboost-components/src/main/java/ru/voboost/components/panel/PanelTheme.java).
 

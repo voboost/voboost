@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {writeFileSync,readFileSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {after} from 'node:test';
-import {regressionOptions,regressionSummary,installedSemanticRequired,assertRegressionInvocation,noneProcesses} from '../../release/emulator-gate.ts';
-const parent=join(process.cwd(),'build');mkdirSync(parent,{recursive:true});
+import {newAgentCrashes,cycleAgent,switchKeyboard,fixedOrder,regressionOptions,regressionSummary,installedSemanticRequired,assertRegressionInvocation,noneProcesses} from '../../release/emulator-gate.ts';
+const parent=join(process.cwd(),'build/unit-fixtures');mkdirSync(parent,{recursive:true});
 const root=mkdtempSync(join(parent,'installed-semantic-test-'));after(()=>rmSync(root,{recursive:true}));
 const orders={lifecycle:[8],'lifecycle-input':[8,9,19,10,11],startup:[15,16],'final-uninstall':[17]};
 function evidence(scenario){
@@ -36,20 +36,56 @@ test('final subset admits only official Settings observer',()=>assert.doesNotThr
 test('final subset still forbids CLI removal and installation',()=>{for(const flag of ['--install','--uninstall','--uninstall-emergency'])assert.throws(()=>assertRegressionInvocation({args:[flag]},'final-uninstall'));});
 test('none rejects both daemon and Android APK subprocesses',()=>{for(const name of ['voboostd','ru.voboost','ru.voboost:ota'])assert.throws(()=>noneProcesses('processes:\nPID NAME\n123 '+name+'\ncontexts:\n'));});
 test('none never accepts missing malformed inventory',()=>{assert.throws(()=>noneProcesses(''));assert.throws(()=>noneProcesses('processes:\nPID NAME\nunknown\ncontexts:\n'));});
-test('case programs reused without prepare install',()=>{const s=readFileSync(new URL('../../release/emulator-gate.ts',import.meta.url),'utf8');assert.match(s,/'?lifecycle-input"?: \[8, 9, 19, 10, 11\]/);assert.match(s,/startup: \[15, 16\]/);assert.match(s,/"final-uninstall": \[17\]/);assert.match(s,/Installed-kit regression: absence\/install preparation intentionally not executed/);});
+test('installed scenarios select only the fixed case programs',()=>{for(const [name, expected] of Object.entries(orders)) assert.deepEqual(fixedOrder(name),expected);});
 
 test('existing deferred launcher stays admitted',()=>assert.equal(regressionOptions('launcher',{imageCapture:'deferred'}),true));
 
 test('lifecycle selects only the complete existing case8',()=>assert.deepEqual(installedSemanticRequired('lifecycle'),['8:agent-lifecycle-and-keyboard-exclusion']));
 
-test('case8 re-enable observations retain distinct phases and every assertion',()=>{
- const source=readFileSync(new URL('../../release/emulator-gate.ts',import.meta.url),'utf8');
- const body=source.slice(source.indexOf('      case 8: {'),source.indexOf('      case 9:',source.indexOf('      case 8: {')));
- assert.match(body,/await checkReenable\(agent.id, "re-enable-before"\);/);
- assert.match(body,/await checkReenable\(agent.id, "re-enable-after"\);/);
- assert.match(body,/await checkReenable\(other, "re-enable-conflict-prepare"\);/);
- assert.match(body,/await checkDisable\(agent.id, policy.modes\[agent.id\], \(\) => toggle\(agent.id, false\)\);/);
- assert.match(body,/if \(newCrashes.length\)/);
+import { keyboardCoordinator } from '../../release/emulator-gate.ts';
+
+test('keyboard coordinator separates case8 exclusion from live EN/RU layout selection', async () => {
+  const calls: string[] = [], capture = {}, ime = 'com.qinggan.app.qgime';
+  const editor = { packageName: 'com.pateonavi.naviapp', className: 'android.widget.EditText', focused: true,
+    visibleToUser: true, windowRef: { type: 1, inputFocused: true, capture } };
+  const key = { packageName: ime, visibleToUser: true, clickable: true, enabled: true,
+    text: 'EN', windowRef: { type: 2, rootPackage: ime, capture } };
+  let nodes = [editor, key];
+  const keyboard = keyboardCoordinator({
+    ui: { snapshot: async () => { calls.push('snapshot'); return nodes as any; },
+      tap: async node => { assert.equal(node, key); calls.push('tap:' + node.text); } },
+    canvasKey: async (character, language) => { assert.equal(character, undefined); calls.push('canvas:' + language); },
+    checkReenable: async (id, phase) => { calls.push(`${phase}:${id}`); },
+    checkDisable: async (id, mode, action, phase) => { calls.push(`${phase}:${id}:${mode}`); await action(); },
+    toggle: async (id, enabled) => { calls.push(`toggle:${id}:${enabled}`); },
+  });
+  await keyboard.checkConflicts({'keyboard-en':'restart','keyboard-ru':'in-place'}, async (id, other) => {
+    calls.push(`observe:${id}:${other}`);
+  });
+  assert.deepEqual(calls, [
+    're-enable-conflict-prepare:keyboard-en','keyboard-conflict:keyboard-en:restart','toggle:keyboard-ru:true','observe:keyboard-ru:keyboard-en',
+    're-enable-conflict-prepare:keyboard-ru','keyboard-conflict:keyboard-ru:in-place','toggle:keyboard-en:true','observe:keyboard-en:keyboard-ru',
+  ]);
+  calls.length = 0;
+  await keyboard.selectKeyboardLayout('en');
+  await keyboard.selectKeyboardLayout('ru');
+  nodes = [editor, key, {...key}];
+  await assert.rejects(keyboard.selectKeyboardLayout('en'), /not a unique/);
+  nodes = [key];
+  await assert.rejects(keyboard.selectKeyboardLayout('ru'), /focused editor/);
+  assert.deepEqual(calls, ['snapshot','tap:EN','snapshot','canvas:ru','snapshot','snapshot']);
+});
+
+test('case8 re-enable observations retain distinct phases and every assertion',async()=>{
+ const calls=[];
+ const io={checkReenable:async(...args)=>calls.push(args),toggle:async(...args)=>calls.push(args),
+   checkDisable:async(id,mode,action,prefix)=>{calls.push([id,mode,prefix]);await action();}};
+ await cycleAgent('keyboard-ru','restart',io);
+ await switchKeyboard('keyboard-en',{'keyboard-ru':'restart'},io);
+ assert.deepEqual(calls,[['keyboard-ru','re-enable-before'],['keyboard-ru','restart',undefined],['keyboard-ru',false],
+   ['keyboard-ru','re-enable-after'],['keyboard-ru','re-enable-conflict-prepare'],['keyboard-ru','restart','keyboard-conflict'],['keyboard-en',true]]);
+ const old='android-crash-tail:Fatal signal 6';
+ assert.deepEqual(newAgentCrashes(old,old+'\nFATAL EXCEPTION: main\nprofile-inputs:Fatal signal 11'),['FATAL EXCEPTION: main']);
  const e=evidence('lifecycle'),row=e.cases[7];
  for(const prefix of ['re-enable-before','re-enable-after','re-enable-conflict-prepare'])row.subchecks.unshift({id:prefix+'-keyboard-ru-com.qinggan.app.qgime',status:'passed',artifacts:['retained-readback.json']});
  assert.equal(regressionSummary(e,'lifecycle').semanticPassed,true);

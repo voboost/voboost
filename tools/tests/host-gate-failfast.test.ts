@@ -1,39 +1,57 @@
-import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
-import test from "node:test";
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, existsSync, realpathSync, rmSync } from "node:fs";
+import { join, dirname, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-const source = readFileSync(process.env.GATE_SOURCE || new URL("../../release/emulator-gate.ts", import.meta.url), "utf8");
-const start = source.indexOf("    try {\n      hostArtifacts = await agentHostGates");
-const direct = source.indexOf("    hostArtifacts = await agentHostGates");
-const end = source.indexOf("    await fullVerify();", Math.max(start, direct));
-assert(end > 0 && (start >= 0 || direct >= 0));
-const body = source.slice(start >= 0 ? start : direct, end);
-const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
-class HostSourceMismatch extends Error {}
-for (const failure of [new Error("owning host process exited 1"), new Error("required JUnit skipped"), new HostSourceMismatch("source mismatch"), new Error("copy malformed")]) {
-    test(`${failure.message} stops before runtime/device access`, async () => {
-      const calls = [];
-      const execute = new AsyncFunction("agentHostGates", "settingsCopy", "native", "InstallerUi", "HostSourceMismatch", `let hostArtifacts=[], copy=null, hostFailure, copyFailure, runtime, serial, ui; const c={workspaceRoot:"root",closure:"closure",output:"output",package:"package"}; const evidence={}; const record=()=>{}; const uiAdapter={},ownership={}; const join=(...s)=>s.join("/"); ${stripTypeScriptTypes(body)}`);
-      await assert.rejects(execute(async () => { calls.push("host"); if (failure.message !== "copy malformed") throw failure; return ["fresh-host-report"]; }, () => { calls.push("copy"); throw failure; }, { status: async () => { calls.push("device-status"); return {port:5566}; } }, class { constructor() { calls.push("ui-device"); } }, HostSourceMismatch), error => error === failure);
-      assert.deepEqual(calls, failure.message === "copy malformed" ? ["host", "copy"] : ["host"]);
+import { fixture, fixtureProduct, owningHostReply } from "./emulator-gate-fixture.ts";
+import { runGate, runRegression, runFullSemanticGate, packageInventory, readDisablePolicy } from "../../release/emulator-gate.ts";
+import { CLASSES } from "../emulator/agent-disable.ts";
+const hash = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+
+for (const failure of ["skipped", "cache", "malformed copy", "none"]) {
+  test(`host admission before runtime: ${failure}`, async () => {
+    const c = fixture(), calls: string[] = [];
+    const result = await runGate(c, async inv => {
+      calls.push(inv.host ?? (inv.voyemu ? inv.args[4] : inv.args[0]));
+      if (inv.args[0] === "--verify-package") return {exitCode:0,stdout:"1.0.0-beta1: exact offline closure verified",stderr:""};
+      if (!inv.host) return {exitCode:1,stdout:"",stderr:"stop at runtime boundary"};
+      const reply = owningHostReply(c, inv)!;
+      const build = join(fixtureProduct(c), "src/agents/build");
+      if (failure === "skipped") {
+        const xml = join(build,"test-results/test",`TEST-${AGENT_TESTS[0]}.xml`);
+        writeFileSync(xml,readFileSync(xml,"utf8").replace('skipped="0"','skipped="1"'));
+      }
+      if (failure === "cache") reply.stdout = reply.stdout.replace(":test", ":test FROM-CACHE");
+      if (failure === "malformed copy") writeFileSync(join(build,"evidence/settings-copy.json"), "{}");
+      return reply;
     });
+    assert.deepEqual(calls, ["--verify-package","agents",...(failure === "none" ? ["status"] : [])]);
+    assert.equal(result.passed,false);
+    assert.ok(result.cases.every(row => row.status === "not-run"));
+  });
 }
-test("successful owning gates and copy precede runtime and UI admission", async () => {
-  const calls=[];
-  const execute=new AsyncFunction("agentHostGates","settingsCopy","native","InstallerUi","HostSourceMismatch", `let hostArtifacts=[],copy,hostFailure,copyFailure,runtime,serial,ui; const c={workspaceRoot:"root",closure:"closure",output:"output",package:"package"}; const evidence={}; const record=()=>{};const uiAdapter={},ownership={};const join=(...s)=>s.join("/");${stripTypeScriptTypes(body)}`);
-  await execute(async()=>{calls.push("host");return ["fresh"];},()=>{calls.push("copy");return {};},{status:async()=>{calls.push("device-status");return {port:5566};}},class {constructor(){calls.push("ui-device");}},HostSourceMismatch);
-  assert.deepEqual(calls,["host","copy","device-status","ui-device"]);
-});
-test("all public scenarios share executeGate startup admission",()=>{
-  const entry = source.slice(source.indexOf("export async function runGate"), source.indexOf("async function executeGate"));
-  assert.match(entry,/return executeGate\(c, adapter, review\)/);
-  assert.match(entry,/return executeGate\(c, adapter, undefined, scenario, deferred, options\.vehiclePart, options\.settingsPart\)/);
-  assert.match(entry,/scenario !== "vehicle" && scenario !== "settings-radio" && scenario !== "launcher"/);
+
+test("invalid subsets and every destructive permit mismatch reject before dispatch", async () => {
+  const c = fixture();
+  const receiptFile = join(dirname(c.closure),"session.json");
+  writeFileSync(receiptFile,"{}",{mode:0o600});
+  const owned = {...c,nativeSession:{receiptFile,executable:join(c.voyemuRoot,"voyemu")}};
+  const permit = {schemaVersion:1,operation:"full27-install-uninstall",packageSha256:packageInventory(c),
+    dmgSha256:hash(readFileSync(c.dmg)),sessionReceiptSha256:hash(readFileSync(receiptFile)),
+    sourceReceiptSha256:hash(readFileSync(join(dirname(c.closure),"receipt.json")))} as const;
+  let calls = 0;
+  const adapter = async () => { calls++; throw Error("unexpected dispatch"); };
+  await assert.rejects(runFullSemanticGate(c, adapter, permit), /destructive admission/);
+  for (const change of [{extra:true},{operation:"install"},...Object.keys(permit).filter(k=>k.endsWith("Sha256")).map(k=>({[k]:"0".repeat(64)}))])
+    await assert.rejects(runFullSemanticGate(owned,adapter,{...permit,...change} as any), /full27/);
+  for (const options of [{vehiclePart:"pw"},{imageCapture:"deferred",settingsPart:"postboot"},{filter:[14]}])
+    await assert.rejects(runRegression(c,adapter,"vehicle",options as any));
+  assert.equal(calls,0);
 });
 
 import { assertLocalHostCatalog, junit } from "../emulator/host-gates.ts";
 test("local host catalog uses real local authority without source-build receipt",()=>{
- const value={schemaVersion:1,authority:"persistent-local-test-only",publication:"forbidden",artifactSet:{artifacts:[{component:"agents",file:"agents.json",sha256:"a".repeat(64)}]}};
+ const value={schemaVersion:2,authority:"persistent-local-test-only",publication:"forbidden",artifactSet:{artifacts:[{component:"agents",file:"agents.json",sha256:"a".repeat(64)}]}};
  assert.doesNotThrow(()=>assertLocalHostCatalog(value,"a".repeat(64)));
  assert.throws(()=>assertLocalHostCatalog({...value,kind:"source-build",authority:undefined},"a".repeat(64)));
  assert.throws(()=>assertLocalHostCatalog(value,"b".repeat(64)));
@@ -58,37 +76,48 @@ test("fresh host execution excludes cached skipped missing or duplicate reports"
  assert.throws(()=>assertFreshHostExecutions("> Task :generateSettingsCopyEvidence\n> Task :testClasses\n"));
 });
 
-// Execute the actual runtime admission body, including both local inventory fences.
-const policyStart = source.indexOf('  const readDisablePolicy = async () => {');
-const policyEnd = source.indexOf('  const checkboxTargets =', policyStart);
-assert(policyStart > 0 && policyEnd > policyStart);
-const policyBody = stripTypeScriptTypes(source.slice(policyStart, policyEnd));
-async function policyFixture(options: { local?: boolean; missing?: boolean; wrongCatalog?: boolean; drift?: boolean; sourceDrift?: boolean; receiptDrift?: boolean; catalogDrift?: boolean; ciMismatch?: boolean; upgrade?: boolean } = {}) {
- const calls: string[] = [], writes: any[] = [];
- const snapshot={name:'agents',head:'original'};
- const receipt:any = options.local ? {schemaVersion:1,authority:'persistent-local-test-only',publication:'forbidden',artifactSet:{artifacts:[{component:'agents',file:'agents.json',sha256:options.wrongCatalog?'wrong':'catalog'}]}} : {schemaVersion:1,kind:'source-build',artifacts:{'agents.json':{sha256:options.wrongCatalog?'wrong':'catalog'}},sources:[options.ciMismatch?{name:'agents',head:'wrong'}:snapshot]};
- if(options.upgrade) {receipt.kind='source-build'; delete receipt.authority; receipt.publication='allowed';}
- let admissions=0, snapshots=0, receiptReads=0, catalogReads=0;
- const execute=new AsyncFunction('c','join','dirname','readFileSync','digest','fullSourceAdmission','assertLocalHostCatalog','snapshotRepository','unavailable','CLASSES','regular','admitStopModes','catalog','writeFileSync',`${policyBody}\nreturn readDisablePolicy();`);
- const result=execute({workspaceRoot:'workspace',closure:'build/closure',output:'out',...(options.local?{localArtifact:{verificationDelta:[]}}:{})},(...parts:string[])=>parts.join('/'),()=> 'build',(path:string)=>{
-  calls.push(path);
-  if(path.endsWith('receipt.json') || path.endsWith('local-build-evidence.json')) { if(options.missing) throw new Error('ENOENT'); receiptReads++; return Buffer.from(JSON.stringify(options.receiptDrift && receiptReads>1 ? {...receipt,extra:'changed'}:receipt)); }
-  if(path.endsWith('agents.json')) {catalogReads++;return Buffer.from(options.catalogDrift && catalogReads>1?'changed':'catalog');}
-  return Buffer.from('source');
- },(bytes:Buffer)=>bytes.toString(),async()=>{admissions++;if(options.drift && admissions===2) throw new Error('full inventory drift');return {status:'passed'};},assertLocalHostCatalog,async()=>{snapshots++;return options.sourceDrift && snapshots===2?{...snapshot,head:'changed'}:snapshot;},(message:string)=>{throw new Error(message);},{},()=>{},()=>({modes:{font:'restart'}}),[],(_path:string,body:string)=>writes.push(JSON.parse(body)));
- return {result,calls,writes,get admissions(){return admissions;}};
+function policyFixture(t: TestContext, options: Record<string, boolean> = {}) {
+  mkdirSync("build/unit-fixtures", {recursive:true});
+  const output = mkdtempSync(join(realpathSync("build/unit-fixtures"), "policy-"));
+  t.after(() => rmSync(output, {recursive:true}));
+  const closure = join(output, "closure"); mkdirSync(closure);
+  const catalog = Object.entries(CLASSES).map(([id,entryClass]) => ({ id, activation:{type:"checkbox"}, targets:[{entryClass}] }));
+  const catalogPath = join(closure,"agents.json"), catalogBytes = JSON.stringify({agents:catalog});
+  writeFileSync(catalogPath, catalogBytes);
+  const sha256 = options.wrongCatalog ? "0".repeat(64) : hash(catalogBytes);
+  const snapshot = { name:"product", head:"original" };
+  const receipt: any = options.local ? {schemaVersion:2,authority:"persistent-local-test-only",publication:"forbidden",
+    artifactSet:{artifacts:[{component:"agents",file:"agents.json",sha256}]}} :
+    {schemaVersion:2,kind:"source-build",artifacts:{"agents.json":{sha256}},sources:[options.ciMismatch ? {...snapshot,head:"wrong"} : snapshot]};
+  if (options.upgrade) { receipt.kind="source-build"; delete receipt.authority; receipt.publication="allowed"; }
+  const path = join(output,options.local ? "local-build-evidence.json" : "receipt.json");
+  if (!options.missing) writeFileSync(path,JSON.stringify(receipt));
+  let admissions = 0, snapshots = 0;
+  const result = readDisablePolicy(resolve(import.meta.dirname,"../.."), {closure,output,...(options.local ? {localArtifact:{verificationDelta:[]}} : {})}, catalog, {
+    fullSourceAdmission: async () => {
+      admissions++;
+      if (admissions === 2) {
+        if (options.drift) throw Error("full inventory drift");
+        if (options.receiptDrift) writeFileSync(path,JSON.stringify({...receipt,changed:true}));
+        if (options.catalogDrift) writeFileSync(catalogPath,"changed");
+      }
+    },
+    snapshot: async () => (++snapshots === 2 && options.sourceDrift ? {...snapshot,head:"changed"} : snapshot) as any,
+  });
+  const file = join(output,"agent-disable-owning-policy.json");
+  return {result, get admissions(){return admissions;}, get writes(){return existsSync(file) ? [JSON.parse(readFileSync(file,"utf8"))] : [];}};
 }
-test('disable policy local admission uses real evidence and both full inventories without CI receipt',async()=>{
- const fixture=await policyFixture({local:true});await fixture.result;
- assert.equal(fixture.admissions,2);assert(!fixture.calls.some(path=>path.endsWith('/receipt.json')));
+test('disable policy local admission uses real evidence and both full inventories without CI receipt',async t=>{
+ const fixture=policyFixture(t,{local:true});await fixture.result;
+ assert.equal(fixture.admissions,2);assert.deepEqual(Object.values(fixture.writes[0].modes),["restart","restart","restart","restart","in-place","in-place"]);
  assert.equal(fixture.writes[0].sourceAuthority,'local-artifact');
  assert.equal(fixture.writes[0].publication,undefined);
 });
-for(const option of ['missing','wrongCatalog','drift','sourceDrift','receiptDrift','catalogDrift','upgrade'] as const) test(`disable policy local rejects ${option}`,async()=>{
- const fixture=await policyFixture({local:true,[option]:true});await assert.rejects(fixture.result);assert.equal(fixture.writes.length,0);
+for(const option of ['missing','wrongCatalog','drift','sourceDrift','receiptDrift','catalogDrift','upgrade'] as const) test(`disable policy local rejects ${option}`,async t=>{
+ const fixture=policyFixture(t,{local:true,[option]:true});await assert.rejects(fixture.result);assert.equal(fixture.writes.length,0);
 });
-test('disable policy CI still requires exact source-build catalog and source snapshot',async()=>{
- const good=await policyFixture();await good.result;assert.equal(good.admissions,0);assert.equal(good.writes[0].sourceAuthority,'source-build');
- const bad=await policyFixture({ciMismatch:true});await assert.rejects(bad.result,/sources differ/);assert.equal(bad.writes.length,0);
- const wrong=await policyFixture({wrongCatalog:true});await assert.rejects(wrong.result,/source-build catalog/);assert.equal(wrong.writes.length,0);
+test('disable policy CI still requires exact source-build catalog and source snapshot',async t=>{
+ const good=policyFixture(t);await good.result;assert.equal(good.admissions,0);assert.equal(good.writes[0].sourceAuthority,'source-build');
+ const bad=policyFixture(t,{ciMismatch:true});await assert.rejects(bad.result,/sources differ/);assert.equal(bad.writes.length,0);
+ const wrong=policyFixture(t,{wrongCatalog:true});await assert.rejects(wrong.result,/source-build catalog/);assert.equal(wrong.writes.length,0);
 });

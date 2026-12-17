@@ -1,3 +1,7 @@
+import { withCheckoutReservation } from "./checkout-reservation.ts";
+import { buildNativeCapture } from "./native-capture.ts";
+import { NDK_REVISION, releaseEnvironment } from "../../src/inject/tools/lib.ts";
+import { checkNativeSources, reviewedNativeLinks, type Link } from "./native-submodules.ts";
 // Full source-build entrypoint: builds a new complete closure from the named
 // sources — it never reads a retained base closure from local-builds and
 // never falls back to stale outputs. Ports the orchestration of
@@ -9,9 +13,11 @@
 // currently be produced from source (its skip markers were retired from the
 // native sources) and is rejected here with an actionable error instead of
 // being faked from a retained closure.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { requireAndroidVersionCodeAgreement } from "./android-version-preflight.ts";
 import {
+  accessSync,
+  constants,
   chmodSync,
   cpSync,
   existsSync,
@@ -36,9 +42,10 @@ import {
   publishStagedBundle,
   verifyProfileMarkers,
 } from "./closure-steps.ts";
-import { checkOutputPolicy, productBuildRoot } from "./paths.ts";
+import { checkOutputPolicy, checkLocalDestination, symlinkedComponents } from "./paths.ts";
 import { COMPONENT_BUILD_TIMEOUT_MS, METADATA_TIMEOUT_MS, captureProcess, runProcess } from "./process.ts";
-import { readReleaseIdentity, type ResolvedReleaseIdentity } from "./release-identity.ts";
+import { PRODUCT, productRoot, productHead } from "./product-source.ts";
+import { verifyResolved, readReleaseIdentity, type ResolvedReleaseIdentity } from "./release-identity.ts";
 import {
   buildInstallerVersionInputs,
   writeInstallerVersionInputs,
@@ -64,10 +71,6 @@ export type BuildClosureConfig = {
   /** Optional pinned NDK revision (Pkg.Revision) enforced against the installed NDK. */
   androidNdkRevision?: string;
   qnxLibraries?: Record<"libc" | "socket" | "ssl" | "crypto", string>;
-  /** Per-repository directory overrides (exact-source builds from clean
-   * worktrees at the pinned commit). Keys: app, agents, inject, installer,
-   * logo, product, codestyle. */
-  repositories?: Partial<Record<string, string>>;
 };
 
 const PINNED_BUILD_TOOLS = "34.0.0";
@@ -96,14 +99,13 @@ export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
     "agentSet",
     "androidNdkRevision",
     "qnxLibraries",
-    "repositories",
   ];
   for (const key of Object.keys(raw as Record<string, unknown>)) {
     if (!allowed.includes(key)) failBuild(`config has an unknown field: ${key}`);
   }
   const config = raw as Record<string, unknown>;
   for (const field of allowed) {
-    if (field === "agentSet" || field === "repositories" || field === "androidNdkRevision" || field === "qnxLibraries") continue;
+    if (field === "agentSet" || field === "androidNdkRevision" || field === "qnxLibraries") continue;
     if (typeof config[field] !== "string")
       failBuild(`config.${field} is required and must be a string`);
   }
@@ -119,8 +121,6 @@ export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
     if (!isAbsolute(config[field] as string))
       failBuild(`config.${field} must be an absolute path`);
   }
-  const repositoryNames = ["product", "app", "agents", "inject", "installer", "logo", "codestyle"];
-  const repositories: Record<string, string> = {};
   let qnxLibraries: BuildClosureConfig["qnxLibraries"];
   if (config.qnxLibraries !== undefined) {
     if (typeof config.qnxLibraries !== "object" || config.qnxLibraries === null || Array.isArray(config.qnxLibraries))
@@ -135,16 +135,6 @@ export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
     }
     qnxLibraries = { ...libraries } as NonNullable<BuildClosureConfig["qnxLibraries"]>;
   }
-  if (config.repositories !== undefined) {
-    if (typeof config.repositories !== "object" || Array.isArray(config.repositories))
-      failBuild("config.repositories must be an object of name → absolute directory");
-    for (const [name, directory] of Object.entries(config.repositories as Record<string, unknown>)) {
-      if (!repositoryNames.includes(name)) failBuild(`config.repositories has an unknown repository: ${name}`);
-      if (typeof directory !== "string" || !isAbsolute(directory))
-        failBuild(`config.repositories.${name} must be an absolute directory`);
-      repositories[name] = directory;
-    }
-  }
   return {
     workspaceRoot: config.workspaceRoot as string,
     output: config.output as string,
@@ -157,7 +147,6 @@ export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
     ...(config.androidNdkRevision === undefined
       ? {}
       : { androidNdkRevision: config.androidNdkRevision as string }),
-    ...(Object.keys(repositories).length === 0 ? {} : { repositories }),
     ...(qnxLibraries === undefined ? {} : { qnxLibraries }),
   };
 }
@@ -165,7 +154,7 @@ export function parseBuildClosureConfig(raw: unknown): BuildClosureConfig {
 // Explicit property overrides ambient Gradle defaults for every producer.
 export function nativeRegistryArguments(config: BuildClosureConfig): string[] {
   return ["--no-daemon", "generateNativeRegistry", "-PvoboostAgentSet=release",
-    `-PnativeContract=${join(repositoryDirectory(config.workspaceRoot, config, "inject"), "contract/native_agent.rs")}`];
+    `-PnativeContract=${join(PRODUCT, "src/inject/contract/native_agent.rs")}`];
 }
 
 // Release-only: the stable release set is built, never bundleAgents or development modules.
@@ -173,7 +162,7 @@ export function nativeRegistryArguments(config: BuildClosureConfig): string[] {
 // directory is always passed, so the catalog stages the `light` target.
 export function agentBuildArguments(config: BuildClosureConfig, qnxAgents: string, llvmBin: string): string[] {
   return ["buildRelease", "--no-daemon", "-PvoboostAgentSet=release", `-PclusterNativeDirectory=${qnxAgents}`, `-PvoboostI18nLlvmBin=${llvmBin}`,
-    `-PnativeContract=${join(repositoryDirectory(config.workspaceRoot, config, "inject"), "contract/native_agent.rs")}`,
+    `-PnativeContract=${join(PRODUCT, "src/inject/contract/native_agent.rs")}`,
     `-PpwNativeModuleDirectory=${pwNativeModuleDirectory(qnxAgents)}`];
 }
 
@@ -213,7 +202,7 @@ export function qnxLocaleBuildArguments(manifest: string, llvmBin: string): stri
     `-PvoboostQnxLocaleInputs=${manifest}`, `-PvoboostI18nLlvmBin=${llvmBin}`];
 }
 
-// The inert output is separate from catalogued native modules, preserving repository overrides.
+// The inert output is separate from catalogued native modules.
 export function qnxPwModuleInputs(agents: string, inject: string, ndk: string): string[] {
   return ["--agents", agents, "--inject", inject, "--sdk", join(inject, "build/cluster/product/sdk-v3"),
     "--ndk", ndk, "--output", join(agents, "build/cluster/pw-inert")];
@@ -235,15 +224,6 @@ export function observeAgentBuild(config: BuildClosureConfig, qnxAgents: string,
   };
 }
 
-function repositoryDirectory(
-  workspaceRoot: string,
-  config: BuildClosureConfig | undefined,
-  name: string,
-): string {
-  const override = config?.repositories?.[name];
-  if (override !== undefined) return override;
-  return join(workspaceRoot, name === "product" ? "voboost" : `voboost-${name}`);
-}
 
 // Ordered plan derived only from the validated config — one routine shared by
 // the CLI run and CI dry-runs so both must agree on the same definition.
@@ -276,7 +256,7 @@ export function planBuild(config: BuildClosureConfig): string[] {
 }
 
 // ---------------------------------------------------------------------------
-// Source snapshots (port of local-beta1-ci.sh record_repository): HEAD, tree
+// Source snapshots shared by local and machine constructors: HEAD, tree
 // identity of the working tree via a scratch git index (the real index is
 // never touched), and a status digest.
 // ---------------------------------------------------------------------------
@@ -304,6 +284,7 @@ export type RepositorySnapshot = {
   head: string;
   tree: string;
   statusDigest: string;
+  workingComponents: Record<string, string>;
   // True when the working tree exactly matches HEAD, including submodule
   // contents (no drift invisible to the gitlink).
   clean: boolean;
@@ -313,17 +294,16 @@ export type RepositorySnapshot = {
 const EMPTY_SHA256_LENGTH = 64;
 
 async function gitText(directory: string, args: string[], env: Record<string, string> = {}): Promise<string> {
-  const stdout = await captureProcess("git", ["-C", directory, ...args], {
+  const stdout = await captureProcess("git", ["--no-replace-objects", "-C", directory, ...args], {
     env,
     timeoutMs: METADATA_TIMEOUT_MS,
   });
   return stdout;
 }
 
-async function workingTreeIdentity(directory: string, label: string): Promise<string> {
+async function workingTreeIdentity(directory: string, components?: Record<string, string>): Promise<string> {
   const gitDirectory = (await gitText(directory, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim();
-  const scratch = join(productBuildRootScratch(), `snapshot-${process.pid}-${createHash("sha256").update(label).digest("hex")}`);
-  rmSync(scratch, { recursive: true, force: true });
+  const scratch = mkdtempSync(join(productBuildRootScratch(), "snapshot-"));
   mkdirSync(join(scratch, "objects"), { recursive: true });
   const scratchEnv = {
     GIT_INDEX_FILE: join(scratch, "index"),
@@ -333,13 +313,23 @@ async function workingTreeIdentity(directory: string, label: string): Promise<st
   try {
     await gitText(directory, ["read-tree", "HEAD"], scratchEnv);
     await gitText(directory, ["-c", "advice.addEmbeddedRepo=false", "add", "-A", "--", "."], scratchEnv);
-    return (await gitText(directory, ["write-tree"], scratchEnv)).trim();
+    const tree = (await gitText(directory, ["write-tree"], scratchEnv)).trim();
+    if (components) {
+      const entries = await gitText(directory, ["ls-tree", "-dz", tree, "--", "src/agents", "src/app", "src/inject", "src/installer"], scratchEnv);
+      for (const entry of entries.split("\0").filter(Boolean)) {
+        const match = /^040000 tree ([0-9a-f]{40})\tsrc\/(agents|app|inject|installer)$/.exec(entry);
+        if (!match) failBuild("invalid working component tree");
+        components[match[2]] = match[1];
+      }
+    }
+    return tree;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
 async function snapshotSubmodule(path: string, directory: string, depth: number, parent: string, relative: string): Promise<SubmoduleSnapshot> {
+  if (relative.split("/").some(part => !part || part === "." || part === "..") || (existsSync(directory) && realpathSync(directory) !== directory)) failBuild("foreign submodule path");
   const indexed = await gitText(parent, ["ls-files", "--stage", "-z", "--", relative]);
   const match = /^160000 ([0-9a-f]{40}|[0-9a-f]{64}) 0\t([^\0]+)\0$/.exec(indexed);
   if (!match || match[2] !== relative) failBuild(`invalid or unmerged submodule gitlink: ${path}`);
@@ -360,7 +350,7 @@ async function snapshotSubmodule(path: string, directory: string, depth: number,
   parts.push(Buffer.from(files));
   parts.push(Buffer.from(diff));
   parts.push(Buffer.from(status));
-  parts.push(Buffer.from(await workingTreeIdentity(directory, `submodule:${path}`)));
+  parts.push(Buffer.from(await workingTreeIdentity(directory)));
   const nested: SubmoduleSnapshot[] = [];
   if (existsSync(join(directory, ".gitmodules"))) {
     const config = await gitText(directory, ["config", "--file", ".gitmodules", "--get-regexp", "^submodule\..*\.path$"]);
@@ -375,7 +365,7 @@ async function snapshotSubmodule(path: string, directory: string, depth: number,
   const digest = createHash("sha256");
   for (const part of parts) digest.update(part);
   for (const child of nested) digest.update(Buffer.from(`${JSON.stringify(child)}\n`));
-  const clean = diff === "" && status === "" && nested.every((child) => child.clean);
+  const clean = head === gitlinkCommit && diff === "" && status === "" && nested.every((child) => child.clean);
   return { path, initialized:true, gitlinkMode, gitlinkCommit, head, contentDigest: digest.digest("hex"), clean, nested };
 }
 
@@ -386,6 +376,7 @@ export function requireUnchangedSourceSnapshots(
   if (before.length !== after.length) failBuild("source repository inventory changed during the run");
   for (let index = 0; index < before.length; index += 1) {
       if (
+        before[index].name !== after[index].name || before[index].clean !== after[index].clean ||
         before[index].head !== after[index].head ||
         before[index].tree !== after[index].tree ||
         before[index].statusDigest !== after[index].statusDigest ||
@@ -401,6 +392,7 @@ export async function snapshotRepository(
   name: string,
   directory: string,
 ): Promise<RepositorySnapshot> {
+  if (resolve((await gitText(directory, ["rev-parse", "--show-toplevel"])).trim()) !== directory) failBuild("foreign repository root");
   const head = (await gitText(directory, ["rev-parse", "HEAD"])).trim();
   // Full status including submodule dirtiness (--ignore-submodules=none):
   // nested content changes are part of the source identity, never invisible.
@@ -411,7 +403,8 @@ export async function snapshotRepository(
     "--untracked-files=all",
     "--ignore-submodules=none",
   ]);
-  const statusDigest = createHash("sha256").update(status).digest("hex");
+  const staged = await gitText(directory, ["diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-ext-diff", "HEAD"]);
+  const statusDigest = createHash("sha256").update(status).update(staged).digest("hex");
   const statusClean = status === "";
   const submodules: SubmoduleSnapshot[] = [];
   if (existsSync(join(directory, ".gitmodules"))) {
@@ -423,60 +416,49 @@ export async function snapshotRepository(
       submodules.push(await snapshotSubmodule(subPath, subDir, 3, directory, subPath));
     }
   }
-  const tree = await workingTreeIdentity(directory, `repository:${name}`);
+  const workingComponents: Record<string, string> = {};
+  const tree = await workingTreeIdentity(directory, workingComponents);
   const clean = statusClean && submodules.every((submodule) => submodule.clean);
-  return { name, head, tree, statusDigest, clean, submodules };
+  return { name, head, tree, statusDigest, workingComponents, clean, submodules };
 }
 
 function productBuildRootScratch(): string {
   // Scratch git indexes are ephemeral state, not release artifacts.
-  const scratch = join(import.meta.dirname, "..", "..", "..", ".work162", "build-closure-scratch");
+  const scratch = join(PRODUCT, "build", "build-closure-scratch");
+  if (lstatSync(join(PRODUCT,"build"), {throwIfNoEntry:false})?.isSymbolicLink()) failBuild("linked product build root");
   mkdirSync(scratch, { recursive: true });
+  if (realpathSync(scratch) !== scratch) failBuild("linked scratch root");
   return scratch;
 }
 
-async function snapshotWorkspaceSources(
-  workspaceRoot: string,
-  identity: ResolvedReleaseIdentity,
-  sourceMode: SourceMode,
-  config?: BuildClosureConfig,
-): Promise<RepositorySnapshot[]> {
-  const definition = identity.definition;
-  // codestyle is an external Gradle build input of the app repository
-  // (../voboost-codestyle/codestyle.gradle); it is recorded as an
-  // identity-only source input (no definition commit is pinned for it yet).
-  const repositories: Array<[string, string | undefined, string | undefined]> = [
-    ["product", repositoryDirectory(workspaceRoot, config, "product"), undefined],
-    ["app", repositoryDirectory(workspaceRoot, config, "app"), definition.repositories.app],
-    ["agents", repositoryDirectory(workspaceRoot, config, "agents"), definition.repositories.agents],
-    ["inject", repositoryDirectory(workspaceRoot, config, "inject"), definition.repositories.inject],
-    ["installer", repositoryDirectory(workspaceRoot, config, "installer"), definition.repositories.installer],
-    ["logo", repositoryDirectory(workspaceRoot, config, "logo"), definition.repositories.logo],
-    ["codestyle", repositoryDirectory(workspaceRoot, config, "codestyle"), undefined],
-  ];
-  const snapshots: RepositorySnapshot[] = [];
-  for (const [name, directory, expected] of repositories) {
-    if (!existsSync(directory)) failBuild(`workspace is missing repository: ${name}`);
-    const snapshot = await snapshotRepository(name, directory);
-    // No product exemption: the executed product tooling is a source input
-    // like every other repository; exact-source requires it committed too.
-    if (expected !== undefined) {
-      if (sourceMode === "exact-source" && snapshot.head !== expected)
-        failBuild(
-          `${name} HEAD ${snapshot.head} does not match definition ${expected} (exact-source mode)`,
-        );
-      if (sourceMode === "local-working-tree" && snapshot.head !== expected)
-        console.warn(
-          `build-closure: ${name} HEAD ${snapshot.head} differs from definition ${expected}; local-working-tree identity recorded, result is not an exact-commit build`,
-        );
+// Only the two deliberately excluded LSPlant test dependencies may be empty.
+export function checkProductSubmodules(modules: SubmoduleSnapshot[]): void {
+  function visit(entries: SubmoduleSnapshot[], links: Link[], parent = "") {
+    const expected = new Map(links.map(link => [parent + link.path, link]));
+    for (const item of entries) {
+      const link = expected.get(item.path);
+      if (!link || item.clean !== true || item.head !== item.gitlinkCommit ||
+          item.gitlinkMode !== "160000" || item.head !== link.oid ||
+          item.initialized !== !link.skip) failBuild("unexpected, missing or dirty submodule: " + item.path);
+      expected.delete(item.path);
+      visit(item.nested, link.children ?? [], item.path + "/");
     }
-    if (sourceMode === "exact-source" && !snapshot.clean)
-      failBuild(
-        `${name} has a dirty working tree or dirty submodule content in exact-source mode (tracked modifications, untracked sources, or nested submodule drift)`,
-      );
-    snapshots.push(snapshot);
+    if (expected.size) failBuild("incomplete submodule inventory");
   }
-  return snapshots;
+  visit(modules, reviewedNativeLinks);
+}
+
+export async function snapshotWorkspaceSources(workspaceRoot: string, identity: ResolvedReleaseIdentity, sourceMode: SourceMode): Promise<RepositorySnapshot[]> {
+  const product = productRoot(workspaceRoot);
+  const source = identity.definition.source!;
+  checkNativeSources();
+  const snapshot = await snapshotRepository("product", product);
+  if (source.commit !== snapshot.head || productHead(product) !== source.commit ||
+      verifyResolved(identity.resolvedPath, product).sha256 !== identity.sha256) failBuild("product identity changed");
+  if (Object.keys(snapshot.workingComponents).length !== 4) failBuild("missing product component");
+  if (sourceMode === "exact-source" && (!snapshot.clean || snapshot.tree !== source.tree)) failBuild("dirty product in exact-source mode");
+  checkProductSubmodules(snapshot.submodules);
+  return [snapshot];
 }
 
 function sha256Of(bytes: Buffer): string {
@@ -539,9 +521,7 @@ export async function captureToolVersion(executable: string, args: string[]): Pr
   return version;
 }
 export async function captureToolchainIdentity(config: BuildClosureConfig): Promise<ToolchainIdentity> {
-  const ndkProperties = join(config.androidNdkHome, "source.properties");
-  if (!existsSync(ndkProperties)) failBuild(`NDK source.properties is missing: ${ndkProperties}`);
-  const androidNdkRevision = readPropertiesRevision(ndkProperties);
+  const { home, ndk: androidNdkRevision } = releaseEnvironment(config.androidNdkHome);
   const buildToolsProperties = join(
     config.androidSdkRoot,
     "build-tools",
@@ -561,7 +541,7 @@ export async function captureToolchainIdentity(config: BuildClosureConfig): Prom
     );
   return {
     buildTools: PINNED_BUILD_TOOLS,
-    androidNdkHome: config.androidNdkHome,
+    androidNdkHome: home,
     androidNdkRevision,
     node: await captureToolVersion("node", ["--version"]),
     rustc: await captureToolVersion("rustc", ["--version"]),
@@ -591,6 +571,24 @@ function validateToolchain(config: BuildClosureConfig): void {
     failBuild("androidNdkHome is invalid (pinned NDK required, no newest-NDK fallback)");
 }
 
+export async function androidCertificate(authority: string) {
+    const certificate = await runProcess(
+      "/usr/bin/keytool",
+      [
+        "-exportcert",
+        "-keystore",
+        join(authority, "app.jks"),
+        "-storepass",
+        "changeit",
+        "-alias",
+        "voboost",
+      ],
+      { secrets: ["changeit"], timeoutMs: METADATA_TIMEOUT_MS },
+    );
+    if (!certificate.stdout.length) failBuild("empty Android certificate");
+    return sha256Of(certificate.stdout);
+}
+
 export const PRODUCTION_HOST_COMMANDS = ["cargo", "keytool", "make", "node"] as const;
 
 async function requireCommands(commands: readonly string[]): Promise<void> {
@@ -610,59 +608,101 @@ export async function buildClosure(rawConfig: unknown): Promise<void> {
       "emulator profile cannot be built from current sources (skip markers retired); use the retained emulator closure until sources regain an emulator build — this tool does not fake it",
     );
 
+  await withCheckoutReservation(() => buildClosureLocked(config));
+}
+
+export async function buildLocalInstaller(workspace: string, authority: string, output: string) {
+  await withCheckoutReservation(async () => {
+    await requireCommands(["cargo", "node", "jq", "shasum", "hdiutil"]);
+    await localSteps(workspace, authority, output);
+  });
+  console.log(`local development package ready at ${output} (publication: forbidden)`);
+}
+
+// The only call site is inside the checkout reservation. Keep the package and
+// its evidence outside the Git tree, but give the shared constructor a normal
+// private output under build/, never an exception to the CI path policy.
+async function localSteps(workspace: string, authorityDir: string, requested: string) {
+  if (process.platform !== "darwin") throw new Error("local packaging is macOS-only");
+  const workspaceRoot = realpathSync.native(workspace);
+  const product = productRoot(workspaceRoot);
+  const { home } = releaseEnvironment();
+  const sdk = process.env.ANDROID_SDK_ROOT;
+  if (!sdk || !sdk.startsWith("/") || sdk.split("/").includes("..")) throw new Error("absolute ANDROID_SDK_ROOT required");
+  const androidSdkRoot = realpathSync.native(sdk);
+  const inputs = [product, authorityDir, home, androidSdkRoot];
+  const output = checkLocalDestination(requested, inputs);
+  const work = checkLocalDestination(output + ".work", inputs);
+  const env = { NDK_HOME: home, ANDROID_NDK_HOME: home, ANDROID_HOME: androidSdkRoot, ANDROID_SDK_ROOT: androidSdkRoot };
+  const step = async (name: string, bundle = "") => {
+    await runProcess("/bin/bash", ["-c", `source release/local-installer-steps.sh; ${name}`,
+      "local-installer", workspaceRoot, authorityDir, output, bundle], { cwd: product, env, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS });
+  };
+  await step("validate_local_inputs");
+  for (const name of ["apksigner", "aapt2"]) accessSync(join(androidSdkRoot, "build-tools", PINNED_BUILD_TOOLS, name), constants.X_OK);
+  const build = join(product, "build");
+  const protectedInputs = { authority: [authorityDir], toolchains: [home, androidSdkRoot] };
+  const { canonical: scratch } = checkOutputPolicy(workspaceRoot, join(build, "local-" + randomUUID()), protectedInputs);
+  mkdirSync(build, { recursive: true });
+  mkdirSync(scratch, { mode: 0o700 });
+  const bundle = join(scratch, "local.bundle");
+  checkOutputPolicy(workspaceRoot, bundle, protectedInputs);
+  mkdirSync(work, { mode: 0o700 });
+  const owned = [work, scratch].map(path => ({ path, stat: lstatSync(path, { bigint: true }) }));
+  const config: BuildClosureConfig = { workspaceRoot, authorityDir, output: bundle, androidSdkRoot,
+    androidNdkHome: home, androidNdkRevision: NDK_REVISION, profile: "machine", sourceMode: "local-working-tree", agentSet: "release" };
+  writeFileSync(join(work, "build.json"), JSON.stringify(config, null, 2) + "\n", { flag: "wx" });
+  await step("prepare_local_inputs", bundle);
+  await buildClosureLocked(config);
+  const { verifyLocalReceipt } = await import("./local-installer.ts");
+  const version = JSON.parse(readFileSync(join(work, "installer-version.json"), "utf8")).productVersion;
+  await verifyLocalReceipt(config, join(work, "inputs", version + ".toml"));
+  checkLocalDestination(output, inputs);
+  await step("package_local_installer", bundle);
+  for (const { path, stat } of owned) {
+    const current = lstatSync(path, { bigint: true });
+    if (current.dev !== stat.dev || current.ino !== stat.ino || realpathSync(path) !== path) throw new Error("local scratch replaced");
+    rmSync(path, { recursive: true });
+  }
+}
+
+async function buildClosureLocked(config: BuildClosureConfig) {
   const workspaceRoot = realpathSync(config.workspaceRoot);
-  const product = repositoryDirectory(workspaceRoot, config, "product");
-  const app = repositoryDirectory(workspaceRoot, config, "app");
-  const agents = repositoryDirectory(workspaceRoot, config, "agents");
-  const inject = repositoryDirectory(workspaceRoot, config, "inject");
-  // release/Cargo.toml resolves its path dependency from the product checkout.
-  const cargoInject = join(dirname(realpathSync(product)), "voboost-inject");
-  if (realpathSync(cargoInject) !== realpathSync(inject))
-    failBuild("release CLI Cargo dependency does not use the selected Inject checkout");
-  const output = resolve(config.output);
+  const product = productRoot(workspaceRoot);
+  const app = join(product, "src/app");
+  const agents = join(product, "src/agents");
+  const inject = join(product, "src/inject");
+  productHead(product);
+  if ("repositories" in config) failBuild("repository overrides are forbidden");
+
+  const { home, bin: llvmBin } = releaseEnvironment(config.androidNdkHome);
+  config.androidNdkHome = home;
   const authority = config.authorityDir;
+  if (authority === product || authority.startsWith(product + "/") || (existsSync(authority) && realpathSync(authority) !== authority)) failBuild("authority must be outside product");
 
   // The output lives inside <voboost>/build (gitignored artifact tree) — the
   // confinement check in the path policy already rejects any symlink that
-  // would escape into source repositories, so sibling repositories, the
+  // would escape into source repositories, so component paths, the
   // authority and toolchain roots are listed for overlap checks, while the
   // product repository itself is covered by the confinement rule.
-  checkOutputPolicy(workspaceRoot, output, {
-    sources: [app, agents, inject, repositoryDirectory(workspaceRoot, config, "installer")],
+  const { canonical: output } = checkOutputPolicy(workspaceRoot, config.output, {
+    sources: [app, agents, inject, join(product, "src/installer")],
     authority: [authority],
     toolchains: [config.androidSdkRoot, config.androidNdkHome],
   });
-  // These producers write fixed paths inside their checkouts. Keep the
-  // markers in per-worktree Git metadata so clean builds cannot erase them
-  // and path aliases still reserve the same checkout.
-  const checkoutMarkers = await Promise.all([app, agents, inject].map(async (directory) => {
-    const gitDirectory = (await gitText(directory, ["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
-    return join(realpathSync(gitDirectory), "voboost-closure-build.owner");
-  }));
-  const claimed: string[] = [];
+  for (const sibling of [output + ".staging", output + ".owner"]) {
+    if (symlinkedComponents(sibling).length || (sibling.endsWith(".staging") && existsSync(sibling)))
+      failBuild("unsafe or existing staging/reservation path: " + sibling);
+  }
   let outputReservation: ReturnType<typeof reserveOutput> | undefined;
-
   try {
-    for (const marker of new Set(checkoutMarkers)) {
-      try {
-        writeFileSync(marker, `${process.pid}:build-closure ${output}\n`, { flag: "wx", mode: 0o600 });
-      } catch (error) {
-        // A detached producer can outlive its parent. Only the operator can
-        // clear an interrupted build after verifying all children stopped.
-        if ((error as NodeJS.ErrnoException).code === "EEXIST")
-          failBuild(`producer checkout is reserved: ${marker}. After an interruption, confirm the build and its child processes have stopped before removing this marker.`);
-        throw error;
-      }
-      claimed.push(marker);
-    }
-
     validateAuthorityLayout(authority);
     // CI uses the audited metadata-only link interface; originals are optional local verification.
     for (const path of Object.values(config.qnxLibraries ?? {})) {
       if (!lstatSync(path).isFile()) failBuild(`QNX library input must be a regular file: ${path}`);
     }
     validateToolchain(config);
-    const llvmBin = resolveNdkLlvmBin(config.androidNdkHome);
+    if (resolveNdkLlvmBin(home) !== llvmBin) failBuild("foreign LLVM host");
     await requireCommands(PRODUCTION_HOST_COMMANDS);
     const toolchain = await captureToolchainIdentity(config);
 
@@ -675,7 +715,6 @@ export async function buildClosure(rawConfig: unknown): Promise<void> {
     );
   } finally {
     outputReservation?.release();
-    for (const marker of claimed) rmSync(marker, { force: true });
   }
 }
 
@@ -694,6 +733,8 @@ async function buildClosureReserved(
   },
 ): Promise<void> {
   const { product, app, agents, inject, authority, toolchain, llvmBin } = directories;
+  const fingerprints = () => Object.fromEntries(["agent-catalog", "native-executable", "product", "restore"].map(role => [role, hashFile(join(authority, role + ".pub")).sha256]));
+  const publicIdentities = fingerprints();
   const staging = `${output}.staging`;
   if (existsSync(staging)) failBuild(`staging already exists: ${staging}`);
   mkdirSync(staging, { mode: 0o700, recursive: true });
@@ -718,58 +759,36 @@ async function buildClosureReserved(
     writeInstallerVersionInputs(inputsDir, buildInstallerVersionInputs(identity));
 
     // 2. Source snapshots before the expensive builds.
-    const before = await snapshotWorkspaceSources(workspaceRoot, identity, config.sourceMode, config);
+    const before = await snapshotWorkspaceSources(workspaceRoot, identity, config.sourceMode);
 
+    const androidEnv = { ANDROID_SDK_ROOT: config.androidSdkRoot, ANDROID_HOME: config.androidSdkRoot,
+      NDK_HOME: config.androidNdkHome, ANDROID_NDK_HOME: config.androidNdkHome };
     // Installer observation is an executable compile input, never an unsigned
     // closure resource. Preserve the exact producer bytes and provenance for
     // the later platform executable/signing jobs alongside frozen identity.
     const observationInputs = join(inputsDir, "observation");
-    await runProcess("node", [join(repositoryDirectory(workspaceRoot, config, "installer"), "src/build/observation-helper.ts"), observationInputs], {
+    await runProcess("node", [join(product, "src/installer/src/build/observation-helper.ts"), observationInputs], {
       timeoutMs: COMPONENT_BUILD_TIMEOUT_MS,
-      env: { ANDROID_SDK_ROOT: config.androidSdkRoot, JAVA_HOME: process.env.JAVA_HOME ?? "" },
+      env: { ...androidEnv, JAVA_HOME: process.env.JAVA_HOME ?? "" },
     });
 
     // 3. APK certificate digest from the actual keystore bytes.
-    const certificate = await runProcess(
-      "/usr/bin/keytool",
-      [
-        "-exportcert",
-        "-keystore",
-        join(authority, "app.jks"),
-        "-storepass",
-        "changeit",
-        "-alias",
-        "voboost",
-      ],
-      { secrets: ["changeit"], timeoutMs: METADATA_TIMEOUT_MS },
-    );
-    const certSha = sha256Of(certificate.stdout);
+    const certSha = await androidCertificate(authority);
 
     // Native source selection is generated by the agent metadata owner.
     await runProcess(join(agents, "gradlew"), nativeRegistryArguments(config), {
       cwd: agents,
       timeoutMs: COMPONENT_BUILD_TIMEOUT_MS,
-      env: { ANDROID_SDK_ROOT: config.androidSdkRoot, NDK_HOME: config.androidNdkHome,
-        ANDROID_NDK_HOME: config.androidNdkHome, JAVA_HOME: process.env.JAVA_HOME ?? "" },
+      env: { ...androidEnv, JAVA_HOME: process.env.JAVA_HOME ?? "" },
     });
 
+    const registry = join(agents, "build/native/registry.rs");
+    if (realpathSync(registry) !== registry || !lstatSync(registry).isFile() || statSync(registry).size === 0)
+      failBuild("release registry missing, empty or linked");
     // 4. Native build with explicit role and public root inputs.
-    await runProcess("make", ["-C", inject, "build-android"], {
-      timeoutMs: COMPONENT_BUILD_TIMEOUT_MS,
-      env: {
-        AGENT_CATALOG_PUBLIC_KEY_PEM: join(authority, "agent-catalog.pem"),
-        RELEASE_CATALOG_PUBLIC_KEY_PEM: join(authority, "product.pem"),
-        NATIVE_EXECUTABLE_PUBLIC_KEY_PEM: join(authority, "native-executable.pem"),
-        RESTORE_PUBLIC_KEY_PEM: join(authority, "restore.pem"),
-        ANDROID_NDK_HOME: config.androidNdkHome,
-        NDK_HOME: config.androidNdkHome,
-        NATIVE_REGISTRY: join(agents, "build", "native", "registry.rs"),
-        PYTHONDONTWRITEBYTECODE: "1",
-      },
-    });
+    const exportNative = await buildNativeCapture(inject, authority, registry, config.androidNdkHome);
 
     // Native Cluster bytes are fresh inputs of the signed mixed-platform catalog.
-    const qnxBuildEnv = { ANDROID_SDK_ROOT: config.androidSdkRoot, ANDROID_HOME: config.androidSdkRoot };
     const qnxNative = join(inject, "build/cluster/product");
     const libraries = config.qnxLibraries;
     const qnxOriginalArguments = libraries ? [
@@ -780,7 +799,7 @@ async function buildClosureReserved(
       "--inject", inject, "--ndk", config.androidNdkHome, ...qnxOriginalArguments, "--output", qnxNative], llvmBin), {
       cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS,
       env: {
-        ...qnxBuildEnv,
+        ...androidEnv,
         VOBOOST_AGENT_CATALOG_PUBLIC_KEY_PEM: join(authority, "agent-catalog.pem"),
         VOBOOST_RELEASE_CATALOG_PUBLIC_KEY_PEM: join(authority, "product.pem"),
         VOBOOST_NATIVE_EXECUTABLE_PUBLIC_KEY_PEM: join(authority, "native-executable.pem"),
@@ -790,23 +809,23 @@ async function buildClosureReserved(
     const qnxAgents = join(agents, "build/cluster/product");
     await runProcess(join(agents, "gradlew"), qnxJavaBuildArguments("runtime",
       qnxRuntimeInputs(agents, inject, config.androidNdkHome, qnxAgents), llvmBin), {
-      cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
+      cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: androidEnv,
     });
     // Build the pedestrian warning cluster module from current sources before
     // the release catalog stages its light target; the module ships in every release.
     await runProcess(join(agents, "gradlew"), qnxJavaBuildArguments("pw-module", qnxPwModuleInputs(agents, inject, config.androidNdkHome), llvmBin), {
-      cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
+      cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: androidEnv,
     });
     await runProcess(join(agents, "gradlew"), qnxJavaBuildArguments("minimalist-module", [
       "--agents", agents, "--inject", inject, "--sdk", join(qnxNative, "sdk-v3"),
       "--ndk", config.androidNdkHome, "--output", qnxAgents], llvmBin), {
-      cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
+      cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: androidEnv,
     });
     // Compile the inert locale module from current sources; runtime admission remains capability-gated.
     await runProcess(join(agents, "gradlew"), qnxJavaBuildArguments("module", [
       "--agents", agents, "--inject", inject, "--sdk", join(qnxNative, "sdk-v3"),
       "--ndk", config.androidNdkHome, "--output", qnxAgents], llvmBin), {
-      cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: qnxBuildEnv,
+      cwd: agents, timeoutMs: COMPONENT_BUILD_TIMEOUT_MS, env: androidEnv,
     });
     cpSync(join(qnxAgents, "i18n-native-build.json"), join(inputsDir, "qnx-i18n-build.json"));
     cpSync(join(qnxNative, "build-evidence.json"), join(inputsDir, "qnx-native-build.json"));
@@ -816,10 +835,7 @@ async function buildClosureReserved(
     // 5. Export the exact unsigned native inventory (component-owned TS
     // exporter; the shell exporter stays available for parity checks).
     const nativeUnsigned = join(work, "native-profile");
-    await runProcess("node", [join(inject, "tools/prepare-beta1-unsigned.ts"), nativeUnsigned], {
-      env: { NDK_HOME: config.androidNdkHome, ANDROID_NDK_HOME: config.androidNdkHome },
-      timeoutMs: METADATA_TIMEOUT_MS,
-    });
+    await exportNative(nativeUnsigned);
 
     // 6. App APK via the app's own entrypoint, then pinned apksigner.
     const unsignedApk = join(work, "voboost-app-unsigned.apk");
@@ -827,7 +843,7 @@ async function buildClosureReserved(
       timeoutMs: COMPONENT_BUILD_TIMEOUT_MS,
       env: {
         VOBOOST_EMBEDDED_PRODUCT_PUBLIC_KEY_PEM: join(authority, "product.pem"),
-        ANDROID_HOME: config.androidSdkRoot,
+        ...androidEnv,
       },
     });
     await runProcess(
@@ -853,7 +869,7 @@ async function buildClosureReserved(
     await runProcess(join(agents, "gradlew"), agentBuildArguments(config, qnxAgents, llvmBin), {
       cwd: agents,
       timeoutMs: COMPONENT_BUILD_TIMEOUT_MS,
-      env: { ANDROID_SDK_ROOT: config.androidSdkRoot, ANDROID_HOME: config.androidSdkRoot },
+      env: androidEnv,
     });
     cpSync(join(agents, "build/agents-bundle/agents.json"), join(closure, "agents.json"));
     cpSync(join(agents, "build/agents-bundle/agent-common.dex"), join(closure, "agent-common.dex"));
@@ -1004,11 +1020,11 @@ async function buildClosureReserved(
       join(closure, "voboost-app.apk"),
     ]);
     if (readFileSync(join(closure, "voboost.rc")).equals(readFileSync(join(inject, "config/voboost.rc"))) === false)
-      failBuild("closure voboost.rc differs from voboost-inject/config/voboost.rc");
+      failBuild("closure voboost.rc differs from src/inject/config/voboost.rc");
 
     // 12. Re-check sources: post-build outputs and local configs are excluded
     // from the source comparison by comparing the recorded identity fields.
-    const snapshot = () => snapshotWorkspaceSources(workspaceRoot, identity, config.sourceMode, config);
+    const snapshot = () => snapshotWorkspaceSources(workspaceRoot, identity, config.sourceMode);
     const after = await snapshot();
     requireUnchangedSourceSnapshots(before, after);
 
@@ -1027,8 +1043,10 @@ async function buildClosureReserved(
     const artifacts: Record<string, { size: number; sha256: string }> = {};
     for (const entry of readdirSync(closure)) artifacts[entry] = hashFile(join(closure, entry));
     const receipt = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       kind: "source-build",
+      source: identity.definition.source,
+      publicIdentities,
       profile: config.profile,
       sourceMode: config.sourceMode,
       agentSet: config.agentSet ?? "release",
@@ -1050,6 +1068,7 @@ async function buildClosureReserved(
     renameSync(apkEvidencePath, join(staging, "apk-evidence.json"));
     rmSync(work, { recursive: true });
     requireUnchangedSourceSnapshots(before, await snapshot());
+    if (JSON.stringify(fingerprints()) !== JSON.stringify(publicIdentities) || JSON.stringify(await captureToolchainIdentity(config)) !== JSON.stringify(toolchain)) failBuild("public identity or toolchain drift");
     publishStagedBundle(staging, output, receipt);
     console.log(`closure built at ${output}`);
   } catch (error) {
@@ -1066,13 +1085,14 @@ async function buildClosureReserved(
 export async function planFromConfig(rawConfig: unknown): Promise<string> {
   const config = parseBuildClosureConfig(rawConfig);
   const workspaceRoot = realpathSync(config.workspaceRoot);
-  const product = repositoryDirectory(workspaceRoot, config, "product");
+  const product = productRoot(workspaceRoot);
   const inputsDir = mkdtempSync(join(productBuildRootScratch(), "plan-"));
   try {
     const identity = readReleaseIdentity(join(product, "release/version.toml"), inputsDir);
     return JSON.stringify(
     {
       plan: planBuild(config),
+      source: identity.definition.source,
       release: identity.definition.release,
       channel: identity.definition.channel,
       definitionSha256: identity.sha256,

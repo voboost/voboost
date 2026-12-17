@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { startupMilestonesShape } from "./startup-milestones.ts";
 import { RESIDENT_STATUS_BYTES, currentEndpointShape, stableCurrentAccepted, type CurrentEndpointAuthority } from "./current-endpoint.ts";
 import type { LayoutTopology } from "./settings-copy.ts";
@@ -104,7 +105,26 @@ export function residentStatusShape(value: any): void {
   };
   const unsigned = (item: any) => typeof item === "number" && Number.isInteger(item) && item >= 0 && item <= 18446744073709551615;
   // injectionAdmission is explicit since the operator pause command; a retained older document may omit it.
-  object(value, ["schemaVersion", "releaseIdentity", "manifestSha256", "generationId", "catalogSha256", "startupMode", "state", "killed", "panic", "injections", "executors"], ["persistentVehicleState", "lastUnsafeNativeFailure", "startupMilestones", "publisher", "processTrace", "injectionAdmission"]);
+  object(value, ["schemaVersion", "releaseIdentity", "manifestSha256", "generationId", "catalogSha256", "startupMode", "state", "killed", "panic", "injections", "executors"], ["persistentVehicleState", "lastUnsafeNativeFailure", "startupMilestones", "publisher", "processTrace", "injectionAdmission", "logContext"]);
+  // Retained diagnostics are never a source of current vehicle state. Bind
+  // them to this publication before accepting the enclosing status.
+  if (Object.hasOwn(value, "logContext")) {
+    const context = value.logContext;
+    object(context, ["schemaVersion", "releaseIdentity", "manifestSha256", "logSource", "appPrivateBatchesRead", "vehicleDiagnostics"], ["processTrace"]);
+    if (context.schemaVersion !== 1 || context.releaseIdentity !== value.releaseIdentity || context.manifestSha256 !== value.manifestSha256 ||
+        context.logSource !== "root-owned-segments" || context.appPrivateBatchesRead !== false) throw new Error("resident log identity differs");
+    const diagnostics = context.vehicleDiagnostics;
+    if (diagnostics?.availability === "unavailable") {
+      object(diagnostics, ["availability", "reason"]);
+      if (!["publisher-unavailable", "passive-budget-exceeded", "projection-exceeds-bound"].includes(diagnostics.reason)) throw new Error("resident log reason differs");
+    } else {
+      object(diagnostics, ["availability", "publisher", "persistentVehicleState", "startupMilestones", "injections"]);
+      if (diagnostics.availability !== "retained-publication" || !value.publisher || !isDeepStrictEqual(diagnostics.publisher, value.publisher)) throw new Error("resident log publisher differs");
+    }
+    if (Object.hasOwn(context, "processTrace") && (!value.processTrace || !isDeepStrictEqual(context.processTrace, {
+      proof: "retained-publication", publisher: value.publisher, manifestSha256: value.manifestSha256, trace: value.processTrace,
+    }))) throw new Error("resident log trace differs");
+  }
   if (value.schemaVersion !== 1 || typeof value.releaseIdentity !== "string" || !["manifestSha256", "generationId", "catalogSha256"].every((key) => digestIdentity(value[key])) || !["interface", "hidden", "none"].includes(value.startupMode) || typeof value.state !== "string" || typeof value.killed !== "boolean" || typeof value.panic !== "boolean" || !Array.isArray(value.injections) || !Array.isArray(value.executors)
     || (Object.hasOwn(value, "injectionAdmission") && !["open", "paused"].includes(value.injectionAdmission as string))
     // A sound daemon publishes state "paused" only while the admission says "paused" and "ready" only while it

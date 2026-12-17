@@ -1,24 +1,39 @@
 // Build-only CI inputs. Production trust and publication admission stay separate.
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
-import { appendFileSync, chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { realpathSync, appendFileSync, chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve, dirname, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parse } from "smol-toml";
+import { PRODUCT, productHead } from "./product-source.ts";
+import { deriveIdentity } from "./release-identity.ts";
+import { isDeepStrictEqual } from "node:util";
+import { verifyMachineReceipt } from "./machine-receipt.ts";
 
 export const ROLES = ["agent-catalog", "product", "native-executable", "restore"] as const;
-export function sourcePins(text: string, codestyle: string): Record<string, string> {
-    const definition = parse(text);
-    if (definition.release !== "1.0.0-beta1") throw new Error("expected 1.0.0-beta1 source definition");
-    const repositories = definition.repositories as Record<string, unknown>;
-    const result: Record<string, string> = {};
-    for (const name of ["app", "agents", "inject", "installer", "logo", "codestyle"]) {
-        const value = name === "codestyle" ? codestyle : repositories?.[name];
-        if (typeof value !== "string" || !/^[0-9a-f]{40}$/u.test(value)) throw new Error(`invalid source pin: ${name}`);
-        result[name] = value;
-    }
-    return result;
+export function sourceOutputs(env: NodeJS.ProcessEnv, root = PRODUCT) {
+    const commit = productHead(root, true);
+    if (env.GITHUB_SHA !== commit || env.GITHUB_WORKFLOW_SHA !== commit || env.GITHUB_REF !== "refs/heads/main" ||
+        env.GITHUB_REPOSITORY !== "voboost/voboost" || env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+        !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? "") || env.GITHUB_RUN_ATTEMPT !== "1")
+        throw new Error("not the first protected product run at the checked-out revision");
+    const { definition, source, sha256 } = deriveIdentity(root);
+    if (definition.release !== "1.0.0-beta1" || source.commit !== commit || productHead(root, true) !== commit)
+        throw new Error("unexpected product revision or release");
+    return { product: commit, tree: source.tree, definition_sha256: sha256 };
 }
+// Independent handoff check for verify-final and packaging. No signing inputs
+// or initialized compiler dependencies are needed on the consuming runner.
+export function verifyReceipt(receiptPath: string, definitionPath: string, closure: string): void {
+    const expected = validatePublicRoots(JSON.parse(readFileSync(join(PRODUCT, "release/beta1-build-public-roots.json"), "utf8")));
+    const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+    const keys = Object.fromEntries(ROLES.map(role => [role, sha(Buffer.from(expected.roots[role], "hex"))]));
+    const { snapshot, source } = verifyMachineReceipt(receiptPath, definitionPath, closure, "exact-source", keys, expected.androidCertificateSha256);
+    const trees = Object.fromEntries(Object.entries(source.components).map(([name, row]) => [name, row.tree]));
+    if (snapshot.tree !== source.tree || snapshot.clean !== true || snapshot.statusDigest !== sha(Buffer.alloc(0)) ||
+        !isDeepStrictEqual(snapshot.workingComponents, trees) || productHead(PRODUCT, true) !== source.commit)
+        throw new Error("foreign or inconsistent machine receipt");
+}
+
 export function decodeSecret(value: string | undefined, name: string, size?: number): Buffer {
     if (!value || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value)) throw new Error(`missing or invalid base64 secret: ${name}`);
     const bytes = Buffer.from(value, "base64");
@@ -81,10 +96,19 @@ export function exportPublicInputs(product: string, authority: string, output: s
 }
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const [command, first, second, third] = process.argv.slice(2);
-    if (command === "pins") {
-        const pins = sourcePins(readFileSync(first, "utf8"), second);
-        for (const [name, sha] of Object.entries(pins)) appendFileSync(process.env.GITHUB_OUTPUT!, `${name}=${sha}\n`);
-    } else if (command === "authority") materializeAuthority(first, process.env, JSON.parse(readFileSync(join(fileURLToPath(new URL("../..", import.meta.url)), "release/beta1-build-public-roots.json"), "utf8")));
-    else if (command === "public-inputs") exportPublicInputs(first, second, third);
-    else throw new Error("usage: ci-build.ts pins <definition> <codestyle-sha> | authority <new-dir> | public-inputs <product> <authority> <new-dir>");
+    if (command === "sources" && first === undefined) {
+        for (const [name, sha] of Object.entries(sourceOutputs(process.env))) appendFileSync(process.env.GITHUB_OUTPUT!, `${name}=${sha}\n`);
+    } else if (command === "verify-receipt" && third && process.argv.length === 6) {
+        verifyReceipt(first, second, third);
+    } else if (command === "authority" || command === "public-inputs") {
+        sourceOutputs(process.env);
+        const authority = resolve(command === "authority" ? first : second);
+        if (authority === PRODUCT || authority.startsWith(PRODUCT + sep) || realpathSync(dirname(authority)) !== dirname(authority))
+            throw new Error("CI authority must be outside product");
+        if (command === "authority") materializeAuthority(authority, process.env, JSON.parse(readFileSync(join(PRODUCT, "release/beta1-build-public-roots.json"), "utf8")));
+        else {
+            if (resolve(first) !== PRODUCT || realpathSync(authority) !== authority) throw new Error("foreign product or authority");
+            exportPublicInputs(PRODUCT, authority, third);
+        }
+    } else throw new Error("usage: ci-build.ts sources | verify-receipt <receipt> <resolved-definition> <closure> | authority <new-dir> | public-inputs <product> <authority> <new-dir>");
 }

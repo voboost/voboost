@@ -8,15 +8,13 @@ Voboost adds features to the Android 9 and 11 infotainment systems in compatible
 
 Each agent provides one feature and checks that the vehicle and its firmware support the change. Examples include English and Russian localization, keyboard layouts, third-party apps in the stock launcher, and media controls on the steering wheel.
 
-Release builds include agents marked `stable`. Development builds can also include agents marked `unstable`. For the full list, with compatibility and a guide for each agent, see the [agent catalog](../docs-dev/agents-status.md).
+See the [agent catalog](../docs-dev/agents-status.md) for features, compatibility requirements and outstanding checks. It describes the source tree. Your installer and vehicle may offer a different set of features.
 
-## Startup modes
+## Where to start
 
-- **Normal start** — selected agents run and the Voboost tab is visible in the vehicle settings
-- **Hidden** — selected agents run and the Voboost tab is hidden
-- **Do not start** — Voboost and its agents do not start
+New to Voboost? Follow the [quick start](quick-start.md). Already installed? [Update without losing settings](updates.md). If the vehicle firmware changed, [restore Voboost](restore.md).
 
-Voboost remembers the selected mode across reboots. To bring the tab back, connect the computer to the vehicle and select **With the Voboost tab** in the installer.
+If the tab is missing, [check the startup mode](usage.md#startup-modes). You do not need to reinstall Voboost to bring it back.
 
 ## Next steps
 

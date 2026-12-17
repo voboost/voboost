@@ -1,0 +1,15 @@
+{
+    "name": "voboost-inject-development-tools",
+    "private": true,
+    "type": "module",
+    "packageManager": "npm@11.6.2",
+    "engines": {
+        "node": "24.13.0"
+    },
+    "scripts": {
+        "check:tooling": "node --test tools/analysis.test.ts tools/native-exports.test.ts tools/check-rust-coverage.test.ts && node tools/test-selinux-label-contract.ts && node tools/test-native-input-policy.ts && node tools/test-release-workflow.ts && node tools/test-make-recipes.ts && node tools/test-ephemeral-native-role-keys.ts && node tools/test-build-key-minimality.ts && node tools/test-clean-checkout-contract.ts && make test-no-network-client && node tools/test-no-oem-target-identity.ts && node tools/test-daemon-versionless.ts && node tools/test-armv7-dobby-prebuilt.ts && node tools/test-third-party-source-contract.ts && node tools/test-native-build-source.ts && node tools/test-dobby-code-patch.ts",
+        "dev:android": "node tools/with-ephemeral-native-role-keys.ts make build-android build-selinux",
+        "audit": "npm audit --audit-level=high --omit=optional"
+    },
+    "license": "MIT"
+}

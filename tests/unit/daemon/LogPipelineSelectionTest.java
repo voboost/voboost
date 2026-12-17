@@ -106,7 +106,7 @@ class LogPipelineSelectionTest {
     @Test
     void nativeRegistryRequiresTheActualNonemptyGeneratedFile() throws Exception {
         Path product = Files.createDirectory(directory.resolve("voboost"));
-        Path registry = directory.resolve("voboost-agents/build/native/registry.rs");
+        Path registry = product.resolve("src/agents/build/native/registry.rs");
         IOException missing = assertThrows(IOException.class, () -> LogPipelineSelection.nativeRegistry(product));
         assertTrue(missing.getMessage().contains("BLOCKED"));
         assertTrue(missing.getMessage().contains("generateNativeRegistry"));

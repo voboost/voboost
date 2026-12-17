@@ -14,9 +14,11 @@
 // (filename == <release>.toml). The authoring input version.toml is validated
 // without the filename rule; nothing downstream may consume it directly.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
-import { parse as parseToml } from "smol-toml";
+import { existsSync, realpathSync, lstatSync, readdirSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, resolve, join } from "node:path";
+import { parse as parseToml, stringify } from "smol-toml";
+
+import { components, git, PRODUCT, productHead, productSource, type ProductSource } from "./product-source.ts";
 
 export const MAX_APK_VERSION_CODE = 2_100_000_000n;
 
@@ -25,7 +27,8 @@ export type ReleaseDefinition = {
   release: string;
   channel: string;
   baseRelease?: string;
-  repositories: {
+  source?: ProductSource;
+  repositories?: {
     app: string;
     agents: string;
     inject: string;
@@ -144,7 +147,7 @@ function fullCommit(value: unknown, where: string): string {
   return value;
 }
 
-export function parseReleaseDefinition(source: string): ReleaseDefinition {
+export function parseReleaseDefinition(source: string, form: "historical" | "authoring" | "resolved" = "historical"): ReleaseDefinition {
   let raw: unknown;
   try {
     raw = parseToml(source);
@@ -154,11 +157,11 @@ export function parseReleaseDefinition(source: string): ReleaseDefinition {
   if (!isPlainObject(raw)) failIdentity("definition must be a TOML table");
   requireFields(
     raw,
-    ["schema", "release", "channel", "repositories", "android", "compatibility", "gates"],
-    "definition",
+    ["schema", "release", "channel", ...(form === "historical" ? ["repositories"] : form === "resolved" ? ["source"] : []), "android", "compatibility", "gates"],
+    `definition schema (${form})`,
     ["base_release"],
   );
-  if (raw.schema !== 1) failIdentity(`unsupported definition schema ${String(raw.schema)}`);
+  if (raw.schema !== (form === "historical" ? 1 : 2)) failIdentity(`unsupported definition schema ${String(raw.schema)}`);
 
   const release = raw.release;
   const channel = raw.channel;
@@ -182,15 +185,30 @@ export function parseReleaseDefinition(source: string): ReleaseDefinition {
       failIdentity("base_release must be older than release");
   }
 
-  if (!isPlainObject(raw.repositories)) failIdentity("repositories must be a table");
-  requireFields(raw.repositories, ["app", "agents", "inject", "installer", "logo"], "repositories");
-  const repositories = {
-    app: fullCommit(raw.repositories.app, "repositories.app"),
-    agents: fullCommit(raw.repositories.agents, "repositories.agents"),
-    inject: fullCommit(raw.repositories.inject, "repositories.inject"),
-    installer: fullCommit(raw.repositories.installer, "repositories.installer"),
-    logo: fullCommit(raw.repositories.logo, "repositories.logo"),
-  };
+  if (form === "historical") {
+    if (!isPlainObject(raw.repositories)) failIdentity("repositories must be a table");
+    const names = [...components, "logo"];
+    requireFields(raw.repositories, names, "repositories");
+    for (const name of names) fullCommit(raw.repositories[name], `repositories.${name}`);
+  } else if (form === "resolved") {
+    const source = raw.source;
+    if (!isPlainObject(source)) failIdentity("source must be a table");
+    requireFields(source, ["commit", "tree", "authoringSha256", "inventoryVersion", "components", "keys"], "source");
+    fullCommit(source.commit, "source.commit");
+    fullCommit(source.tree, "source.tree");
+    if (source.inventoryVersion !== 1 || !isPlainObject(source.components) || !isPlainObject(source.keys)) failIdentity("invalid source inventory");
+    requireFields(source.components, components, "source.components");
+    requireFields(source.keys, [...components, "product"], "source.keys");
+    for (const hash of [source.authoringSha256, ...Object.values(source.keys)])
+      if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) failIdentity("invalid source digest");
+    for (const name of components) {
+      const entry = source.components[name];
+      if (!isPlainObject(entry)) failIdentity("invalid component");
+      requireFields(entry, ["path", "tree"], name);
+      if (entry.path !== `src/${name}`) failIdentity("invalid component path");
+      fullCommit(entry.tree, name);
+    }
+  }
 
   if (!isPlainObject(raw.android)) failIdentity("android must be a table");
   requireFields(raw.android, ["versionCode"], "android");
@@ -228,11 +246,14 @@ export function parseReleaseDefinition(source: string): ReleaseDefinition {
   }
 
   const definition: ReleaseDefinition = {
-    schema: 1,
+    schema: raw.schema as number,
     release,
     channel,
     ...(raw.base_release === undefined ? {} : { baseRelease: raw.base_release as string }),
-    repositories,
+    ...(form === "historical" ? { repositories: raw.repositories as ReleaseDefinition["repositories"] } : {}),
+    // smol-toml returns null-prototype tables. Restore plain records only after
+    // schema validation so strict comparisons with JSON receipts stay intact.
+    ...(form === "resolved" ? { source: structuredClone(raw.source) as ProductSource } : {}),
     android: { versionCode },
     compatibility,
     gates,
@@ -240,60 +261,55 @@ export function parseReleaseDefinition(source: string): ReleaseDefinition {
   return definition;
 }
 
-// Resolved snapshots are immutable: if one already exists it must be the same
-// bytes, otherwise the run fails instead of overwriting history.
-export function resolveReleaseIdentity(
-  currentInput: string,
-  inputsDir: string,
-): ResolvedReleaseIdentity {
-  const bytes = readFileSync(currentInput);
-  const definition = parseReleaseDefinition(bytes.toString("utf8"));
+const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+// Always rebuild from immutable Git objects, never from an uploaded manifest.
+export function deriveIdentity(root = PRODUCT, baseCommit?: string) {
+  const head = productHead(root);
+  const commit = fullCommit(baseCommit ?? head, "product commit");
+  if (commit !== head) git(root, "merge-base", "--is-ancestor", commit, head);
+  const authoring = Buffer.from(git(root, "cat-file", "blob", commit + ":release/version.toml"));
+  const current = join(root, "release/version.toml");
+  if (!baseCommit && (!lstatSync(current).isFile() || !readFileSync(current).equals(authoring)))
+    failIdentity("authoring input differs from the product commit");
+  const text = authoring.toString("utf8");
+  const authored = parseReleaseDefinition(text, "authoring");
+  const source = productSource(root, commit, digest(authoring), authored.release, authored.android.versionCode);
+  const bytes = Buffer.from(text + "\n" + stringify({ source }));
+  const definition = parseReleaseDefinition(bytes.toString("utf8"), "resolved");
+  return { definition, source, bytes, sha256: digest(bytes) };
+}
+
+export function verifyResolved(path: string, root = PRODUCT, baseCommit?: string): ResolvedReleaseIdentity {
+  if (realpathSync(path) !== resolve(path) || readdirSync(dirname(path)).filter(file => file.endsWith(".toml")).length !== 1)
+    failIdentity("linked or ambiguous resolved snapshot");
+  const identity = deriveIdentity(root, baseCommit);
+  if (basename(path) !== identity.definition.release + ".toml" || !lstatSync(path).isFile() ||
+      !readFileSync(path).equals(identity.bytes)) failIdentity("resolved snapshot differs from Git");
+  return { ...identity, resolvedPath: path };
+}
+
+export function readReleaseIdentity(currentInput: string, inputsDir: string, root = PRODUCT): ResolvedReleaseIdentity {
+  if (resolve(currentInput) !== join(root, "release/version.toml")) failIdentity("authoring input must be release/version.toml");
+  const identity = deriveIdentity(root);
   mkdirSync(inputsDir, { recursive: true });
-  const resolvedPath = join(inputsDir, `${definition.release}.toml`);
+  if (realpathSync(inputsDir) !== resolve(inputsDir)) failIdentity("linked inputs directory");
+  const name = identity.definition.release + ".toml";
+  const resolvedPath = join(inputsDir, name);
+  if (readdirSync(inputsDir).some(file => file.endsWith(".toml") && file !== name)) failIdentity("unexpected second snapshot");
   if (existsSync(resolvedPath)) {
-    const existing = readFileSync(resolvedPath);
-    if (!existing.equals(bytes))
-      failIdentity(`resolved definition ${resolvedPath} already exists with different bytes`);
-  } else {
-    writeFileSync(resolvedPath, bytes, { mode: 0o600 });
-  }
-  return {
-    definition,
-    bytes,
-    resolvedPath,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-  };
+    if (!lstatSync(resolvedPath).isFile() || !readFileSync(resolvedPath).equals(identity.bytes))
+      failIdentity("snapshot already exists with different bytes");
+  } else writeFileSync(resolvedPath, identity.bytes, { mode: 0o600, flag: "wx" });
+  return { ...identity, resolvedPath };
 }
 
-// Authoring input must be exactly release/version.toml inside the product
-// repository; anything else is rejected so accidental reads of historical
-// snapshots cannot pose as the current input.
-export function readReleaseIdentity(
-  currentInput: string,
-  inputsDir: string,
-): ResolvedReleaseIdentity {
-  if (basename(currentInput) !== "version.toml")
-    failIdentity("authoring input must be named version.toml");
-  return resolveReleaseIdentity(currentInput, inputsDir);
-}
-
-if (process.argv[1] !== undefined && process.argv[1].endsWith("release-identity.ts")) {
-  const [currentInput, inputsDir] = process.argv.slice(2);
-  if (currentInput === undefined || inputsDir === undefined) {
-    console.error("usage: release-identity.ts <release/version.toml> <run-inputs-dir>");
-    process.exit(2);
-  }
-  const identity = readReleaseIdentity(currentInput, inputsDir);
-  console.log(
-    JSON.stringify(
-      {
-        release: identity.definition.release,
-        channel: identity.definition.channel,
-        resolvedPath: identity.resolvedPath,
-        sha256: identity.sha256,
-      },
-      null,
-      2,
-    ),
-  );
+if (process.argv[1] && resolve(process.argv[1]) === join(import.meta.dirname, "release-identity.ts")) {
+  const [action, path, extra] = process.argv.slice(2);
+  if (!action || !path || extra !== undefined) throw new Error("expected release/version.toml <inputs-dir> or --verify <snapshot>");
+  const identity = action === "--verify" || action === "--verify-base"
+    ? verifyResolved(path, PRODUCT, action === "--verify-base" ? parseReleaseDefinition(readFileSync(path, "utf8"), "resolved").source!.commit : undefined)
+    : readReleaseIdentity(action, path);
+  const { definition: { release, channel, source }, resolvedPath, sha256 } = identity;
+  console.log(JSON.stringify({ release, channel, source, resolvedPath, sha256 }));
 }

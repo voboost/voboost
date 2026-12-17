@@ -4,7 +4,7 @@
 
 [English](component-language.md) | **Русский**
 
-Общее перечисление (enum) языков для всех компонентов Voboost.
+`Language` задаёт язык библиотеки компонентов, а не штатной системы автомобиля. Её [язык и настройки локализации](agent-settings.ru.md) определяются отдельно.
 
 ## Файл
 
@@ -36,13 +36,13 @@ static Language fromCode(String)  // разбор строки, без учёт�
 - `"ru"`, `"RU"`, `"Ru"` возвращают `Language.RU`
 - Недопустимые значения (null, пустая строка, неизвестные) по умолчанию дают `Language.EN`
 
-**Примеры:**.
+Примеры:
 ```java
-// Простой разбор — используется fallback на EN
+// Если код не распознан, используется EN
 Language lang = Language.fromCode(configValue);
 
 // Прямая константа, когда значение известно
-Language lang = Language.RU;
+Language known = Language.RU;
 ```
 
 ## I18nUtils
@@ -59,9 +59,9 @@ static String getLocalizedString(
 ```
 
 Поведение:
-- Возвращает точное non-null значение для `language.getCode()`; точное `""` сохраняется
-- Если код отсутствует или содержит null, возвращает первое non-null значение в порядке map
-- Возвращает `defaultValue` для null/пустой map, null языка или map только с null-значениями
+- Если для `language.getCode()` есть значение, отличное от `null`, метод возвращает его, включая пустую строку
+- Иначе метод выбирает первое значение, отличное от `null`, в порядке обхода словаря
+- Для пустого словаря, отсутствующего словаря или языка и для словаря из одних `null` метод возвращает `defaultValue`
 
 ## Интерфейс ILocalizable
 
@@ -75,17 +75,17 @@ public interface ILocalizable {
 }
 ```
 
-**Шаблоны реализации:**.
-- **Контейнерные компоненты** (Screen, Panel, Section, Tabs): берут snapshot непосредственных `ILocalizable`-детей и один раз вызывают `setLanguage()` каждого; глубиной владеют setter-ы детей
-- **Листовые компоненты** (Button, Checkbox, Text, Radio, Select): Реализуют `propagateLanguage()` как пустой метод (Text) или делегируют примитиву через `primitive.setLanguage()` (Button, Checkbox, Radio, Select); Hint пробрасывает в собственный `setLanguage`
+Как передаётся язык:
+- `Screen` передаёт язык в `Tabs` и панели. `Panel` и `Section` вызывают `setLanguage()` у непосредственных дочерних элементов с `ILocalizable`. За дальнейшую передачу отвечают сами элементы
+- `Tabs` рисует вкладки сам и не содержит дочерних элементов. У `Tabs` и `Text` метод `propagateLanguage()` пуст. `Button`, `Checkbox`, `Radio` и `Select` вызывают `primitive.setLanguage()`, а `Hint` — собственный `setLanguage()`
 
-**Обработка null:**.
+Обработка `null`:
 - Публичный `setLanguage(null)` следует проверенному контракту реализации; Text, Hint, Section и Tabs выбрасывают `IllegalArgumentException`
-- Forwarding-метод `propagateLanguage` следует целевому setter и не создаёт отдельную nullable политику; остальное поведение контейнеров остаётся компонентным
+- Если `propagateLanguage` передаёт значение другому методу, действуют правила этого метода. У контейнеров они могут различаться
 
 ## Архитектурное решение
 
-Java enum (не Kotlin), потому что:
+Перечисление объявлено на Java по трём причинам:
 1. Используется напрямую в Java-коде View
 2. Без проблем работает в Kotlin
 3. Не требуется преобразование между слоями

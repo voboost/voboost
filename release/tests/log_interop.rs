@@ -1,14 +1,19 @@
 //! Root-owned interoperability tests compile the actual production producer and consumer.
-#[path = "../../../voboost-installer/src-tauri/src/log_stream.rs"]
+#[path = "../../src/installer/src-tauri/src/log_stream.rs"]
 #[allow(dead_code)]
 mod consumer;
-#[path = "../../../voboost-inject/daemon/src/log_export.rs"]
+#[path = "../../src/inject/daemon/src/log_export.rs"]
 mod producer;
 
 #[test]
 fn daemon_stream_is_consumed_without_changing_records_or_device_context() {
     let records = b"{\"schemaVersion\":1,\"sequence\":1,\"timestamp\":\"2026-10-28T00:00:00.000Z\",\"source\":{\"kind\":\"daemon\"},\"level\":\"info\",\"component\":\"install\",\"message\":\"Ready\",\"fields\":{}}\n";
     let context = br#"{"bootId":"01234567-89ab-cdef-0123-456789abcdef","complete":true}"#;
+    let record: serde_json::Value = serde_json::from_slice(records).unwrap();
+    assert_eq!(
+        producer::timestamp_epoch_millis(record["timestamp"].as_str().unwrap()),
+        Some(1793145600000)
+    );
     let frame = producer::encode(records, context).unwrap();
     assert_eq!(&frame[..11], b"VBOOSTLOG1\x01");
     assert_eq!(

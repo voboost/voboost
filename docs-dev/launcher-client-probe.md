@@ -2,14 +2,11 @@
 
 **English** | [Русский](launcher-client-probe.ru.md)
 
-The [standalone Android probe](../../voboost-agents/stubs/launcher-client-probe) measures configuration in an already-running Activity. It is excluded from parent Gradle settings, production source sets, DEX tasks, catalog and release dependencies. JUnit/Robolectric are host-test dependencies; the APK has no runtime libraries.
+The [standalone Android probe](../src/agents/stubs/launcher-client-probe) measures configuration in an already-running Activity. It is excluded from parent Gradle settings, production source sets, DEX tasks, catalog and release dependencies. JUnit/Robolectric are host-test dependencies; the APK has no runtime libraries.
 
-From `voboost-agents`, using the shared SDK/JDK/cache:
+From `src/agents`, with JDK 17, the Android SDK and a populated Gradle cache:
 
 ```sh
-JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
-ANDROID_HOME="$PWD/../.toolchains/android-sdk" \
-ANDROID_SDK_ROOT="$PWD/../.toolchains/android-sdk" \
 ./gradlew -p stubs/launcher-client-probe --offline --no-daemon testDebugUnitTest assembleDebug
 ```
 
@@ -29,4 +26,4 @@ Read the **text** of the TextView with content description `launcher-client-repo
 
 The manifest handles density, orientation, screen size, locale/layout direction and other configuration changes. Repeated launcher intents are expected to bring the existing task forward; the driver must verify PID and UUID. A new PID or UUID fails continuity. Read a fresh report after callback or resume/layout update.
 
-Host tests simulate API28/API30 resource changes, report freshness and Activity continuity. They do not establish device configuration propagation. A runtime driver compares the same running client before/after actual policy changes. See [testing](testing.md).
+Host tests simulate API28/API30 resource changes, report freshness and Activity continuity. They do not establish device configuration propagation. A runtime driver compares the same running client before/after actual policy changes. Cold start is a separate scenario: check the locale list in the new process. See [testing](testing.md).

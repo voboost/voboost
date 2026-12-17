@@ -37,8 +37,8 @@ class DaemonLogPipelineTest {
                 "VOBOOST_TEST_LOG_EXPORT", stream.toString(),
                 "VOBOOST_NATIVE_REGISTRY", registry.toString()));
         environment.put("CARGO_TARGET_DIR",
-                root.resolve("../.build-cache/inject-host").normalize().toString());
-        Path inject = root.resolve("../voboost-inject").normalize();
+                root.resolve(".build-cache/inject-host").normalize().toString());
+        Path inject = root.resolve("src/inject").normalize();
 
         List<Path> compositionLogs = new ArrayList<>();
         for (String name : LogPipelineSelection.COMPOSITION) {
@@ -65,9 +65,9 @@ class DaemonLogPipelineTest {
         assertTrue(Files.isRegularFile(stream, LinkOption.NOFOLLOW_LINKS));
         assertTrue(Files.size(stream) > 55);
 
-        Path installer = root.resolve("../voboost-installer").normalize();
+        Path installer = root.resolve("src/installer").normalize();
         environment.put("CARGO_TARGET_DIR",
-                root.resolve("../.build-cache/installer-cargo").normalize().toString());
+                root.resolve(".build-cache/installer-cargo").normalize().toString());
         environment.put("PATH",
                 cargo.getParent() + System.getProperty("path.separator") + System.getenv("PATH"));
         String sdk = System.getenv("ANDROID_SDK_ROOT") == null

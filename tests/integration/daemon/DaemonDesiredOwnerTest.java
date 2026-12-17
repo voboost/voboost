@@ -25,10 +25,10 @@ class DaemonDesiredOwnerTest {
         for (String name : List.of("lock-reconcile-off", "restart-off", "latest-off-stale-on")) {
             Path scenario = root.resolve("tests/integration/daemon/" + name + ".json");
             Path receipt = work.resolve(name + ".json"), log = work.resolve(name + ".log");
-            var result = HostProcess.runAt(root.resolve("../voboost-inject").normalize(), log,
+            var result = HostProcess.runAt(root.resolve("src/inject").normalize(), log,
                     List.of(cargo, "test", "--offline", "--locked", "--release", "-p", "voboost-daemon", "--bin", "voboost-daemon",
                             "composition::product_desired_owner_scenario", "--", "--exact", "--nocapture"), 600000,
-                    Map.of("RUSTC", rustc, "CARGO_TARGET_DIR", root.resolve("../.build-cache/inject-host").normalize().toString(),
+                    Map.of("RUSTC", rustc, "CARGO_TARGET_DIR", root.resolve(".build-cache/inject-host").normalize().toString(),
                             "TMPDIR", work.toString(), "VOBOOST_DESIRED_OWNER_SCENARIO", scenario.toString(),
                             "VOBOOST_DESIRED_OWNER_RECEIPT", receipt.toString()));
             assertEquals(0, result.exit(), "owner RPC scenario failed: " + log);

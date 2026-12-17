@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { caseSubcheck, createRecorder, Unavailable } from "../../release/emulator-gate.ts";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { FULL_CASE_ORDER, FULL_REQUIRED, fullSemanticSummary, fullVisualOnly } from "../emulator/full-semantic.ts";
 const fixture = () => ({functionalMode:"full27",imageCapture:"deferred",passed:false,sourceAdmission:{status:"passed"},preparation:{status:"passed"},fixtureCleanup:{status:"passed"},activeOperation:null,
   boots:[{status:"unavailable",semanticStatus:"passed",screenshot:null}],
@@ -37,29 +39,42 @@ test("missing or mixed scope, boot, source, active writer and incomplete absence
   (e:any)=>e.boots[0].status="passed",(e:any)=>e.boots[0].screenshot="fake.png",
  ]){const e=fixture();mutate(e);assert.equal(fullSemanticSummary(e).semanticFullAcceptance,false);}
 });
-const gate=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
-test("full mode preserves original destructive cycle, faults, host gate and boot/source proofs",()=>{
- assert.match(gate,/runFullSemanticGate/);assert.match(gate,/full27-install-uninstall/);
- assert.match(gate,/permit\.sessionReceiptSha256 !== digest/);assert.match(gate,/permit\.packageSha256 !== packageInventory/);
- assert.match(gate,/return executeGate\(c, adapter, undefined, undefined, true, undefined, undefined, true\)/);
- assert.match(gate,/if \(fullSemantic \|\| c\.localArtifact\) evidence\.sourceAdmission = await fullSourceAdmission\(\)/);
- assert.match(gate,/evidence\.sourceAdmission = await fullSourceAdmission\(\)/);
- assert.match(gate,/await agentHostGates/);
- for(const action of ["await install();","const result = await uninstall();","retryableUninstall","root-preparation-authority-contract","intermediate-boot-monitor"])assert.ok(gate.includes(action));
- assert.match(gate,/if \(deferred && request\.op === "session.screenshot" && !keyboardDiagnosticRequest\(request,keyboardCaptureScope\)\) throw/);
- const requestBody=gate.match(/export function keyboardDiagnosticRequest\(request: any, scope: any\): boolean \{([\s\S]*?)\n\}/)![1];
- const admitted=new Function("request","scope",requestBody);
- const guard=gate.match(/if \(deferred && request\.op === "session.screenshot" && !keyboardDiagnosticRequest\(request,keyboardCaptureScope\)\) throw new Error\([^\n]+/ )![0];
- const dispatch=new Function("deferred","request","keyboardCaptureScope","keyboardDiagnosticRequest",guard);
- const scope={directory:"owned-diagnostic",rect:[1,2,3,4]}, request={op:"session.screenshot",artifact_dir:scope.directory,screens:["primary"],rect:scope.rect};
- assert.doesNotThrow(()=>dispatch(true,request,scope,admitted));
- for(const changed of [{...request,artifact_dir:"elsewhere"},{...request,screens:["secondary"]},{...request,rect:[1,2,4,4]}]) assert.throws(()=>dispatch(true,changed,scope,admitted),/image dispatch prohibited/);
- assert.throws(()=>dispatch(true,request,null,admitted),/image dispatch prohibited/);
- assert.doesNotThrow(()=>dispatch(false,request,null,admitted));
- assert.match(gate,/image dispatch prohibited in deferred mode/);
- const subcheck=gate.slice(gate.indexOf("const subcheck ="),gate.indexOf("const persist ="));
- assert.match(subcheck,/fullSemantic && fullVisualOnly\(caseNumber, id\)/);
- assert.ok(!subcheck.includes("regression"));
+test("only full27 defers image-only subchecks and preserves failure categories", async () => {
+  for (const full of [false,true]) {
+    const statuses: string[] = [];
+    let calls = 0;
+    const check = caseSubcheck(full, () => 9, (_,status) => statuses.push(status));
+    await check("visual-font-cyrillic", async () => { calls++; });
+    assert.equal(calls, full ? 0 : 1);
+    await check("missing", async () => { throw new Unavailable("missing"); });
+    await assert.rejects(check("broken", async () => { throw Error("broken"); }), /broken/);
+    assert.deepEqual(statuses, [full ? "unavailable" : "passed", "unavailable", "failed"]);
+  }
+});
+
+test("deferred recorder permits only the current keyboard crop", async t => {
+  mkdirSync("build/unit-fixtures", {recursive:true});
+  const output = mkdtempSync(join(realpathSync("build/unit-fixtures"), "crop-"));
+  t.after(()=>rmSync(output,{recursive:true}));
+  const file = join(output,"request.json");
+  const scope = {directory:output,rect:{x:1,y:2,width:3,height:4}};
+  const request = {op:"session.screenshot",session:{id:"owned"},artifact_dir:output,screens:["primary"],rect:scope.rect};
+  const state:any = {keyboardCaptureScope:scope,caseNumber:8,firstBootCaptureDeadline:null,snapshotReadbackDeadline:null,settingsNavigationDeadline:null};
+  const evidence = {actions:[],cases:[]};
+  let calls = 0;
+  const dispatch = (deferred:boolean, value:any) => {
+    writeFileSync(file,JSON.stringify(value));
+    const record = createRecorder({deferred,state,evidence,c:{output},nativeConfig:{executable:"voyemu"} as any,
+      adapter:async()=>{ calls++; return {exitCode:0,stdout:"",stderr:""}; },persist:()=>{}});
+    return record({executable:"voyemu",args:["test","--root",output,"--request",file],timeoutMs:1000});
+  };
+  await dispatch(true, request);
+  for (const change of [{artifact_dir:"elsewhere"},{screens:["secondary"]},{rect:{...scope.rect,width:4}}])
+    await assert.rejects(dispatch(true,{...request,...change}), /image dispatch prohibited/);
+  state.keyboardCaptureScope = null;
+  await assert.rejects(dispatch(true,request), /image dispatch prohibited/);
+  await dispatch(false,request);
+  assert.equal(calls,2);
 });
 
 test("optional Paint diagnostics preserve unavailable without masking failure or unknown checks", () => {

@@ -4,12 +4,12 @@
 
 **English** | [Русский](component-dialog.ru.md)
 
+`Dialog` displays content over the window using [Popup](component-popup.md) and [Button](component-button.md) for actions. Distinguish a button click from dismissal: `setOnDismissListener` reports that the dialog closed, not that the user confirmed an action.
+
 ## Architecture
 
 - **[Dialog.java](../../voboost-components/src/main/java/ru/voboost/components/dialog/Dialog.java)** — Java: builds content layout, uses Popup as container
 - **[Dialog.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/dialog/Dialog.compose.kt)** — Kotlin Compose wrapper: lifecycle management
-
-Dialog composes our [Popup](component-popup.md) for overlay and our [Button](component-button.md) for actions.
 
 ## Usage
 
@@ -116,10 +116,7 @@ fun Dialog(
 )
 ```
 
-Optional callbacks (`onConfirm`, `onCancel`, `onDismiss`) always reach the latest lambda through
-a single remembered native listener per slot. When an optional callback is `null` its native
-slot is physically cleared and the same remembered listener is reinstalled when it becomes
-non-null again, so `A -> B -> null -> A` never leaves a stale delivery path.
+`confirmText` and `cancelText` control whether the buttons exist. A `null` label removes that button. A `null` callback leaves a labeled button visible: a tap still dismisses the dialog without running an action. The remembered adapters invoke the latest lambdas. Setting `onDismiss` to `null` removes the dismissal listener on update. Test `A → B → null → A` for each callback.
 
 `onDialogCreated` is the one exception — it is a creation-lifecycle callback that runs at most
 once per newly created native Dialog, after its initial properties and listener adapters are
@@ -169,11 +166,7 @@ new Thread(() -> {
 
 Dialog uses Popup's 300ms enter and 150ms exit animations.
 
-The Compose wrapper shows once on entering composition, updates the same native Dialog with
-current properties and callbacks after recomposition, removes nullable buttons, and dismisses
-immediately while clearing callback references when it leaves composition.
-Localization is supplied through the string parameters; recomposing with translated title,
-message, or button labels updates the open dialog in place.
+Compose shows each dialog once. Supply translated strings for the title, message and buttons; recomposition updates the visible dialog in place.
 
 ## Validation
 

@@ -14,17 +14,17 @@ Voboost uses three levels:
 
 Connect your computer to the vehicle, open the installer, select **Download logs**, and choose a directory.
 
-From the command line, specify an absolute path to an existing directory; the directory itself must not be a symbolic link. It may contain other files:
+In the command line below, replace `ABSOLUTE_DIRECTORY` with the absolute path to an existing directory. Quote paths containing spaces. The directory may contain other files but must not itself be a symbolic link:
 
 ```text
-voboost-installer --logs <directory>
+voboost-installer --logs ABSOLUTE_DIRECTORY
 ```
 
-After connecting, the installer retrieves diagnostic data from the vehicle and creates `voboost-logs-<UTC-date>-<UTC-time>-<random-token>.tar.xz` on the computer. The archive uses system XZ compression. The timestamp uses `YYYY-MM-DD-HHMMSS`; the random token is 32 lowercase hexadecimal characters. It does not create a separate archive in the vehicle.
+The installer shows the path to `voboost-logs-*.tar.xz` on your computer. It does not create a separate archive in the vehicle.
 
 ## Archive contents
 
-- `manifest.json` — `schemaVersion: 1`, `format: "VBOOSTLOG1"`, a header with `schemaVersion`, `recordsLength`, and `contextLength`, and the exact payload filenames `records.jsonl` and `context.json`
+- `manifest.json` — archive format and contents
 - `records.jsonl` — retained records from the app, the Android daemon, agents and the instrument cluster
 - `context.json` — collection results, installer session and available Voboost state
 
@@ -36,14 +36,10 @@ The Android daemon writes the instrument cluster events it receives to the same 
 
 The archive belongs to the user and is never sent automatically. It can be opened and reviewed before being shared with a developer.
 
-The collector does not read private key files, session seeds, NV contents, user files, or arbitrary memory dumps. Known secret patterns are redacted. Android and OEM messages may contain other personal data, so review the archive before sharing it. Logs may contain component versions, vehicle state, agent names, and user actions.
+Automatic filtering masks known secret formats, but messages from Android and stock apps may still contain personal data. Before sharing, check the component versions, vehicle details, agent names and records of your actions.
 
 ## After removal
 
 Complete removal erases logs from the vehicle. Archives previously saved on a computer remain until deleted manually.
 
-## Next steps
-
-- [using Voboost](usage.md)
-- [restoring Voboost after a stock firmware update](restore.md)
-- [removing Voboost completely](uninstall.md)
+[All guides](index.md) · [Uninstall](uninstall.md).

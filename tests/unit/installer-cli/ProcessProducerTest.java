@@ -38,7 +38,7 @@ class ProcessProducerTest {
             }
             """;
         prefix+="head() { fixture_head \"$@\"; }\n";
-        String source=Files.readString(Path.of("../voboost-installer/src-tauri/src/commands/inspect-current-process-identities.sh"));
+        String source=Files.readString(Path.of("src/installer/src-tauri/src/commands/inspect-current-process-identities.sh"));
         Path script=directory.resolve(java.util.UUID.randomUUID()+".sh");Files.writeString(script,prefix+overrides+"\n"+source);
         Process process=new ProcessBuilder("/bin/sh",script.toString()).redirectErrorStream(true).start();
         if(!process.waitFor(5,TimeUnit.SECONDS)){process.destroyForcibly();throw new IOException("read-only host script fixture deadline");}

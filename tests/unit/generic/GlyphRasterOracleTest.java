@@ -3,7 +3,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.awt.*;import java.awt.image.*;import java.io.IOException;import java.nio.file.*;import javax.imageio.ImageIO;import org.junit.jupiter.api.Test;import org.junit.jupiter.api.io.TempDir;
 class GlyphRasterOracleTest {
  @TempDir Path work;
- static Path components()throws IOException{return Path.of("../voboost-components").toRealPath();}
+ static Path components()throws IOException{return ru.voboost.tests.RunFiles.componentsRoot().toRealPath();}
  static Path hardware()throws IOException{return components().resolve("src/demo-pixel/java/ru/voboost/components/demo/pixel/MainActivity.screenshots/button-01-free-dark_1original.png");}
  PixelImage png(BufferedImage image,String name)throws Exception{Path file=work.resolve(name+".png");ImageIO.write(image,"png",file.toFile());return PixelImage.read(file,image.getWidth(),image.getHeight());}
  BufferedImage crop()throws Exception{var source=ImageIO.read(hardware().toFile());var result=new BufferedImage(250,70,BufferedImage.TYPE_INT_RGB);var g=result.createGraphics();g.drawImage(source.getSubimage(515,84,250,70),0,0,null);g.dispose();return result;}

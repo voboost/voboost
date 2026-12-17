@@ -9,7 +9,7 @@ import {
   readFrozenProductVersion,
   writeInstallerVersionInputs,
 } from "./installer-version.ts";
-import { parseReleaseDefinition, resolveReleaseIdentity } from "./release-identity.ts";
+import { parseReleaseDefinition, readReleaseIdentity } from "./release-identity.ts";
 
 const DEFINITION = `schema = 1
 release = "1.1.0-beta.2"
@@ -54,15 +54,7 @@ function channelFor(version: string): string {
 test("semver precedence corpus: beta.2 is older than beta.10, metadata is not an upgrade", () => {
   const root = mkdtempSync(join(tmpdir(), "voboost-semver-"));
   try {
-    const identityOf = (version: string) => {
-      const path = join(root, `input-${version.replace(/[^0-9a-zA-Z.+-]/g, "_")}.toml`);
-      writeFileSync(path, withDefinition(version, channelFor(version)));
-      return resolveReleaseIdentity(path, join(root, `inputs-${version.replace(/[^0-9a-zA-Z.+-]/g, "_")}`));
-    };
-
-    // beta.2 → beta.10 must be accepted (numeric identifier comparison).
-    const beta10 = identityOf("1.1.0-beta.10");
-    strictEqual(beta10.definition.release, "1.1.0-beta.10");
+    strictEqual(parseReleaseDefinition(withDefinition("1.1.0-beta.10", "beta")).release, "1.1.0-beta.10");
 
     // 1.0.0+aaa as base of 1.0.0+bbb: equal precedence — build metadata is
     // NOT a newer release, base_release must be rejected.
@@ -120,12 +112,11 @@ test("canonical semver corpus", () => {
 test("installer inputs derive from the frozen resolved definition and stay immutable", () => {
   const root = mkdtempSync(join(tmpdir(), "voboost-installer-version-"));
   try {
-    const current = join(root, "version.toml");
-    writeFileSync(current, DEFINITION);
-    const identity = resolveReleaseIdentity(current, join(root, "inputs"));
+    const current = join(import.meta.dirname,"../../release/version.toml");
+    const identity = readReleaseIdentity(current, join(root, "inputs"));
     const inputs = buildInstallerVersionInputs(identity);
-    strictEqual(inputs.productVersion, "1.1.0-beta.2");
-    strictEqual(inputs.androidVersionCode, 1000007);
+    strictEqual(inputs.productVersion, identity.definition.release);
+    strictEqual(inputs.androidVersionCode, identity.definition.android.versionCode);
     const paths = writeInstallerVersionInputs(join(root, "inputs"), inputs);
     // Idempotent identical rewrite.
     writeInstallerVersionInputs(join(root, "inputs"), inputs);
@@ -136,7 +127,7 @@ test("installer inputs derive from the frozen resolved definition and stay immut
       /different bytes/,
     );
     // Frozen read is bound to the exact definition digest.
-    strictEqual(readFrozenProductVersion(join(root, "inputs"), identity.sha256), "1.1.0-beta.2");
+    strictEqual(readFrozenProductVersion(join(root, "inputs"), identity.sha256), identity.definition.release);
     throws(
       () => readFrozenProductVersion(join(root, "inputs"), "0".repeat(64)),
       /bound to definition/,

@@ -4,13 +4,15 @@
 
 **English** | [Русский](component-select.ru.md)
 
+`Select` opens a wheel above the current screen. Scrolling previews a choice; confirmation commits it. For options that stay visible, see [Radio](component-radio.md).
+
 ## Architecture
 
 - **[Select.java](../../voboost-components/src/main/java/ru/voboost/components/select/Select.java)** — Public container (LinearLayout): title/description text + vertical layout; delegates trigger/popup to SelectPrimitive
 - **[SelectPrimitive.java](../../voboost-components/src/main/java/ru/voboost/components/select/SelectPrimitive.java)** — Internal canvas trigger (pill + text + arrow); owns and opens the popup
 - **[Select.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/select/Select.compose.kt)** — Compose wrapper
 - **[SelectWheel.java](../../voboost-components/src/main/java/ru/voboost/components/select/SelectWheel.java)** — 3D cylindrical picker (Camera/Matrix transforms)
-- **[SelectPopup.java](../../voboost-components/src/main/java/ru/voboost/components/select/SelectPopup.java)** — Internal: Popup + WheelView integration
+- **[SelectPopup.java](../../voboost-components/src/main/java/ru/voboost/components/select/SelectPopup.java)** — Combines `Popup` with `SelectWheel`
 - **[SelectOption.java](../../voboost-components/src/main/java/ru/voboost/components/select/SelectOption.java)** — Data model (value + localized label)
 
 ## Usage
@@ -77,9 +79,9 @@ section.addSelect(Theme.FREE_DARK, Language.EN, options, "auto") {
 ### Options and value
 
 - `setOptions(List<SelectOption>)` — option list (null treated as empty)
-- `setSelectedValue(String)` — selected value (empty strings ignored)
+- `setSelectedValue(String)` ignores `null`, empty and whitespace-only input. Other strings are stored as supplied, without an option lookup. Replacing the options does not clear the stored value. If it is missing, the wheel starts at the first option. With no options, the popup does not open.
 - `getSelectedValue()` — current value
-- `setOnValueChangeListener(OnValueChangeListener)` — value change callback
+- `setOnValueChangeListener(OnValueChangeListener)` runs when confirmation changes the value, not on a setter call or repeat confirmation of the same value.
 
 ### Text (optional, localized `Map<String,String>`)
 
@@ -121,12 +123,7 @@ Builder methods: `title`, `descriptionAbove`, `description`, `marginTop`, `margi
 
 ## Wheel (FLAT / CURVED)
 
-`Select.setMode(Mode.FLAT|CURVED)` (default CURVED). CURVED: curved 3D rotation +
-atmospheric fade — the selected item is large and bright, the side items recede
-into shadow (3 clear + 2 faded). FLAT: no curve, no fade (matches the production
-WheelDefault). The popup has explicit Confirm/Cancel buttons: scrolling only moves
-the wheel; Confirm commits the value. SelectWheel matches the original WheelView
-implementation:
+Use `setMode(Select.Mode.CURVED)` for the default perspective and fading edges, or `setMode(Select.Mode.FLAT)` for a flat list without fading. Scrolling only previews the choice. Confirm accepts it, Cancel discards it.
 
 | Feature | Implementation | Production use |
 |---------|---------------|----------------|

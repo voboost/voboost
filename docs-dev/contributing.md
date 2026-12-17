@@ -2,21 +2,21 @@
 
 **English** | [Русский](contributing.ru.md)
 
-Start with the user documentation and any contract that covers the affected behavior. Preserve trust boundaries and complete removal.
+Start with the [user guide](../docs-user/index.md) and the [contract](contracts.md) for the affected feature. Prepare the checkout with [`make init`](build.md). Preserve trust boundaries and complete removal.
 
 ## Choosing a task
 
 Use the generated [agent status page](agents-status.md) to find the agent's status, target processes, applicability, documentation, and open checks.
 
-The [release profile](../../voboost-agents/release-profile.json) lists the stable agents that every release build ships and the declarative candidates that never enter a package. Internal executors ship in every build. When changing an agent's status, update its metadata and the release profile, regenerate the status page, and verify catalog composition, visibility in Setting, and the affected contracts and documentation.
+The [release profile](../src/agents/release-profile.json) lists the stable agents that every release build ships and the declarative candidates that never enter a package. Internal executors ship in every build. When changing an agent’s status or target processes, keep its metadata, release profile, QNX descriptor if present and both guides aligned. From the product root, run `node tools/generate-agent-status.ts`, then `npm --prefix tools run docs:check`. Separately check catalog composition, visibility in Setting and the affected contracts.
 
 For a system component, first identify its owner:
 
 - product schemas, release definitions, publication, and docs — `voboost`
-- application — `voboost-app`
-- agents, reflection runtime, and OEM stubs — `voboost-agents`
-- daemon, native code, and system operations — `voboost-inject`
-- GUI/CLI/packaging — `voboost-installer`
+- application — `src/app`
+- agents, reflection runtime, and OEM stubs — `src/agents`
+- daemon, native code, and system operations — `src/inject`
+- graphical interface, CLI and packaging — `src/installer`
 
 ## Before making a change
 
@@ -29,11 +29,13 @@ For a system component, first identify its owner:
 
 ## Change contracts
 
-For a small, localized fix such as wording, layout, or a default value, change the code and run focused checks. An OpenSpec change directory is optional.
+For a small, localized fix such as wording, layout, or a default value, edit the source and run focused checks.
 
-For a change to a protocol, trust boundary, or persistent operation such as update or rollback, write or update a short contract beside the tests before implementation. Describe the observable result, what happens after failure or restart, and which tests prove those guarantees. The [update and rollback contract](../../voboost-inject/daemon/src/product_candidate.test.md) is an example.
+For a change to a protocol, trust boundary, or persistent operation such as update or rollback, write or update a short contract beside the tests before implementation. Describe the observable result, what happens after failure or restart, and which tests prove those guarantees. The [update and rollback contract](../src/inject/daemon/src/product_candidate.test.md) is an example.
 
-Keep existing requirements accurate where they cover the affected behavior. Validate changes to OpenSpec artifacts with the repository's strict check.
+Update an existing contract in place. For a shared format, change the [owner’s schema](contracts.md) and use shared fixtures to check that the producer and consumers agree on valid inputs and reject invalid ones.
+
+Use a code comment to explain a constraint, such as why a lost reply requires a state read before retrying. Test both branches. Document the result, the environment and what the test cannot establish. Neither an archived change nor a completed task substitutes for observation.
 
 ## New agent
 
@@ -69,9 +71,9 @@ Rules:
 5. Add a debug record for every verification step
 6. Require exactly one complete match
 
-If a method or field may have been renamed by obfuscation, use descriptor/modifiers/unique structural binding or leave the contract Unverified. Do not guess the name.
+If obfuscation may have changed a method or field name, require a unique match by descriptor, modifiers and structure. Without one, do not install the hook or guess the name.
 
-Do not add OEM APKs, decompiled sources, their binary fingerprints, or local paths to the repository. Record research results as a minimal declarative contract, a stub variant, positive and negative tests, and an honest `Unverified` boundary.
+Do not add OEM APKs, decompiled sources, their binary fingerprints, or local paths to the repository. Keep a minimal declarative contract, a stub variant and positive and negative tests. In the agent guide, explain what still needs observation in the stock process.
 
 ## Action and confirmation
 
@@ -87,7 +89,7 @@ An agent must separately describe:
 - restoration
 - behavior after a partial failure
 
-A successfully installed hook does not yet mean that the feature works successfully.
+Installing a hook does not prove that the feature works.
 
 ## Stubs
 
@@ -114,11 +116,11 @@ Update the Russian document first:
 - state
 - stop and removal
 - diagnostics
-- evidence and Unverified items
+- test results and a separate “What still needs verification” section
 
 After the Russian text is approved, synchronize the English version. Exact identifiers are not translated.
 
-A user-visible change also updates the user pages, roadmap, and changelog. Every release gets its own tagline.
+A user-visible change also updates the user pages, roadmap, and changelog. Distinguish plans from changes available to users.
 
 ## Checks
 
@@ -134,19 +136,12 @@ At minimum, an agent requires:
 - stop/restore
 - invalid input
 - stub variants
-- docs/OpenSpec
-- full `./gradlew check`
+- [both versions of the guide and status page](agent-development.md)
+- full `./gradlew check` with the [OEM matrix inputs](agents-runtime.md)
 
-Host tests do not replace checks on a device and in a vehicle. Preserve the required Unverified items.
+From `src/agents`, run `./gradlew :testAgentRegressions` for the focused suite, then the full `./gradlew check` with the driver parameters once the matrix is ready. Use `./gradlew buildRelease` for artifacts. Neither a build nor host tests replace device and vehicle checks. Record the missing observations and test conditions in the agent guide.
 
-Commands from the agent repository root:
-
-```bash
-./gradlew check
-./gradlew buildRelease
-```
-
-Agent code and runtime are in `voboost-agents/src/main/java/ru/voboost/agents`, host tests are in `voboost-agents/src/test/java/ru/voboost/agents`, stubs are in `voboost-agents/stubs`, and capabilities are in `voboost-agents/openspec/specs`. Native injection details belong in [native runtime](native.md), not in an agent document.
+Java code and feature contracts live in the [agent packages](../src/agents/src/main/java/ru/voboost/agents). Unit tests live beside the code and in the [shared test directory](../src/agents/src/test/java/ru/voboost/agents). See the [stubs](../src/agents/stubs) for fixtures. [QNX modules](../src/agents/src/main/cpp/agents) have their own process descriptors. See [native runtime](native.md) for injection details.
 
 ## Naming
 
@@ -162,7 +157,7 @@ Add a qualifier only to distinguish adjacent concepts.
 
 One commit contains one complete change:
 
-- OpenSpec
+- the affected contract or schema, if changed
 - code
 - tests
 - generated files, when stored in Git

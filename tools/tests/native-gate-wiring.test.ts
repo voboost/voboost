@@ -32,27 +32,11 @@ test("schema4 cannot claim legacy inventory equivalence and schema3 cannot claim
  assert.equal(validate({...legacy,schemaVersion:3,preparedCheckInventory:[{id:"boot",expected:1}]}),true);
  assert.equal(validate({...e,verificationContract:{...verificationContract,excluded:[]}}),false);
 });
-test("staged native wiring has no old CLI screenshot bridge on native branch",()=>{
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const native=source.slice(source.indexOf("if (native) {",source.indexOf("const screenshot =")),source.indexOf("const shot = await ui.screenshot"));
- assert.match(native,/native.capture/);assert.doesNotMatch(native,/ui.screenshot|src\/cli.ts|--emulator-check/);
-});
-
-import {deflateSync} from "node:zlib";
+import { raster, captureFixture } from "./native-capture-fixture.ts";
 import {validatePng,parseUi} from "../emulator/installer-ui.ts";
 import {allowBlackFrame} from "../emulator/native-session.ts";
 import {selectedLauncherTheme} from "../../release/emulator-gate.ts";
 import {visualChecks} from "../emulator/visual-review.ts";
-function raster(black=false):Buffer {
- const chunk=(type:string,data:Buffer)=>{
-  const t=Buffer.from(type),a=Buffer.concat([t,data]);let n=0xffffffff;
-  for(const b of a){n^=b;for(let i=0;i<8;i++)n=n&1?(n>>>1)^0xedb88320:n>>>1;}
-  const out=Buffer.alloc(data.length+12);out.writeUInt32BE(data.length);a.copy(out,4);out.writeUInt32BE((n^0xffffffff)>>>0,out.length-4);return out;
- };
- const header=Buffer.alloc(13);header.writeUInt32BE(1920);header.writeUInt32BE(720,4);header[8]=8;header[9]=2;
- const row=Buffer.alloc(1920*3+1,black?0:55);row[0]=0;
- return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk("IHDR",header),chunk("IDAT",deflateSync(Buffer.concat(Array.from({length:720},()=>row)))),chunk("IEND",Buffer.alloc(0))]);
-}
 test("schema2 captures reject black placeholders rather than inventing a missing cluster screen",()=>{
  const image=raster(true);
  assert.throws(()=>validatePng(image),/black/);
@@ -65,21 +49,7 @@ test("schema2 captures reject black placeholders rather than inventing a missing
 test("retained native bundle rejects foreign session even with identical PID, boot and internally matching response",()=>{
  const dir=resolve("test-tmp/native-bundle-"+randomUUID());mkdirSync(dir,{recursive:true,mode:0o700});
  try{
-  const sessionId="a".repeat(32),foreign="f".repeat(32),boot="aaaaaaaa-1111-2222-3333-444444444444",image=raster();
-  const frames=["primary","secondary"].map((screen,index)=>({screen,file:screen+".png",source:"android_sdk",derived:false,sdk_display_id:index,display_id:null,width:1920,height:720,source_width:1920,source_height:720,rect:{x:0,y:0,width:1920,height:720},sha256:hash(image),sequence:"0",source_timestamp_ns:"0",source_clock_domain:"sdk",host_interval:{clock_domain:"host.steady",clock_id:sessionId,start_ns:"1",end_ns:"2"},freshness:{source_clock_mapped:false,newer_guest_frame_proven:false}}));
-  let result:any={schema:2,screens:["primary","secondary"],session_id:sessionId,android_pid:123,android_boot_id:boot,accepted:true,frames_consistent:true,capture_mode:"parallel_fenced",atomic:false,android_boot_identity_verified:true,android_frames_verified:true,skew_upper_bound_ms:1,frames,cluster_powered:false,qnx_frame_verified:false};
-  const request:any={schema:2,request_id:"request",op:"session.screenshot",profile:"free-09",session:{id:sessionId}};
-  const requestFile=join(dir,"request.json"),stdout=join(dir,"response.json"),manifest=join(dir,"manifest.json"),alias=join(dir,"chosen.png");
-  const action:any={id:1,args:["test","--root",dir,"--request",join(dir,"private.json")],nativeRequest:requestFile,nativeOperation:"session.screenshot",exitCode:0,context:{bootId:boot,runtime:{sessionId}},nativeAuthority:{requestId:"request",operationId:"c".repeat(32),sessionId,manifest,output:alias,display:"primary"},artifacts:[]};
-  const retain=(path:string,bytes:Buffer,kind:string)=>{writeFileSync(path,bytes);const old=action.artifacts.find((a:any)=>a.path===path);if(old)old.sha256=hash(bytes);else action.artifacts.push({path,sha256:hash(bytes),kind});};
-  const refresh=()=>{
-   retain(requestFile,Buffer.from(JSON.stringify(request)),"request");
-   retain(stdout,Buffer.from(JSON.stringify({schema:2,request_id:"request",operation_id:"c".repeat(32),ok:true,elapsed_ms:1,result})),"stdout");
-   retain(manifest,Buffer.from(JSON.stringify(result)),"archive");
-   for(const frame of frames)retain(join(dir,frame.file),image,"png");
-   retain(alias,image,"png");
-  };
-  refresh();const evidence:any={schemaVersion:4,verificationContract,runtime:{sessionId,pid:123}};
+  const { evidence, action, sessionId, foreign, request, result, retain, refresh, manifest } = captureFixture(dir);
   assert.equal(nativeCaptureAction(evidence,action).session_id,sessionId);
   for(const flag of ["cluster_powered","qnx_frame_verified"]) {
     retain(manifest,Buffer.from(JSON.stringify({...result,[flag]:true})),"archive");

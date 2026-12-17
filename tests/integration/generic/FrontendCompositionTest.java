@@ -23,7 +23,7 @@ class FrontendCompositionTest {
         "management-actions", "operation-screens", "startup-routing", "uninstall-content");
 
     @Test void composedScreensRetainTheirBehaviorThroughTheRealFrontend() throws Exception {
-        Path repository = Path.of("../voboost-installer").toRealPath();
+        Path repository = Path.of("src/installer").toRealPath();
         Path root = Path.of(System.getProperty("testWorkDir")); Files.createDirectories(root);
         Path work = RunFiles.directory(root.resolve("frontend-composition-" + UUID.randomUUID()));
         Path report = work.resolve("vitest.json");
@@ -51,7 +51,7 @@ class FrontendCompositionTest {
             }
             assertEquals(1, matching, "required composition suite must execute exactly once: " + screen);
         }
-        Path components = Path.of("../voboost-components").toRealPath();
+        Path components = RunFiles.componentsRoot().toRealPath();
         Path componentLog = work.resolve("components.log");
         var requiredVisualSuites = VisualReport.sourceSuites(components.resolve("src/main"));
         long visualStarted = System.currentTimeMillis();

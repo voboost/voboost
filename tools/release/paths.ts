@@ -9,22 +9,14 @@
 // branch is exercised against real symlinks under the product build root so a
 // /tmp rejection can never mask the symlink-to-source branch. Production
 // validation never relaxes these rules.
-import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 export function failPath(message: string): never {
   throw new Error(`release-paths: ${message}`);
 }
 
-export const SOURCE_REPOSITORIES = [
-  "voboost",
-  "voboost-app",
-  "voboost-agents",
-  "voboost-inject",
-  "voboost-installer",
-  "voboost-codestyle",
-  "voboost-logo",
-] as const;
+import { productRoot } from "./product-source.ts";
 
 export type PathPolicyOptions = {
   /** Allow roots under the OS temporary trees (tests only; never in production). */
@@ -48,7 +40,13 @@ export function canonicalizeNearest(requested: string): string {
 }
 
 export function productBuildRoot(workspaceRoot: string): string {
-  return join(workspaceRoot, "voboost", "build");
+  return join(productRoot(workspaceRoot), "build");
+}
+
+function cacheRoots(): string[] {
+  return [process.env.CARGO_HOME, process.env.CARGO_TARGET_DIR, process.env.GRADLE_USER_HOME,
+    process.env.RUSTUP_HOME, process.env.npm_config_cache, process.env.XDG_CACHE_HOME]
+    .filter((value): value is string => !!value).map(value => resolve(value));
 }
 
 function temporaryRoots(): string[] {
@@ -64,7 +62,7 @@ export function checkOutputPolicy(
   options: PathPolicyOptions = {},
 ): { canonical: string } {
   if (!isAbsolute(requested)) failPath("output must be an absolute path");
-  if (requested.includes("/./") || requested.endsWith("/."))
+  if (requested.split("/").some(part => part === "." || part === ".."))
     failPath("output must not contain dot segments");
   if (existsSync(requested)) failPath(`output must not exist: ${requested}`);
 
@@ -76,7 +74,7 @@ export function checkOutputPolicy(
   // existing prefix pointing at a source repository, the authority, or a
   // temporary tree will violate this.
   const canonicalArtifactRoot = existsSync(artifactRoot) ? realpathSync(artifactRoot) : artifactRoot;
-  if (!canonical.startsWith(`${canonicalArtifactRoot}/`))
+  if (canonicalArtifactRoot !== artifactRoot || !canonical.startsWith(`${canonicalArtifactRoot}/`))
     failPath(
       `output must stay under the product build root ${canonicalArtifactRoot} (canonical: ${canonical})`,
     );
@@ -91,9 +89,16 @@ export function checkOutputPolicy(
     }
   }
 
+  if (canonical !== requested || symlinkedComponents(requested).length) failPath("linked or noncanonical output");
+  // A build tree may contain a second checkout or a configured package cache.
+  for (let dir = dirname(canonical); dir !== dirname(artifactRoot); dir = dirname(dir)) {
+    if (lstatSync(join(dir, ".git"), { throwIfNoEntry: false }) ||
+        [".git", "target", "node_modules", ".cache", ".gradle", ".cargo", ".rustup", "Caches"].includes(basename(dir)))
+      failPath("output inside a checkout or cache");
+  }
   // No lexical or canonical overlap with any build input: sources, signing
   // authority, toolchain roots.
-  for (const [kind, roots] of Object.entries(inputs)) {
+  for (const [kind, roots] of Object.entries({ ...inputs, caches: cacheRoots() })) {
     for (const root of roots ?? []) {
       if (!isAbsolute(root)) failPath(`input root must be absolute: ${root}`);
       const canonicalRoot = canonicalizeNearest(root);
@@ -113,10 +118,28 @@ export function symlinkedComponents(directory: string): string[] {
   const symlinks: string[] = [];
   let current = directory;
   for (;;) {
-    if (existsSync(current) && lstatSync(current).isSymbolicLink()) symlinks.push(current);
+    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) symlinks.push(current);
     const parent = dirname(current);
     if (parent === current) break;
     current = parent;
   }
   return symlinks;
+}
+
+// Unlike a closure bundle, the final local package and its work sibling must
+// survive checkout cleanup. The shell's durable policy also checks enclosing Git
+// trees and cache names. Check configured roots and dangling links separately.
+export function checkLocalDestination(requested: string, inputs: string[]) {
+  if (!isAbsolute(requested) || resolve(requested) !== requested || /[\r\n]/.test(requested) ||
+      symlinkedComponents(requested).length || canonicalizeNearest(requested) !== requested || existsSync(requested))
+    failPath("unsafe or existing local destination");
+  for (const root of [...inputs, ...temporaryRoots(), ...cacheRoots()]) {
+    if (!root) continue;
+    const input = canonicalizeNearest(resolve(root));
+    if (requested === input || requested.startsWith(input + "/") || input.startsWith(requested + "/"))
+      failPath("local destination overlaps an input, cache or temporary tree");
+  }
+  if (requested.split("/").some(part => [".git", ".cargo", ".rustup", ".npm"].includes(part)))
+    failPath("local destination in a Git or cache tree");
+  return requested;
 }

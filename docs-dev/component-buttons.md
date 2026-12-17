@@ -4,12 +4,12 @@
 
 **English** | [Русский](component-buttons.ru.md)
 
+Use `Buttons` for a row of [buttons](component-button.md) sharing a selection. Setting the value in code is not a user tap.
+
 ## Architecture
 
 - **[Buttons.java](../../voboost-components/src/main/java/ru/voboost/components/buttons/Buttons.java)** — Java Custom View: `LinearLayout` that lays out optional title/description text plus a row of child `Button` views (rendering is delegated to the buttons)
 - **[Buttons.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/buttons/Buttons.compose.kt)** — Kotlin Compose wrapper: lightweight AndroidView integration
-
-Java handles all logic. Kotlin wrapper only bridges to Compose.
 
 ## Usage
 
@@ -33,10 +33,7 @@ parentLayout.addView(buttons);
 
 ### Kotlin (recommended — DSL)
 
-The receiver-lambda extensions defined in `Section.kt` wrap the Java Builder so Kotlin callers
-never write `.create()`/`.build()`. The lambda runs against `Buttons.Builder`, so optional
-properties are set as Builder method calls (`title(map)`, `margin(l, t, r, b)`,
-`onValueChange { }`).
+Configure `Buttons.Builder` in the `Section.kt` extension. It calls `create()` and `build()` for you.
 
 ```kotlin
 section.addButtons(Theme.FREE_DARK, Language.EN, configs, "value1") {
@@ -127,9 +124,7 @@ does not affect the view.
 
 ### Builder API
 
-Fluent builder for constructing a fully-configured `Buttons` view. This is the Java entry
-point; in Kotlin prefer the DSL extension shown in
-[Kotlin (recommended — DSL)](#kotlin-recommended--dsl), which wraps this Builder.
+Use `Buttons.create` in Java or the [Kotlin DSL](#kotlin-recommended--dsl) for the same builder.
 
 ```java
 Buttons buttons = Buttons.create(context, Theme.FREE_DARK, Language.EN, configs, "value1")
@@ -177,14 +172,7 @@ fun Buttons(
 )
 ```
 
-Nullable props are controlled values: a non-null value applies it and a later `null` clears or
-resets the corresponding native state on the same `Buttons` instance. `title`/`descriptionAbove =
-null` hide those text views; `selectedValue = null` clears the stored selection; `rightText`/
-`description = null` hide those text views; `language = null` calls `resetLanguage()` (localized
-text falls back to "en"). The optional `onValueChange` is physically cleared when `null` and the
-same remembered native listener is reinstalled when it becomes non-null again, so `A -> B -> null
--> A` never leaves a stale delivery path. `onViewCreated` is an at-most-once creation hook — it is
-never replayed on recomposition.
+Passing `null` clears that label or the stored selection; `language = null` restores the default (`en`). Setting `onValueChange` to `null` removes the listener. Supplying another callback reuses the native listener with the latest callback, so `A → B → null → A` never dispatches to B at the end. `onViewCreated` runs only when creating a view, not on recomposition.
 
 ### ButtonConfig
 
@@ -202,10 +190,7 @@ public class ButtonConfig {
 }
 ```
 
-The `style` field is **informational only**. `Buttons` always renders every child as
-`ButtonStyle.SECONDARY` and never promotes a button to `PRIMARY`; `updateButtonStyles()` does
-not consult `style`. The field is retained for API stability so callers can express intent
-without affecting rendering.
+`ButtonConfig.style` is retained for API compatibility. `updateButtonStyles()` forces every button to `SECONDARY`, regardless of its configuration or the selected value.
 
 ## Layout
 
@@ -216,29 +201,14 @@ without affecting rendering.
 Description text below (optional, marginTop 14px)
 ```
 
-## Styles
-
-| Style | Description |
-|-------|-------------|
-| `ButtonStyle.PRIMARY` | Accent-colored (blue/brown), white text |
-| `ButtonStyle.SECONDARY` | Neutral background (gray), theme text |
-
 ## Themes
 
-| Enum | Primary BG | Secondary BG |
-|------|-----------|-------------|
-| `Theme.FREE_LIGHT` | Blue `#4099f3` | White `#ffffff` |
-| `Theme.FREE_DARK` | Blue `#4099f3` | Dark gray `#373f4a` |
-| `Theme.DREAMER_LIGHT` | Brown `#9c8069` | White `#ffffff` |
-| `Theme.DREAMER_DARK` | Brown `#9c8069` | Dark gray `#40444a` |
-
-Colors defined in [ButtonsTheme.java](../../voboost-components/src/main/java/ru/voboost/components/buttons/ButtonsTheme.java).
+[ButtonsTheme](../../voboost-components/src/main/java/ru/voboost/components/buttons/ButtonsTheme.java) sets the group text to `#ccffffff` in both dark themes and `#cc1a1e28` in both light themes. Child backgrounds come from [Button](component-button.md): white in light themes, `#373f4a` in Free Dark and `#40444a` in Dreamer Dark.
 
 ## Selection
 
-- All buttons are rendered as `ButtonStyle.SECONDARY` — buttons are independent secondary actions, there is no selected/primary state
-- `selectedValue` is still stored and reported via `getSelectedValue()`, but it does not change any button's visual style
-- Programmatic `setSelectedValue(String)` does NOT fire `OnValueChangeListener` — only a user tap on a child Button fires the callback, exactly once with that button's value
+- `getSelectedValue()` reports the stored value. A programmatic `setSelectedValue()` sends no event.
+- Each child click stores its value and calls the registered listener once, even if that value was already selected.
 
 ## Dimensions
 
@@ -260,12 +230,7 @@ directly in `Buttons.init`, larger than the 24px description/right-text.
 
 ## Performance
 
-The `rebuildButtons()` method optimizes performance by reusing existing Button instances:
-- When updating with the same number of buttons, existing views are reused
-- When increasing the number of buttons, new views are created only for the additional buttons
-- When decreasing the number of buttons, excess views are removed
-
-This optimization reduces view creation overhead and improves performance when updating button lists.
+`rebuildButtons()` reuses existing views by position and updates their text and listeners. It creates only the extra buttons needed or removes surplus views. After a reorder, check that each tap returns the new value for its position.
 
 ## File Structure
 

@@ -20,11 +20,11 @@ names=(
     uninstall-absence.json
 )
 mirrors=(
-    "$workspace_root/voboost-inject/test/fixtures/wire"
-    "$workspace_root/voboost-installer/src-tauri/tests/fixtures/wire"
+    "$product/src/inject/test/fixtures/wire"
+    "$product/src/installer/src-tauri/tests/fixtures/wire"
 )
 
-[[ "$workspace_root" == /* && -d "$authority" ]] || {
+[[ "$workspace_root" == /* && $(cd "$workspace_root" && pwd -P) == "${product%/*}" && -d "$authority" ]] || {
     echo "workspace root must be absolute and the product wire corpus must exist" >&2
     exit 2
 }
@@ -38,7 +38,9 @@ for mirror in "${mirrors[@]}"; do
     else
         mkdir -p "$mirror"
     fi
+    [[ $(cd "$mirror" && pwd -P) == "$mirror" ]] || exit 2
     for name in "${names[@]}"; do
+        [[ ! -L "$mirror/$name" ]] || exit 2
         cp "$authority/$name" "$mirror/$name"
     done
     count=$(find "$mirror" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')

@@ -1,0 +1,29 @@
+build/
+target/
+node_modules/
+.tools/
+dist/
+/*.plist
+config/*-private.pem
+injector/obj/
+injector/libs/
+implant/obj/
+implant/libs/
+prebuilt/arm64-v8a/libdobby.a
+prebuilt/arm64-v8a/liblsplant.so
+prebuilt/armeabi-v7a/liblsplant.so
+
+# Python tooling bytecode
+__pycache__/
+*.py[cod]
+
+/.work162/
+/AGENTS.md.tmp
+/prebuilt/*/libdex_builder_static.a
+/prebuilt/*/liblsplant_static.a
+
+# Owner host test leftovers published beside the daemon manifest
+/daemon/.owner-desired-catalog-*/
+
+# Uninstall cache cleanup test leftovers
+/uninstall/cache-cleanup-*/

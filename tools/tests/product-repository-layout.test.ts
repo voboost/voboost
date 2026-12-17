@@ -7,12 +7,11 @@ const requiredRoots = [
     ".github/workflows",
     "docs-dev",
     "docs-user",
-    "openspec/specs",
     "release",
-    "build.gradle.kts",
-    "settings.gradle.kts",
-    "gradle/wrapper",
-    "gradlew",
+    "tests/build.gradle.kts",
+    "tests/settings.gradle.kts",
+    "tests/gradle/wrapper",
+    "tests/gradlew",
     "tests",
     "check-candidate",
 ];
@@ -34,7 +33,15 @@ const forbiddenComponentRoots = [
 
 const forbiddenBuildFiles = ["local.properties"];
 
-test("product repository contains no component production source", () => {
+test("one Git product owns all production sources below src", () => {
+    const root = process.cwd();
+    for (const component of ["app", "agents", "inject", "installer"]) {
+        const cwd = `src/${component}`;
+        assert.equal(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim(), root);
+        assert.equal(execFileSync("git", ["cat-file", "-t", `HEAD:${cwd}`], { encoding: "utf8" }).trim(), "tree");
+        assert.equal(existsSync(`${cwd}/.git`), false);
+    }
+    assert.ok(existsSync("config"));
     for (const path of requiredRoots) {
         assert.equal(existsSync(path), true, `missing product root: ${path}`);
     }
@@ -42,11 +49,6 @@ test("product repository contains no component production source", () => {
     for (const path of [...forbiddenComponentRoots, ...forbiddenBuildFiles]) {
         assert.equal(sources.some(file => file === path || file.startsWith(path + "/")), false, `component-owned source remains: ${path}`);
     }
-    assert.deepEqual(readdirSync("openspec/specs").sort(), [
-        "ci-protected-workflows",
-        "product-release",
-        "product-verification",
-    ]);
 });
 
 test("product repository contains no component publication workflow", () => {

@@ -269,7 +269,7 @@ export function publishStagedBundle(staging: string, output: string, receipt: un
 }
 
 // The single definition of a finished bundle: complete marker plus a TYPED
-// receipt (schemaVersion 1, a known kind, and an artifacts inventory). A
+// receipt (schemaVersion 2, a known kind, and an artifacts inventory). A
 // marker next to arbitrary parseable JSON is not a bundle. Downstream
 // consumers (packaging/import) must use this validator.
 export function isPublishedBundle(directory: string): boolean {
@@ -283,7 +283,7 @@ export function isPublishedBundle(directory: string): boolean {
       kind?: unknown;
       artifacts?: unknown;
     };
-    if (receipt.schemaVersion !== 1 || typeof receipt.kind !== "string") return false;
+    if (receipt.schemaVersion !== 2 || receipt.kind !== "source-build") return false;
     if (receipt.artifacts === undefined || typeof receipt.artifacts !== "object")
       return false;
     return Object.keys(receipt.artifacts as Record<string, unknown>).length > 0;

@@ -6,35 +6,7 @@ import { editorValue, editorCaretAtEnd, InstallerUi, center, parseUi } from "./i
 import { mkdirSync, rmSync, readFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 
-const fence = { sessionId: "a".repeat(32), pid: 123, bootId: "aaaaaaaa-1111-2222-3333-444444444444", profile: "free-09" };
-function migrated(v: any): any {
- v=structuredClone(v);
- v.format="voyemu.ui.v1";v.source="android.ui";
- // test_api.cpp publishes top-level ready, while a complete screen publishes ok.
- v.status=v.complete?"ready":"partial";
- v.started_uptime_ms=String(v.started_uptime_ms);v.completed_uptime_ms=String(v.completed_uptime_ms);
- v.host_interval={clock_domain:"host.steady",clock_id:v.session_id,start_ns:String(v.host_interval_us[0]*1000),end_ns:String(v.host_interval_us[1]*1000)};
- delete v.host_interval_us;
- v.screens=v.surfaces;delete v.surfaces;
- for(const screen of v.screens) {
-  screen.width=1920; screen.height=720;
-  // Historical wire used actionable for the AX candidate, not dispatch authority.
-  for(const node of screen.nodes) { node.actionable_candidate=node.actionable; node.actionable=false; node.occlusion="unknown"; node.touchability="unknown"; }
-  screen.screen=screen.surface==="media_primary"?"primary":"secondary";screen.sdk_display_id=screen.screen==="primary"?0:1;delete screen.surface;
-  for(const row of [...screen.windows,...screen.nodes])for(const key of ["bounds","clipped_bounds"])if(Array.isArray(row[key])){const [x,y,r,b]=row[key];row[key]={x,y,width:r-x,height:b-y};}
- }
- return v;
-}
-function fixture(): any {
-  const node = { id: "1", parent: null, window_id: 7, package: "oem.settings", resource_id: "oem.settings:id/root", class: "android.widget.FrameLayout", text: "设置", description: "", text_redacted: false, bounds: [0, 0, 1920, 720], clipped_bounds: [0, 0, 1920, 720], visible: true, enabled: true, clickable: false, checkable: false, checked: false, selected: false, scrollable: false, focused: false, actionable: false, identity_scope: "this_observation_only", actionable_basis: "node_state_and_viewport_only" };
-  return migrated({ format: "voyemu.ui-tree.v1", source: "guest_accessibility", profile: fence.profile, session_id: fence.sessionId, android_pid: 123, boot_id: fence.bootId, observer_pid: 456, observation_id: "cccccccc-1111-2222-3333-444444444444", started_uptime_ms: 100, completed_uptime_ms: 120, host_interval_us: [1000, 22000], complete: true, atomic_ui_state: false, surfaces: [{ surface: "media_primary", display_id: 0, status: "ok", complete: true, unavailable_windows: [], scope: "api28_default_display", atomic_ui_state: false, windows: [{ id: 7, type: 1, layer: 3, active: true, input_focused: true, accessibility_focused: false, title: "Settings", bounds: [0, 0, 1920, 720], package: "oem.settings", component: null, identity_basis: "accessibility_window_id_and_metadata" }], nodes: [node, { ...node, id: "2", parent: "1", bounds: [-10, 10, 100, 50], clipped_bounds: [0, 10, 100, 50], text: "Русский", description: "Language", resource_id: "oem.settings:id/radio", class: "android.widget.RadioButton", clickable: true, actionable: true, checkable: true, checked: true, selected: true }] }] });
-}
-
-function uiWire(tree: any = fixture()) {
-  const { screens, profile, session_id, status, complete, atomic_ui_state, format, started_uptime_ms, completed_uptime_ms, ...metadata } = tree;
-  return { format: "voyemu.session.ui.v1", profile, session_id, status, complete, atomic_ui_state, cluster: null,
-    multimedia: [{ ...screens[0], ...metadata, source_timestamp_ms: completed_uptime_ms }, null] };
-}
+import {fence,migrated,fixture,uiWire} from "./native-tree-fixture.ts";
 
 test("native tree maps observed parent IDs, clipped geometry, Unicode and radio states", () => {
   const nodes = nativeTree(fixture(), fence);
@@ -105,7 +77,7 @@ test("retained native tree proof validates raw response bytes, request correlati
 
 
 test("historical payload migrated to schema 2: native primary tree retains invisible inverted OEM geometry without making it actionable", () => {
-  const wire = JSON.parse(readFileSync(new URL("../../testdata/emulator/native161-primary-tree.json", import.meta.url), "utf8"));
+  const wire = JSON.parse(readFileSync(new URL("../tests/fixtures/emulator/native161-primary-tree.json", import.meta.url), "utf8"));
   const v = migrated(wire.result), observedFence = { sessionId: v.session_id, pid: v.android_pid, bootId: v.boot_id, profile: v.profile };
   const nodes = nativeTree(v, observedFence);
   assert.equal(nodes.length, 116);
@@ -121,9 +93,9 @@ test("historical payload migrated to schema 2: native primary tree retains invis
 
 
 test("historical payload migrated to schema 2: sequential native and CLI observations preserve visible semantics without equating local window IDs", () => {
-  const v = JSON.parse(readFileSync(new URL("../../testdata/emulator/native161-primary-tree.json", import.meta.url), "utf8")).result;
+  const v = JSON.parse(readFileSync(new URL("../tests/fixtures/emulator/native161-primary-tree.json", import.meta.url), "utf8")).result;
   const native = nativeTree(migrated(v), { sessionId: v.session_id, pid: v.android_pid, bootId: v.boot_id, profile: v.profile });
-  const cli = parseUi(readFileSync(new URL("../../testdata/emulator/native161-primary-cli.xml", import.meta.url), "utf8"));
+  const cli = parseUi(readFileSync(new URL("../tests/fixtures/emulator/native161-primary-cli.xml", import.meta.url), "utf8"));
   const semantic = (node: any) => ({ package: node.packageName, resource: node.resource, class: node.className, text: node.text, description: node.description, rawBounds: node.rawBounds, checked: node.checked, selected: node.selected, checkable: node.checkable, clickable: node.clickable, enabled: node.enabled, scrollable: node.scrollable, focused: node.focused, visible: node.visibleToUser, window: { type: node.windowRef.type, layer: node.windowRef.layer, active: node.windowRef.active, inputFocused: node.windowRef.inputFocused, bounds: node.windowRef.bounds, title: node.windowRef.title, rootPackage: node.windowRef.rootPackage } });
   const signature = (nodes: any[], visibleOnly: boolean) => nodes.filter(n => !visibleOnly || n.visibleToUser).map(n => JSON.stringify({ node: semantic(n), parent: n.parent === null ? null : semantic(nodes[n.parent]) })).sort();
   assert.equal(native.length, 116); assert.equal(cli.length, 116);
@@ -136,7 +108,7 @@ test("historical payload migrated to schema 2: sequential native and CLI observa
 });
 
 
-const rejectedWire = () => ({ ...JSON.parse(readFileSync(new URL("../../testdata/emulator/native161-tree-after-cancel-rejected.json", import.meta.url), "utf8")), schema: 2 });
+const rejectedWire = () => ({ ...JSON.parse(readFileSync(new URL("../tests/fixtures/emulator/native161-tree-after-cancel-rejected.json", import.meta.url), "utf8")), schema: 2 });
 function actualRejected(): NativeTreeUnavailable {
   const v = rejectedWire();
   try { response({ exitCode: 4, stdout: JSON.stringify(v) }, { schema: 2, request_id: v.request_id, op: "session.ui", profile: fence.profile, session: { id: fence.sessionId, ownership_id: "b".repeat(32) } }); }
@@ -207,7 +179,7 @@ test("fresh native read requests retain the failed raw operation and use new req
 });
 
 
-const reconnectWire = () => ({ ...JSON.parse(readFileSync(new URL("../../testdata/emulator/native165-tree-reconnect-stale.json", import.meta.url), "utf8")), schema: 2 });
+const reconnectWire = () => ({ ...JSON.parse(readFileSync(new URL("../tests/fixtures/emulator/native165-tree-reconnect-stale.json", import.meta.url), "utf8")), schema: 2 });
 function actualReconnect(): NativeTreeReconnectStale {
   const wire = reconnectWire();
   const request = { schema: 2 as const, request_id: wire.request_id, op: "session.ui", profile: fence.profile, session: { id: fence.sessionId, ownership_id: "b".repeat(32) } };
@@ -241,7 +213,7 @@ test("transition capability consumes the first attempt and rejects foreign sessi
   transition.arm(old, fence); assert.equal(transition.consume(fence), true); assert.equal(transition.consume(fence), false);
 });
 test("one new independent read can observe actual recovered NEW boot without reusing failed operation", async () => {
-  const wire = JSON.parse(readFileSync(new URL("../../testdata/emulator/native165-tree-after-reconnect.json", import.meta.url), "utf8"));
+  const wire = JSON.parse(readFileSync(new URL("../tests/fixtures/emulator/native165-tree-after-reconnect.json", import.meta.url), "utf8"));
   assert.equal(wire.ok, true); assert.notEqual(wire.operation_id, reconnectWire().operation_id); assert.notEqual(wire.request_id, reconnectWire().request_id);
   let reads = 0, checks = 0;
   const nodes = await reconnectObservation(async () => {
@@ -382,33 +354,30 @@ test("initial owned read keeps guards, deadline and exact one-read recovery boun
     new InitialObservation(), new BootTransition(), 5000, () => time), /deadline/);
 });
 
-import { stripTypeScriptTypes } from "node:module";
+import { nativePrimaryReader } from "../../release/emulator-gate.ts";
 test("actual primary callback keeps fresh probe and rejects external boot before tree", async () => {
- const gate=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const begin=gate.indexOf("        // Keep independent root/Enforcing boot inspection");
- const end=gate.indexOf("      } : undefined,",begin);
- assert(begin>0 && end>begin);
- const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
- const run=new AsyncFunction("currentBoot","probe","ownership","native","runtime","c","ownedPrimaryObservation","initialObservation","bootTransitions","nativeTree","evidence","persist",
- `const firstBootCaptureDeadline=null,settingsNavigationDeadline=null,frozen={package:"kit"},serial="emulator-5574",language="en";let nativeInputTree,snapshotBoot;return ${stripTypeScriptTypes("(async () => {"+gate.slice(begin,end)+"})")}();`);
+ const run = (currentBoot, probe, ownership, native, runtime, c, initialObservation, bootTransitions, evidence, persist) =>
+   nativePrimaryReader({ state: { currentBoot, runtime, serial: "emulator-5574", language: "en",
+     firstBootCaptureDeadline: null, settingsNavigationDeadline: null } as any, probe, ownership, native,
+     frozen: { package: "kit" }, c, initialObservation, bootTransitions, evidence, persist })();
  for (const known of [true,false]) {
   let probes=0,owned=0,reads=0;
   const initial=new InitialObservation(); initial.consume(fence);
   const evidence={actions:[] as any[]};
   const nodes=await run(known?fence.bootId:null,async()=>{probes++;return fence.bootId;},async()=>{owned++;},
    {primaryMultimediaUi:async()=>{reads++;evidence.actions.push({nativeOperation:"session.ui"});return fixture();}},
-   fence,{voyemuProfile:fence.profile},ownedPrimaryObservation,initial,new BootTransition(),nativeTree,evidence,()=>{});
+   fence,{voyemuProfile:fence.profile},initial,new BootTransition(),evidence,()=>{});
   assert.equal(nodes.length,2);assert.equal(probes,known?1:2);assert.equal(owned,1);assert.equal(reads,1);
   assert.deepEqual(evidence.actions[0].context, { kit: "kit", runtime: fence, serial: "emulator-5574", bootId: fence.bootId, locale: "en" });
  }
  let reads=0;
  await assert.rejects(run(fence.bootId,async()=>"bbbbbbbb-1111-2222-3333-444444444444",async()=>{},
-  {primaryMultimediaUi:async()=>{reads++;}},fence,{voyemuProfile:fence.profile},ownedPrimaryObservation,new InitialObservation(),new BootTransition(),nativeTree,{actions:[]},()=>{}),/crossed a boot/);
+  {primaryMultimediaUi:async()=>{reads++;}},fence,{voyemuProfile:fence.profile},new InitialObservation(),new BootTransition(),{actions:[]},()=>{}),/crossed a boot/);
  assert.equal(reads,0);
  const invoke = (tree: () => Promise<unknown>, evidence: { actions: any[] }, persist = () => {}) => {
   const initial = new InitialObservation(); initial.consume(fence);
   return run(fence.bootId, async () => fence.bootId, async () => {}, { primaryMultimediaUi: tree }, fence,
-   { voyemuProfile: fence.profile }, ownedPrimaryObservation, initial, new BootTransition(), nativeTree, evidence, persist);
+   { voyemuProfile: fence.profile },  initial, new BootTransition(),  evidence, persist);
  };
  const preceding = { nativeOperation: "session.status" };
  const rejectedEvidence = { actions: [preceding] };

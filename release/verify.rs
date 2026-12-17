@@ -433,7 +433,7 @@ pub fn verify_apk_embedded_product_root(apk: &Path, expected_raw_key: &Path) -> 
     let mut found = Vec::new();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).context("read APK ZIP entry")?;
-        if entry.name() != APK_PRODUCT_ROOT_ASSET {
+        if entry.name().context("read APK ZIP entry name")? != APK_PRODUCT_ROOT_ASSET {
             continue;
         }
         ensure!(!entry.is_dir(), "APK product-root asset is not a file");
@@ -1734,11 +1734,11 @@ mod tests {
 
         for (schema_file, fixture_file) in [
             (
-                "local-delivery-evidence.schema.json",
+                "local-delivery-evidence.v1.schema.json",
                 "fixtures/evidence/local-valid.json",
             ),
             (
-                "ci-vehicle-evidence.schema.json",
+                "ci-vehicle-evidence.v1.schema.json",
                 "fixtures/evidence/ci-vehicle-valid.json",
             ),
         ] {

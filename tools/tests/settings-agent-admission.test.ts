@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { visibleAgentChecks } from "../../release/emulator-gate.ts";
 import { agentControl, parseUi } from "../emulator/installer-ui.ts";
-const xml = readFileSync(new URL("../../testdata/emulator/cycle124-settings-checkbox-admission.xml", import.meta.url), "utf8");
+const xml = readFileSync(new URL("./fixtures/emulator/cycle124-settings-checkbox-admission.xml", import.meta.url), "utf8");
 const nodes = parseUi(xml);
 const settings = { id: "settings", activation: {type: "config"}, title: { ru: "Voboost" } };
 test("actual cycle124 tab is not a checkbox agent: five OEM sibling radios stay unselected", () => {
@@ -21,7 +21,7 @@ test("ambiguous real checkbox remains rejected", () => {
   throws(() => visibleAgentChecks(nodes, [{id: "font", activation: {type: "checkbox"}, title: {ru: "Voboost"}}], "ru"), /matched 5 visible nodes/);
 });
 
-const catalog = JSON.parse(readFileSync(new URL("../../testdata/emulator/cycle124-agent-catalog.json", import.meta.url), "utf8")).agents;
+const catalog = JSON.parse(readFileSync(new URL("./fixtures/emulator/cycle124-agent-catalog.json", import.meta.url), "utf8")).agents;
 test("actual full eight-entry catalog admits only its six checkbox agents in every language", () => {
   strictEqual(catalog.length, 8);
   const checkboxes = catalog.filter((agent: any) => agent.activation?.type === "checkbox");

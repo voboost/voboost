@@ -6,36 +6,6 @@ import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 
 const root = resolve(import.meta.dirname, "../..");
-const workflow = (name: string) => readFileSync(resolve(root, `.github/workflows/beta1-${name}.yml`), "utf8");
-
-// A fresh successful main dispatch of beta1-build is the only publication source.
-// The exact bundle reopened by the final verifier feeds all three packagers; the
-// final closure and four installers are exported from that run without rebuilds.
-// Wrong source, cross-run artifacts, and test profiles fail closed. A failed build
-// must be dispatched again, not partially rerun. Signed clean-vehicle evidence and
-// provisioned publication roots are still required before any release mutation.
-// A signed channel only confirms publication if it names the admitted manifest bytes.
-test("the active build exports the verified closure and installer inputs for publication", () => {
-    const build = workflow("build");
-    const publication = workflow("publication");
-    const ingestion = workflow("evidence-ingest");
-    const verify = build.split("\n  verify-final:\n")[1]?.split("\n  package:\n")[0];
-    const matrix = build.split("\n  package:\n")[1]?.split("\n  package-aggregate:\n")[0];
-    const aggregate = build.split("\n  package-aggregate:\n")[1];
-    assert.ok(verify && matrix && aggregate, "missing active-build verification or packaging handoff jobs");
-    assert.match(verify, /artifact-ids:.*needs\.closure\.outputs\.bundle_id/u);
-    assert.ok(verify.indexOf("verify_final_closure") < verify.indexOf("name: beta1-final-signed-closure"));
-    assert.match(matrix, /artifact-ids:.*needs\.verify-final\.outputs\.bundle_id/u);
-    assert.match(matrix, /ci-package\.ts/u);
-    assert.match(aggregate, /needs: \[verify-final, package\]/u);
-    assert.match(aggregate, /name: beta1-installer-packages/u);
-    assert.match(publication, /check_build_run/u);
-    assert.doesNotMatch(publication, /\.github\/workflows\/beta1-ci\.yml/u);
-    assert.match(ingestion, /check_build_run/u);
-    for (const consumer of [verify, publication, ingestion]) {
-        assert.match(consumer, /uses: \.\/\.github\/actions\/checkout-release-contract/u);
-    }
-});
 
 function scratch(t: TestContext): string {
     mkdirSync(join(root, "build"), { recursive: true });
@@ -106,29 +76,6 @@ const commit = "a".repeat(40);
 const repository = "voboost/voboost";
 const digest = `sha256:${"b".repeat(64)}`;
 
-test("publication rejects a successful wrong workflow, commit or rerun", (t) => {
-    const metadata = join(scratch(t), "run.json");
-    const run = {
-        id: 42, status: "completed", conclusion: "success", event: "workflow_dispatch", head_branch: "main",
-        head_repository: { full_name: repository }, head_sha: commit, run_attempt: 1,
-        path: ".github/workflows/beta1-build.yml",
-    };
-    const check = (change: Record<string, unknown> = {}) => {
-        writeFileSync(metadata, JSON.stringify({ ...run, ...change }));
-        return gate('check_build_run "$@"', metadata, "42", commit, repository);
-    };
-    const accepted = check();
-    assert.equal(accepted.status, 0, accepted.stderr);
-    for (const change of [
-        { path: ".github/workflows/beta1-ci.yml" }, { path: ".github/workflows/verify.yml" },
-        { head_sha: "c".repeat(40) }, { head_branch: "test" }, { run_attempt: 2 }, { conclusion: "failure" },
-    ]) {
-        const rejected = check(change);
-        assert.equal(rejected.status, 1, JSON.stringify(change));
-        assert.match(rejected.stderr, /successful fresh beta1-build\.yml dispatch/u);
-    }
-});
-
 test("closure and installers must come from one run even with matching artifact names and digests", (t) => {
     const directory = scratch(t);
     const closure = join(directory, "closure.json");
@@ -157,14 +104,19 @@ test("a machine receipt does not admit test profile bytes", (t) => {
     const definition = "b".repeat(64);
     const certificate = "c".repeat(64);
     const shape = {
-        schemaVersion: 1, kind: "source-build", profile: "machine", sourceMode: "exact-source", agentSet: "release",
+        schemaVersion: 2, kind: "source-build", profile: "machine", sourceMode: "exact-source", agentSet: "release",
         release: "1.0.0-beta1", sources: [{ name: "product", head: commit, clean: true }],
         definitionSha256: definition, androidCertificateSha256: certificate,
     };
-    writeFileSync(receipt, JSON.stringify({ ...shape, profile: "emulator" }));
-    const rejectedReceipt = gate('check_build_receipt "$@"', receipt, commit, definition, certificate);
-    assert.equal(rejectedReceipt.status, 1, rejectedReceipt.stderr);
-    assert.match(rejectedReceipt.stderr, /machine\/release build receipt/u);
+    for (const mutation of [
+        { profile: "emulator" }, { schemaVersion: 1 }, { definitionSha256: "d".repeat(64) },
+        { sources: [...shape.sources, { name: "agents", head: commit, clean: true }] },
+    ]) {
+        writeFileSync(receipt, JSON.stringify({ ...shape, ...mutation }));
+        const rejectedReceipt = gate('check_build_receipt "$@"', receipt, commit, definition, certificate);
+        assert.equal(rejectedReceipt.status, 1, rejectedReceipt.stderr);
+        assert.match(rejectedReceipt.stderr, /machine\/release build receipt/u);
+    }
     writeFileSync(receipt, JSON.stringify(shape));
     writeFileSync(join(directory, "voboost.json"), JSON.stringify({ releaseIdentity: "1.0.0-beta1" }));
     for (const program of ["daemon", "inject", "install", "restore", "uninstall"]) {

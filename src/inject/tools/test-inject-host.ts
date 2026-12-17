@@ -1,0 +1,118 @@
+import { checkedTest } from "../../../tools/checked-libtest.ts";
+import { ROOT, layers } from "./lib.ts";
+
+// libtest exits successfully even if a filter selected nothing. Match the
+// completed cases per binary, not the aggregate workspace exit status.
+const ipc = ["policy_peer_before_transfer", "policy_reply_requires_current_session_and_request",
+    "typed_request_uses_the_same_wire_contract_and_owner_reply",
+    "complete_frame_and_truncation_use_actual_socket_pairs", "empty_oversized_and_stalled_frames_fail_closed",
+    "connection_uses_fixed_unix_path_and_rejects_expired_deadline",
+    "typed_request_rejects_invalid_commands_and_oversized_encoding_before_send"];
+const suites = [
+    { name: "voboost-contract", cases: [
+        "status::tests::verify_descriptor_checks_chunk_boundaries_and_declared_length",
+    ] },
+    { name: "voboost-inject", ignored: true, cases: [
+        "management::tests::persistent_projection_real_io_to_production_consumer",
+    ] },
+    { name: "voboost-daemon", cases: [
+        "server::desired::tests::different_live_origins_linearize_at_owner_admission_without_client_time",
+        "server::desired::tests::exact_replay_preserves_revision_and_conflicting_payload_never_writes",
+        "server::desired::tests::enum_saved_receipt_matches_disk_and_conflicting_replay_never_persists",
+        "server::desired::tests::failed_off_write_revokes_before_persistence_and_replay_cannot_restore_on",
+        "server::desired::tests::failed_validation_never_changes_any_field_or_revision",
+        "server::desired::tests::owner_restart_retains_field_order_and_lost_ack_replay",
+        "server::desired::tests::replayed_on_after_uncertain_rename_requires_another_successful_durability_barrier",
+        "server::desired::tests::same_origin_late_request_never_rearms_a_newer_off",
+        "server::desired::tests::unsupported_off_and_option_remain_desired_without_catalog_authority",
+        "server::intent::tests::retired_prepare_and_finish_never_write_or_return_saved_receipts",
+        "server::withdrawal_tests::saved_off_revokes_native_admission_before_ui_cleanup",
+        "server::tests::startup_save_during_product_operation_preserves_current_boot_and_stamps_next_boot",
+        ...ipc.map((id) => `io::tests::${id}`), "peer::policy_peer_credentials",
+        "peer::cache::tests::role_verifications_are_independent_and_failed_signatures_are_not_cached",
+        "peer::cache::tests::changed_proc_target_is_rejected_even_with_a_warm_cache",
+        "peer::policy_real_peer_before_transfer",
+        "peer::cache::tests::policy_current_image_required_before_owner_write",
+        "peer::cache::tests::mutation_during_signature_check_is_rejected_and_not_cached",
+        "server::commands::tests::current_vehicle_observation_requires_the_live_registered_endpoint_and_fresh_clock",
+        "native::clock::tests::suspend_age_and_clock_regression_never_preserve_old_observation_freshness",
+        "native::inputs::tests::policy_sqlite_exact_imports_and_cleanup",
+        "native::inputs::tests::policy_sqlite_readonly_limits_timeout_and_close",
+        "native::inputs::tests::read_only_snapshot_probes_schema_and_retains_distinct_missing_keys",
+        "native::inputs::tests::read_only_snapshot_rejects_wrong_schema_duplicate_and_null_values",
+        "native::inputs::tests::wal_read_observes_committed_rows_without_checkpoint_or_database_write",
+        "native::inputs::tests::same_path_database_replacement_cannot_keep_the_old_inode_authority",
+        ...(process.platform === "linux" ? ["native::can::simulated::policy_passive_receiver"] : []),
+        "native::can::tests::passive_device_probe_rejects_missing_regular_and_redirected_nodes",
+        "native::can::policy_can_requires_device_before_subscription",
+        "native::can::tests::only_kernel_group_one_exact_frames_are_accepted",
+    ] },
+    { name: "voboost-inject", cases: [
+        "agent_events::tests::ordinary_checkbox_saves_and_reports_the_owner_revision",
+        "agent_events::tests::enum_replay_preserves_exact_saved_receipt_and_conflict_emits_nothing",
+        "agent_events::tests::malformed_or_unowned_desired_events_never_reach_the_owner",
+        "agent_events::i18n_resource_events::tests::all_seven_current_receipts_are_independent_and_missing_owner_stays_absent",
+        "agent_events::i18n_resource_events::tests::all_seven_readbacks_require_each_owner_ticket_and_observation",
+        "agent_events::i18n_resource_events::tests::seven_owner_batches_require_current_complete_unique_results",
+        "management::tests::installed_management_exits_before_singleton_or_log_initialization",
+        "management::tests::installed_management_dispatch_is_available_while_resident_holds_lock",
+        "owned_intent::tests::crash_recovery_does_not_replay_before_or_after_saved_publication",
+        "owned_intent::tests::owner_order_survives_cache_loss_and_rejects_old_same_origin_on",
+        ...ipc.map((id) => `owner_io::tests::${id}`), "injector::policy_internal_helper_command",
+        "injector::policy_helper_image_authority",
+        "injector::tests::helper_parent_accepts_oem_eof_or_single_nul_but_never_extra_arguments",
+        "canonical_log::launcher_observation_socket_refuses_foreign_peer_and_bad_nonce",
+        ...(process.platform === "linux" ? [
+            "launcher_page::tests::socket_observation_returns_receipt_and_enforces_busy_replay_and_deadline",
+        ] : []),
+        "install_acceptance::tests::fixed_socket_transport_connects_and_rejects_missing_and_oversized_paths",
+        "test_owner_peer::policy_peer_credentials",
+        "test_owner_peer::policy_real_peer_before_transfer",
+        "test_owner_peer::cache::tests::policy_current_image_required_before_owner_write",
+        "owner_client::tests::real_socket_exchange_binds_session_request_and_scalar",
+        "owner_client::tests::session_change_and_lost_mutation_reply_never_replay",
+        "owner_client::tests::readiness_retries_only_transient_reads_and_never_authentication_rejection",
+        "injector::tests::bootstrap_writer_duplicate_is_cloexec",
+        "cluster_control::tests::policy_outgoing_descriptor_identity",
+        "cluster_control::tests::receipt_reports_writable_and_unlinked_descriptors_separately",
+        "cluster_control::tests::courier_copy_is_readonly_unlinked_and_independent",
+        "cluster_control::uninstall_finalize::tests::established_qconn_read_eof_keeps_uninstall_recoverable",
+        "cluster_control::uninstall_finalize::tests::established_qconn_upload_and_launcher_disconnects_remain_recoverable",
+        "cluster_transport::tests::policy_upload_checks_bounds_before_dial",
+        "cluster_transport::tests::policy_shutdown_lost_ack_is_not_success",
+        "cluster_transport::tests::policy_qconn_fixed_shutdown",
+        "cluster_transport::tests::policy_qconn_endpoint_and_deadlines",
+        "cluster_transport::tests::policy_qconn_io_limits",
+        "native_commands::tests::only_current_can_service_residents_may_use_the_command_lane",
+        "native_commands::tests::offered_commands_never_grant_retired_endpoint_reporting_authority",
+    ] },
+    { name: "voboost-shared", cases: [
+        "secure_fs::tests::descriptor_copy_bounds_reads_and_heap_independently_of_payload_size",
+        "fixed_process::tests::policy_private_java_owner_selects_exact_child",
+        "fixed_process::tests::observation_labels_never_include_arguments_or_unknown_programs",
+        "fixed_process::tests::observation_ring_retains_latest_and_busy_enqueue_or_snapshot_never_waits",
+        "fixed_process::tests::output_and_wait_are_bounded",
+        "fixed_process::restricted_child_tests::successful_child_setup_executes_without_touching_parent",
+        "fixed_process::restricted_child_tests::failed_child_setup_never_executes_and_does_not_touch_parent",
+        "pw_transport_process::actor::policy_paired_config_binds_both_pins_and_blob",
+        "pw_transport_process::actor::policy_courier_authority_and_slot",
+        "pw_transport_process::tests::admits_only_exact_readonly_inode",
+        "child_privileges::tests::every_failed_step_prevents_following_steps",
+    ] },
+    { name: "voboost-qconn", cases: [
+        "tests::exact_service_open_and_launch_requests", "tests::launch_receipt_rejects_output_over_limit",
+        "tests::launch_receipt_preserves_fragmented_binary_until_eof",
+        "tests::direct_launcher_rejects_bad_nopty_acknowledgement_and_prompt_before_start",
+        "tests::finite_launches_reject_read_errors_after_output_without_disclosing_it",
+        "tests::absence_probe_accepts_only_framed_remote_enoent",
+        "tests::rejects_partial_write_and_malformed_reads", "tests::absence_probe_never_turns_transport_failure_into_absence",
+    ] },
+];
+
+if (process.platform !== "linux") console.log("Inject host: Linux CAN syscall simulation, SO_PEERCRED and launcher procfs round trip NOT RUN");
+
+layers("Inject host", suites.map(({ name, cases: ids, ignored }) => ({ name: name + (ignored ? " --ignored" : ""), check() {
+    const target = name === "voboost-daemon" || name === "voboost-inject" ? ["-p", "voboost-daemon", "--bin", name] : ["-p", name, "--lib"];
+    checkedTest(["test", "--release", "--offline", "--locked", ...target,
+        "--", "--exact", ...(ignored ? ["--ignored"] : []), "--format", "pretty", "--color", "never", ...ids], ids, false, ROOT);
+} })));

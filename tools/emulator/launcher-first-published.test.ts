@@ -6,7 +6,7 @@ import { launcherLifetime } from "./launcher-lifetime.ts";
 import { launcherFirstPublished } from "./launcher-first-published.ts";
 import { CacheEvidenceUnavailable } from "./launcher-cache.ts";
 import { logArchive } from "../tests/installer-log-fixture.ts";
-const original = JSON.parse(readFileSync(new URL("../../testdata/emulator/cycle125-launcher-cache-envelope.json", import.meta.url), "utf8"));
+const original = JSON.parse(readFileSync(new URL("../tests/fixtures/emulator/cycle125-launcher-cache-envelope.json", import.meta.url), "utf8"));
 const identity = {serial:"emulator-5566",version:"1.0.0-beta1",manifestSha256:"a".repeat(64)};
 
 function fixture(mutate: (records:any[])=>void = ()=>{}) {
@@ -44,7 +44,24 @@ test("noncanonical timing and prep after first published rejected",()=>{for(cons
 test("ambiguous package event makes latency unavailable without inventing SLA or failing ready binding",()=>{const f=fixture(records=>records.splice(2,0,structuredClone(records[1])));const result=run(f);assert.equal(result.surfaces[0].packageEventToEmittedMs,null);assert.match(result.surfaces[0].latencyStatus,/unavailable/);});
 test("missing package event makes latency unavailable while both first published items remain proven",()=>{const result=run(fixture(records=>records.splice(1,1)));assert.equal(result.surfaces[1].packageEventToBoundMs,null);});
 test("first generation can differ by surface but each must match its own earliest prepared draw",()=>{const f=fixture(records=>{for(const event of ["icon.first-emitted","item.first-bind","icon.prepared-draw"])edit(records,event,1,row=>row.fields.generation=3);});assert.deepEqual(run(f).surfaces.map(row=>row.generation),[2,3]);});
-test("case12 owns absent-to-install and case18 cannot replace initial published proof with later scan; launcher inventory remains six",()=>{const source=readFileSync(new URL('../../release/emulator-gate.ts',import.meta.url),'utf8');assert.match(source,/const installCacheBaseline = await observations\(\);/);assert.match(source,/firstPublishedFixture = launcherFirstPublished/);assert.match(source,/first published fixture ownership missing/);assert.match(source,/original first-published installed-fixture proof missing; later catalog scan cannot replace it/);const required=source.match(/const required = scenario === "launcher" \? \[([^\n]+)\] : scenario === "vehicle"/)![1];assert.equal((required.match(/launcher-visible-page-order-after-reboot|launcher-semantic-surfaces-lifetime|launcher-two-screen-disk-cache-after-reboot|launcher-theme-cache-roundtrip|fresh-package-classification|owned-fixture-cleanup/g)||[]).length,6);});
+import { beginLauncherClassification, requirePublishedOwnership, regressionSummary } from '../../release/emulator-gate.ts';
+test("case12 ownership and original publication precede case18 classification",async()=>{
+  requirePublishedOwnership(true,"fixture-absent\n","Success\n");
+  for(const args of [[false,"fixture-absent\n","Success"],[true,"fixture-present\n","Success"],[true,"fixture-absent\n","Failure"]] as const)
+    assert.throws(()=>requirePublishedOwnership(...args),/ownership missing/);
+  const calls:any[]=[];
+  const io={firstPublishedFixture:run(fixture()),firstPublishedFixtureArtifact:"first.json",evidence:{fixtureCleanup:{owned:true}},
+    observations:async()=>{calls.push("observe");return "baseline";},saveBaseline:value=>calls.push(value),toggle:async(...args)=>calls.push(args)};
+  for(const change of [{firstPublishedFixture:null},{firstPublishedFixtureArtifact:null},{firstPublishedFixture:{packageName:"foreign"}},{evidence:{fixtureCleanup:{owned:false}}}])
+    await assert.rejects(beginLauncherClassification({...io,...change}),/later catalog scan cannot replace/);
+  assert.deepEqual(calls,[]);
+  await beginLauncherClassification(io);
+  assert.deepEqual(calls,["observe","baseline",["launcher-apps",false],["launcher-apps",true]]);
+  const summary=regressionSummary({cases:[],boots:[],imageCapture:"deferred",regressionScenario:"launcher"},"launcher");
+  assert.deepEqual(summary.requiredCheckIds,["12:launcher-visible-page-order-after-reboot","12:launcher-semantic-surfaces-lifetime",
+    "12:launcher-two-screen-disk-cache-after-reboot","12:launcher-theme-cache-roundtrip","18:fresh-package-classification",
+    "18:owned-fixture-cleanup","18:fixture-oem-grid-retained"]);
+});
 
 test("a later-generation emitted marker cannot replace or duplicate the first published witness",()=>{const f=fixture(records=>{const record=structuredClone(records.find(r=>r.message.includes('icon.first-emitted')));const value=JSON.parse(record.message.slice(8));value.fields.generation=3;record.message="VOBDBG1 "+JSON.stringify(value);records.push(record);});assert.throws(()=>run(f),/duplicate/);});
 

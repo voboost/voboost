@@ -258,8 +258,38 @@ test("intermediate install and cache-recovery boots use the existing SDK primary
     assert.equal(bootPrimaryHomeProof(true,kind,true),false);
   }
   for(const kind of ["functional","preparation-uninstall","settings-uninstall","installer-0","installer-bad"])assert.equal(bootPrimaryHomeProof(true,kind,false),false);
-  const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
-  const block=source.slice(source.indexOf("const nativeHome = bootPrimaryHomeProof"),source.indexOf("if (kind === \"installer-1\")",source.indexOf("const nativeHome = bootPrimaryHomeProof")));
-  assert(block.includes("primaryHomeCaptureBoot(nativeCaptureAction(evidence, captureAction), post.boot)"));
-  assert(block.includes("before: beforeHome!"));assert(block.includes("after: await home()"));
+});
+
+import { captureFixture } from "./native-capture-fixture.ts";
+import { createBootCheck } from "../../release/emulator-gate.ts";
+test("installer HOME proof correlates two actual status reads around a validated retained capture", async t => {
+  const fs = await import("node:fs");
+  fs.mkdirSync("build/unit-fixtures", {recursive:true});
+  const output = fs.mkdtempSync(fs.realpathSync("build/unit-fixtures") + "/home-");
+  t.after(() => fs.rmSync(output, { recursive:true }));
+  const { evidence, action, boot, sessionId, alias } = captureFixture(output);
+  const serial = "emulator-5554";
+  Object.assign(evidence.runtime, { serial });
+  Object.assign(evidence, { actions: [], boots: [] });
+  const observe = async () => ({ boot, bootCompleted:true, rebootCount:1, actionId:1, finishedMonotonicNs:"1" });
+  const native = {
+    waitAndroid: async () => { evidence.actions.push({id:3}); },
+    call: async (nativeOperation: string) => {
+      evidence.actions.push({id: evidence.actions.length + 3, nativeOperation});
+      return { session_id:sessionId, ok:true, stopped:false, android_pid:123, deliveries:{android:{serial, pid:123,
+        quickboot:{mode:"restored"}, external_reboot:{boot_id:boot}, guest_acknowledged:true,
+        home:{status:"visible_on_primary",component:"com.qinggan.app.launcher/com.qinggan.app.launcher.activity.MainActivity",display_id:0},
+        displays:{status:"both_guest_displays_ready"} }} };
+    },
+  };
+  const check = createBootCheck({ state:{runtime:evidence.runtime,serial,language:"en",caseNumber:1}, evidence,
+    native, nativeConfig:{session:{id:sessionId}}, frozen:{package:"kit"}, c:{voyemuProfile:"free-09"}, deferred:false,
+    ownership:async()=>{}, bootObservation:observe, nativeBootObservation:observe, bootTransitions:{arm:()=>{}},
+    persist:()=>{}, monitorLive:()=>{}, bootTiming:()=>{},
+    screenshot:async()=>{ evidence.actions.push({...action,id:5}); return alias; },
+  } as any);
+  const row = await check("installer-1", "prior");
+  assert.equal(row.status,"passed",row.reason);
+  assert.deepEqual(row.homeProof,{before:4,capture:5,after:6});
+  assert.deepEqual(row.actions,[3,4,5,6]);
 });

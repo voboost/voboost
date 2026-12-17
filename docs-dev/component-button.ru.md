@@ -4,12 +4,12 @@
 
 [English](component-button.md) | **Русский**
 
+Для одного действия используйте `Button`. Если у нескольких кнопок общее выбранное значение, см. [Buttons](component-buttons.ru.md).
+
 ## Архитектура
 
-- **[Button.java](../../voboost-components/src/main/java/ru/voboost/components/button/Button.java)** — Java-контейнер (LinearLayout): layout, состояние; делегирует рендеринг на canvas и обработку касаний package-private [ButtonPrimitive.java](../../voboost-components/src/main/java/ru/voboost/components/button/ButtonPrimitive.java)
-- **[Button.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/button/Button.compose.kt)** — Kotlin-обёртка для Compose: лёгкая интеграция через AndroidView
-
-Вся логика — в Java. Kotlin-обёртка только мостит к Compose.
+- **[Button.java](../../voboost-components/src/main/java/ru/voboost/components/button/Button.java)** — контейнер `LinearLayout` отвечает за размещение и состояние. Отрисовку на `Canvas` и касания обрабатывает внутренний класс [ButtonPrimitive.java](../../voboost-components/src/main/java/ru/voboost/components/button/ButtonPrimitive.java)
+- **[Button.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/button/Button.compose.kt)** — Kotlin-обёртка для Compose: связь через `AndroidView`
 
 ## Использование
 
@@ -32,7 +32,7 @@ parentLayout.addView(button);
 
 ### Kotlin (рекомендуется — DSL)
 
-Расширения с receiver-lambda, определённые в `Section.kt`, оборачивают Java Builder, поэтому Kotlin-вызывающему коду не нужно писать `.create()`/`.build()`. Лямбда выполняется на `Button.Builder`, поэтому необязательные свойства задаются как вызовы методов Builder (`description(map)`, `margin(l, t, r, b)`, `onClick { }`).
+Расширение из `Section.kt` само вызывает `create()` и `build()`. В лямбде задайте параметры `Button.Builder`.
 
 ```kotlin
 section.addButton(Theme.FREE_DARK, Language.EN, "Подтвердить", ButtonStyle.PRIMARY) {
@@ -113,7 +113,7 @@ boolean isEnabled()
 void setOnClickListener(android.view.View.OnClickListener listener)
 ```
 
-Локализованные setters и соответствующие методы Builder сохраняют неизменяемый снимок в порядке вставки. Разрешение использует точный язык, затем первое ненулевое сохранённое значение, затем `""`; последующее изменение исходной Map не меняет отрисованный текст.
+Методы компонента и `Builder` сохраняют копию переводов в порядке добавления. Сначала берётся текст нужного языка, затем первое значение, отличное от `null`, затем пустая строка. Изменения исходного словаря не меняют подпись.
 
 ### Обёртка для Compose
 
@@ -138,11 +138,11 @@ fun Button(
 )
 ```
 
-Nullable-параметры — управляемые значения: non-null применяет значение, а последующий `null` сбрасывает соответствующее нативное состояние того же экземпляра `Button`. `title = null` и `descriptionAbove = null` скрывают соответствующие тексты; `description = null` скрывает описание; `language = null` вызывает `resetLanguage()` (текст приводится к языку «en»); когда все четыре параметра padding равны `null`, вызывается `resetPadding()`, и каждая сторона возвращается к значению по умолчанию (`38px` по горизонтали, `0` по вертикали) вместо записи нулей. `boldText` применяется безусловно (по умолчанию `false`). `onViewCreated` — одноразовый хук создания, он не вызывается повторно при рекомпозиции.
+При передаче `null` вместо подписи она скрывается на той же кнопке. `language = null` возвращает язык по умолчанию (`en`). Если все четыре внутренних отступа равны `null`, `resetPadding()` восстанавливает по 38 пикселей слева и справа и нулевые отступы по вертикали. Если задать хотя бы одну сторону, **остальные незаданные отступы станут нулевыми**. Например, один `paddingTop = 10` убирает и горизонтальные отступы. `boldText` применяется при каждом обновлении, по умолчанию это `false`. При нажатии вызывается последняя версия `onClick`. `onViewCreated` срабатывает не более одного раза при создании, но не при повторной композиции.
 
 ## Builder API
 
-Текучий (fluent) builder для построения полностью настроенной `Button` одним вызовом (Button.java:340-480). Это точка входа для Java; в Kotlin предпочтительнее [DSL-расширение](#kotlin-рекомендуется--dsl) выше, которое оборачивает этот Builder.
+В Java укажите параметры цепочкой вызовов и завершите её методом `build()`. В Kotlin тот же класс использует [расширение DSL](#kotlin-рекомендуется--dsl).
 
 Точка входа:
 
@@ -164,7 +164,7 @@ Button button = Button.create(context, Theme.FREE_DARK, Language.EN, "Подтв
         .build();
 ```
 
-Методы builder (все возвращают `Builder`):
+Методы настройки возвращают `Builder`, а `build()` — саму кнопку.
 
 | Метод | Описание |
 |--------|-------------|
@@ -173,7 +173,7 @@ Button button = Button.create(context, Theme.FREE_DARK, Language.EN, "Подтв
 | `description(Map<String,String>)` | Необязательное описание справа |
 | `marginLeft(int)` / `marginRight(int)` / `marginTop(int)` / `marginBottom(int)` | Индивидуальные отступы |
 | `margin(int left, int top, int right, int bottom)` | Все четыре отступа |
-| `padding(int left, int top, int right, int bottom)` | Padding в px (переопределяет 38px по умолчанию) |
+| `padding(int left, int top, int right, int bottom)` | Внутренние отступы в пикселях вместо стандартных |
 | `boldText(boolean)` | Жирный текст кнопки |
 | `onClick(View.OnClickListener)` | Слушатель нажатий |
 | `build()` | Возвращает настроенную `Button` |
@@ -200,11 +200,11 @@ Button button = Button.create(context, Theme.FREE_DARK, Language.EN, "Подтв
 
 - **Обычное** — внешний вид по умолчанию
 - **Нажатое** — мгновенная смена цвета при касании
-- **Отключённое** — пониженная непрозрачность (фон с alpha 25%)
+- **Отключённое** — у `PRIMARY` непрозрачность фона около 25%, а у `SECONDARY` для каждой темы задан отдельный цвет
 
 ## Ввод
 
-Областью нажатия является только примитив в форме таблетки; заголовок и оба описания не вызывают слушатель. Нажатие на примитив передаёт в слушатель публичный `Button` как `View`, а `performClick()` использует стандартные listener и clickable-поведение `View`. Отменённый жест и отключённая кнопка слушатель не вызывают.
+На касание реагирует только сама кнопка, а не заголовок или описание. Обработчик получает внешний `Button` как `View`. Метод `performClick()` использует стандартную обработку нажатия `View`. При отмене жеста или отключённой кнопке обработчик не вызывается.
 
 ## Размеры
 
@@ -214,10 +214,10 @@ Button button = Button.create(context, Theme.FREE_DARK, Language.EN, "Подтв
 |----------|-------|
 | Высота | 70px |
 | Радиус скругления | 35px (форма таблетки) |
-| Размер текста | 28px |
-| Горизонтальный padding | 38px |
+| Размер текста | Обычный — 28 пикселей, искусственно утолщённый — 27 со смещением вниз на 2 пикселя |
+| Внутренний отступ слева и справа | 38 пикселей |
 
-Ширина вычисляется из текста + padding (`onMeasure`); минимальной ширины нет.
+При измерении `onMeasure` к ширине текста добавляются внутренние отступы. Минимальная ширина не задана.
 
 ## Структура файлов
 

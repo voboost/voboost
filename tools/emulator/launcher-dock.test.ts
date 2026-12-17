@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InstallerUi, launcherDock, parseUi } from "./installer-ui.ts";
 
-const xml = readFileSync(new URL("../../testdata/emulator/cycle90-launcher-dock.xml", import.meta.url), "utf8");
+const xml = readFileSync(new URL("../tests/fixtures/emulator/cycle90-launcher-dock.xml", import.meta.url), "utf8");
 
 test("recorded OEM dock is certified against its focused primary launcher in the same capture", () => {
   const nodes = parseUi(xml), dock = launcherDock(nodes);

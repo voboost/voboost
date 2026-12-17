@@ -26,11 +26,11 @@ public final class LogPipelineSelection {
             "captured_choice_lost_saved_ack_is_durable_idempotent_and_has_no_auxiliary_wal");
 
     public static Path nativeRegistry(Path productRoot) throws IOException {
-        Path registry = productRoot.resolve("../voboost-agents/build/native/registry.rs").normalize();
+        Path registry = productRoot.resolve("src/agents/build/native/registry.rs").normalize();
         if (!registry.isAbsolute() || !Files.isRegularFile(registry, LinkOption.NOFOLLOW_LINKS)
                 || Files.size(registry) == 0) {
             throw new IOException("BLOCKED: generated native registry required; "
-                    + "run voboost-agents ./gradlew generateNativeRegistry with its existing toolchain/cache");
+                    + "run src/agents ./gradlew generateNativeRegistry with its existing toolchain/cache");
         }
         return registry;
     }

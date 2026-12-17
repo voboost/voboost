@@ -33,7 +33,7 @@ test("resident status rejects +1 document, truncation and boot changes while boo
   assert.throws(() => parseBootObservation(`bootCompleted=1\nbootId=${boot}\nenforcing=Enforcing\noperation:\n${"x".repeat(16385)}`));
 });
 test("actual beta1 max serializer fixture fits every resident consumer with finite release inventory", () => {
-  const root = process.env.VOBOOST_INJECT_CONTRACT_ROOT || new URL("../../../voboost-inject/", import.meta.url).pathname;
+  const root = new URL("../../src/inject/", import.meta.url).pathname;
   const budget = JSON.parse(readFileSync(`${root}/daemon/tests/fixtures/current-endpoint197-beta1-budget.json`, "utf8"));
   assert.equal(budget.residentReadCapBytes, RESIDENT_STATUS_BYTES);
   
@@ -57,7 +57,7 @@ test("actual beta1 max serializer fixture fits every resident consumer with fini
   const identities = rows => rows.map(row => `${row.id}:${row.process}`).sort();
   assert.equal(resident.injections.length,budget.observedResidentRows);
   assert.deepEqual(identities(resident.injections), identities(expected));
-  const agentsRoot = process.env.VOBOOST_AGENTS_ROOT || new URL("../../../voboost-agents/", import.meta.url).pathname;
+  const agentsRoot = new URL("../../src/agents/", import.meta.url).pathname;
   // Mirror the Gradle producer inventory: javaAgentMetadata (src/main/java) + qnxAgentMetadata (src/main/cpp/agents).
   // A QNX-only agent keeps its *Agent.json beside the native module and has no Java sources.
   const metadata = ["src/main/java", "src/main/cpp/agents"].flatMap(directory => readdirSync(join(agentsRoot, directory), {recursive:true}).filter(name => /(?:Agent|Executor)\.json$/.test(String(name))).map(name => JSON.parse(readFileSync(join(agentsRoot, directory, String(name)), "utf8")))).filter(entry => entry.status === "stable" || entry.kind === "executor");
@@ -78,7 +78,7 @@ test("actual beta1 max serializer fixture fits every resident consumer with fini
 });
 
 test("reviewed current catalog inventory admits rebuilt payload hashes and rejects target growth",()=>{
- const root=process.env.VOBOOST_INJECT_CONTRACT_ROOT || new URL("../../../voboost-inject/",import.meta.url).pathname;
+ const root=new URL("../../src/inject/",import.meta.url).pathname;
  const reviewed=JSON.parse(readFileSync(root+"/daemon/tests/fixtures/current-endpoint197-beta1-catalog.json","utf8"));
  const rebuilt=structuredClone(reviewed);
  for(const agent of rebuilt.agents) for(const target of agent.targets) {target.sha256="a".repeat(64);target.size+=4;}

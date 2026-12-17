@@ -4,7 +4,7 @@
 
 **English** | [Русский](component-font.ru.md)
 
-Provides the project typeface for all components.
+The `Font` utility loads the Android component library’s typefaces. It does not modify stock system fonts. See [Cyrillic on the cluster](cluster-font-runtime.md) separately.
 
 ## Architecture
 
@@ -65,10 +65,4 @@ All public methods in Font are **thread-safe**:
 - `getBold()` — synchronized, caches bold font variants (ASCII/Unicode)
 - `clearCache()` — synchronized, resets all cached instances (regular, bold ASCII/Unicode)
 
-The component uses static cached Typeface instances that are loaded once and reused.
-All cache access is synchronized to prevent race conditions in multi-threaded environments.
-
-In automotive UI systems, Font is typically called from the main UI thread only,
-but the implementation ensures thread-safety for any usage pattern.
-- **Null handling** — `getBold(context, null)` returns ASCII bold font (same as empty string)
-- **Thread-safe** — all public methods are synchronized
+For null or empty text, `getBold` selects the ASCII variant. Selecting the Unicode file for non-ASCII text does not guarantee it contains every required glyph.

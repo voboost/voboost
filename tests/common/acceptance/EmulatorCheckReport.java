@@ -107,7 +107,7 @@ public final class EmulatorCheckReport {
             }
             coverage.addProperty(agent, status);
         }
-        boolean passed = selected.stream().allMatch(test -> "passed".equals(outcome(test, outcomes)))
+        boolean passed = !selected.isEmpty() && selected.stream().allMatch(test -> "passed".equals(outcome(test, outcomes)))
                 && (!full || coverage.entrySet().stream()
                         .allMatch(entry -> "passed".equals(entry.getValue().getAsString()))
                     && functions.entrySet().stream()

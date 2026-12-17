@@ -6,7 +6,7 @@
   "additionalProperties": false,
   "required": ["schemaVersion", "releaseIdentity", "producer", "product", "sources", "artifactSet", "artifactSetSha256", "localBuild", "vehicle", "uninstall", "cleanState"],
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "const": 2 },
     "releaseIdentity": { "const": "1.0.0-beta1" },
     "producer": { "$ref": "#/$defs/producer" },
     "product": { "$ref": "#/$defs/product" },
@@ -37,10 +37,6 @@
         "artifactName": { "const": "beta1-local-delivery-evidence" }
       }
     },
-    "source": {
-      "type": "object", "additionalProperties": false, "required": ["commit", "tree"],
-      "properties": { "commit": { "$ref": "#/$defs/sha1" }, "tree": { "$ref": "#/$defs/sha1" } }
-    },
     "product": {
       "type": "object", "additionalProperties": false,
       "required": ["commit", "tree", "workflowBlobSha", "sourceDefinitionSha256", "trustDocumentSha256"],
@@ -52,11 +48,24 @@
     },
     "sources": {
       "type": "object", "additionalProperties": false,
-      "required": ["app", "agents", "inject", "installer", "logo"],
+      "required": ["app", "agents", "inject", "installer"],
       "properties": {
-        "app": { "$ref": "#/$defs/source" }, "agents": { "$ref": "#/$defs/source" },
-        "inject": { "$ref": "#/$defs/source" }, "installer": { "$ref": "#/$defs/source" },
-        "license": { "$ref": "#/$defs/source" }, "logo": { "$ref": "#/$defs/source" }
+        "app": {
+          "type": "object", "additionalProperties": false, "required": ["path", "tree"],
+          "properties": { "path": { "const": "src/app" }, "tree": { "$ref": "#/$defs/sha1" } }
+        },
+        "agents": {
+          "type": "object", "additionalProperties": false, "required": ["path", "tree"],
+          "properties": { "path": { "const": "src/agents" }, "tree": { "$ref": "#/$defs/sha1" } }
+        },
+        "inject": {
+          "type": "object", "additionalProperties": false, "required": ["path", "tree"],
+          "properties": { "path": { "const": "src/inject" }, "tree": { "$ref": "#/$defs/sha1" } }
+        },
+        "installer": {
+          "type": "object", "additionalProperties": false, "required": ["path", "tree"],
+          "properties": { "path": { "const": "src/installer" }, "tree": { "$ref": "#/$defs/sha1" } }
+        }
       }
     },
     "artifactSet": {
@@ -69,7 +78,7 @@
     "artifact": {
       "type": "object", "additionalProperties": false, "required": ["component", "file", "size", "sha256"],
       "properties": {
-        "component": { "enum": ["product", "app", "agents", "inject", "installer", "license", "logo"] },
+        "component": { "enum": ["product", "app", "agents", "inject", "installer"] },
         "file": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
         "size": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "sha256": { "$ref": "#/$defs/sha256" }

@@ -162,7 +162,7 @@ public final class CandidateRoute {
     private static Stage stage(Path root, Path work, String runId, String task, Map<String, String> options,
             boolean offline, String tests) throws Exception {
         Path directory = RunFiles.directory(work.resolve(task));
-        List<String> command = new ArrayList<>(List.of(root.resolve("gradlew").toString(), task, "--rerun-tasks", "--console=plain"));
+        List<String> command = new ArrayList<>(List.of(root.resolve("tests/gradlew").toString(), "-p", "tests", task, "--rerun-tasks", "--console=plain"));
         if (offline) command.add("--offline");
         boolean emulator = task.equals(EMULATOR);
         boolean full = tests == null && "all".equals(options.getOrDefault("suite", "all"));
@@ -179,7 +179,7 @@ public final class CandidateRoute {
         HostProcess.Result process = HostProcess.runAt(root, log, command, 3600000, environment);
         if (emulator) return emulatorStage(directory, log, process.exit(), options, runId, full);
         int testCount = 0, failures = 0, errors = 0, skipped = 0;
-        Path xml = root.resolve("build/test-results/" + task);
+        Path xml = root.resolve("tests/build/test-results/" + task);
         if (Files.isDirectory(xml)) {
             try (var entries = Files.list(xml)) {
                 for (Path file : entries.filter(path -> path.getFileName().toString().matches("TEST-.*\\.xml")).toList()) {
@@ -196,12 +196,12 @@ public final class CandidateRoute {
         boolean components = true; JsonArray componentProblems = new JsonArray();
         if (task.equals("unitTest")) {
             for (String name : COMPONENTS) {
-                Path file = root.resolve("build/reports/unit-components/" + name + ".json");
+                Path file = root.resolve("tests/build/reports/unit-components/" + name + ".json");
                 if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) { components = false; continue; }
                 JsonObject current = RunFiles.read(file);
                 Path retained = RunFiles.directory(directory.resolve("components"));
                 RunFiles.write(retained.resolve(name + ".json"), current);
-                Path raw = root.resolve("build/reports/unit-components/" + name + ".log");
+                Path raw = root.resolve("tests/build/reports/unit-components/" + name + ".log");
                 if (Files.isRegularFile(raw, LinkOption.NOFOLLOW_LINKS)) Files.copy(raw, retained.resolve(name + ".log"));
                 boolean passed = current.has("runId") && runId.equals(current.get("runId").getAsString()) && "PASS".equals(current.get("status").getAsString());
                 components &= passed;

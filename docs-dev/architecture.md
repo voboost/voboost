@@ -2,21 +2,21 @@
 
 **English** | [Русский](architecture.ru.md)
 
-Voboost is assembled from independent source repositories and released only as one product. The root `voboost` repository owns Product SemVer, `voboost.json`, `channel.json`, release definitions, publication coordination, and the user/developer documentation.
+Voboost builds and ships from one repository. Root tooling owns Product SemVer, `voboost.json`, `channel.json`, release policy and publication.
 
 ## Runtime responsibilities
 
 | Component | Owns | Does not own |
 | --- | --- | --- |
-| `voboost-app` | unprivileged OTA download, app-private candidate storage, APK self-update, uninstall confirmation | agent applicability, root mutation, publication |
-| `voboost-agents` | agent runtime, signed `agents.json`, common and target DEX, OEM stubs | OTA network, installer, root filesystem |
-| `voboost-inject` | `voboost-daemon`, injector, implant, system operations, root state, selection, generations | HTTP/TLS, desktop UI, release choice |
-| `voboost-installer` | offline host UX, ADB transport, packaged closure, operation observation | component builds, artifact download, publication |
-| `voboost` | product identity, global schemas, exact source definition, release composition, documentation | Android, agent, or native production source |
+| `src/app` | unprivileged OTA download, app-private candidate storage, APK self-update | agent applicability, root mutation, publication |
+| `src/agents` | Settings confirmation for removal, agent runtime, signed `agents.json`, common and target DEX, OEM stubs | OTA network, installer, root filesystem |
+| `src/inject` | `voboost-daemon`, injector, implant, system operations, root state, selection, generations | HTTP/TLS, desktop UI, release choice |
+| `src/installer` | offline host UX, ADB transport, packaged closure, operation observation | component builds, artifact download, publication |
+| `release/` | product identity, global schemas, release composition | component implementations |
 
-The `voboost-inject` repository builds two resident executables: `voboost-daemon` owns persistent state, configuration, and file logs; `voboost-inject` verifies agent inputs, selects processes, and manages injection. Android init starts inject after the owner service and stops it when the owner stops or restarts.
+The `src/inject` component builds two resident executables: `voboost-daemon` owns persistent state, configuration, and file logs; `voboost-inject` verifies agent inputs, selects processes, and manages injection. Android init starts inject after the owner service and stops it when the owner stops or restarts.
 
-User choices belong to the daemon. It stores them once in `/data/voboost/agents.json` (schema 2), separately from the signed agent catalog, with a durable `userRevision` and per-field action metadata. Installation, generation activation, rollback and retries preserve these choices. Product defaults fill fields the user has not chosen.
+User choices belong to the daemon. It stores them once in `/data/voboost/agents.json` (schema 2), separately from the signed agent catalog, with a durable `userRevision` and per-field action metadata. Updates, generation changes, restore and retries must preserve these choices, even on rollback. [Uninstall](uninstall.md) and a new clean install erase them. Product defaults fill fields the user has not chosen.
 
 A Saved receipt confirms durable storage; application to Android or CAN is a separate result. A failed or delayed application does not reverse the checkbox. Ordinary startup-mode changes take effect on the next boot; the explicit hidden-interface recovery gesture can restore the interface in the current boot.
 
@@ -24,9 +24,9 @@ A Saved receipt confirms durable storage; application to Android or CAN is a sep
 
 Every publication has one Product SemVer and one signed `voboost.json`. The manifest contains the complete versionless device-artifact inventory, compatibility values, exact size/SHA-256, and mandatory package/version/signer identity for `voboost-app.apk`.
 
-Agent artifacts remain outside the APK. `voboost-agents` produces `agents.json`, `agents.json.sig`, `agent-common.dex`, and one `agent-*.dex` per logical module, shared by its target processes. `voboost-inject` verifies the catalog and computes applicability from root-owned `vehicle.json`; the app and installer never duplicate that selection.
+Agent artifacts remain outside the APK. `src/agents` produces `agents.json`, `agents.json.sig`, `agent-common.dex`, and one `agent-*.dex` per logical module, shared by its target processes. `voboost-inject` verifies the catalog and computes applicability from root-owned `vehicle.json`; the app and installer never duplicate that selection.
 
-`restore.json` and `restore.json.sig` are product-derived recovery authority. The document binds release identity, exact source-definition digest, and a canonical digest of all restorable artifact rows excluding the restore pair, so no cyclic hash exists. The pair changes with every product release identity.
+The [recovery files](storage.md), `restore.json` and `restore.json.sig`, authorize restoration of one release. The document binds release identity, exact source-definition digest, and a canonical digest of all restorable artifact rows excluding the restore pair, so no cyclic hash exists. The pair changes with every product release identity.
 
 ## Install and runtime flow
 
@@ -39,17 +39,17 @@ Agent artifacts remain outside the APK. `voboost-agents` produces `agents.json`,
 
 ## OTA flow
 
-The app discovers a release through signed `channel.json`, downloads the immutable signed `voboost.json`, and downloads all changed artifacts. It submits bytes but no applicability result or arbitrary path. `voboost-inject` reconstructs the full candidate, verifies every identity, creates a generation or native transaction as required, and makes the new installed `voboost.json` active last.
+The [app](application.md) discovers a release through signed `channel.json`, downloads the immutable signed `voboost.json`, and downloads all changed artifacts. It submits bytes but no applicability result or arbitrary path. The native subsystem reconstructs the full candidate, verifies every identity, creates a generation or native transaction as required, and makes the new installed `voboost.json` active last.
 
 Target processes keep already loaded DEX until a natural process restart or user-approved reboot. Voboost does not kill OEM processes automatically.
 
 ## Verification boundary
 
-Host gates cover source definitions, schemas, manifest parsing, pinned-tool APK identity extraction, acyclic restore production and verification, and artifact reuse. Product signatures across consumers, cross-language parsing, offline packages, emulator, device, SELinux Enforcing, and vehicle behavior retain independent gates.
+Host gates cover source definitions, schemas, manifest parsing, pinned-tool APK identity extraction, acyclic restore production and verification, and artifact reuse. Product signatures across consumers, cross-language parsing, offline packages, emulator, device, SELinux Enforcing, and vehicle behavior require independent [tests](testing.md).
 
 ## Related pages
 
-- [Repositories](repository.md)
+- [Repository](repository.md)
 - [Application](application.md)
 - [Agent runtime](agents-runtime.md)
 - [Native runtime](native.md)

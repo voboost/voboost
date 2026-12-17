@@ -18,7 +18,7 @@ const ownedFixtures = new Set<string>();
 after(() => { for (const path of ownedFixtures) rmSync(path, { recursive: true, force: true }); });
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const encoded = (value: unknown) => Buffer.from(JSON.stringify(value) + "\n");
-const absence = { transactionId: "a".repeat(64), bootId: "22222222-2222-2222-2222-222222222222", checks: ["root", "app-data", "init-file", "package", "app-op", "mounts", "processes", "init-services", "policy"] };
+import { actionWriter, absence } from "./action-fixture.ts";
 const keys = () => {
   const pair = generateKeyPairSync("ed25519");
   return { privateKey: pair.privateKey, publicKey: pair.publicKey.export({ type: "spki", format: "pem" }).toString() };
@@ -32,16 +32,7 @@ function fixture() {
     cases: [1, 9, 12, 18, 19, 20, 21, 17].map(number => ({ number, status: number === 17 ? "not-run" : "unavailable", actions: [], subchecks: visualChecks(number).map(check => ({ id: check.id, status: "unavailable", artifacts: [] })) })),
   };
   const source = join(output, "source-copy.json"); writeFileSync(source, encoded({ sourceBound: "synthetic host fixture, never Android proof" }));
-  const action = (number: number, locale: string, request: any, body?: any) => {
-    const id = evidence.actions.length + 1, requestPath = join(output, `${id}-request.json`), stdout = join(output, `${id}-stdout.txt`);
-    writeFileSync(requestPath, encoded(request)); writeFileSync(stdout, Buffer.concat([Buffer.from("[INFO] Host protocol fixture\n"), encoded(body ?? { schemaVersion: 1, serial: evidence.runtime.serial, body: "" })]));
-    const row: any = { id, caseNumber: number, args: ["--emulator-check", requestPath], exitCode: 0, timedOut: false, signal: null, overflow: false, context: { kit: evidence.identity.package, runtime: { pid: 41, port: 5554 }, serial: evidence.runtime.serial, bootId: boot, locale }, artifacts: [{ kind: "request", path: requestPath, sha256: hash(readFileSync(requestPath)) }, { kind: "stdout", path: stdout, sha256: hash(readFileSync(stdout)) }] };
-    evidence.actions.push(row); evidence.cases.find((row: any) => row.number === number).actions.push(id); return row;
-  };
-  const hierarchy = (text: string, settings = false) => {
-    const value = windowModel().replace('text=""', `text="${text}"`);
-    return settings ? value.replaceAll("com.pateonavi.naviapp", "com.qinggan.app.setting") : value;
-  };
+  const { action, hierarchy } = actionWriter(output, evidence, boot);
   const capture = (number: number, locale: string, name: string, text = "", settings = false) => {
     const snapshot = action(number, locale, { action: "snapshot" }, { schemaVersion: 1, serial: evidence.runtime.serial, body: hierarchy(text, settings) });
     const path = join(output, `${evidence.actions.length + 1}-${name}.png`); writeFileSync(path, png());
@@ -196,7 +187,8 @@ test("action coverage requires three locale cancel captures and the genuine fina
     f.action(number, locale, { action: "snapshot" }, { schemaVersion: 1, serial: f.evidence.runtime.serial, body: f.hierarchy(caption, true) });
     return f.action(number, locale, { action: "tap", x: 960, y: 360 });
   };
-  for (const locale of ["en", "ru", "zh"]) { tap(21, locale, `${locale}-uninstall`); tap(21, locale, `${locale}-cancel`); }
+  let enButtonId = 0;
+  for (const locale of ["en", "ru", "zh"]) { const button = tap(21, locale, `${locale}-uninstall`); if (locale === "en") enButtonId = button.id; tap(21, locale, `${locale}-cancel`); }
   assert.equal(actionCoverage(f.evidence, copy, normalAbsence), null);
   const removal = f.evidence.cases.find((row: any) => row.number === 17);
   const observer = f.action(17, "ru", { action: "observe-settings-uninstall" }, { schemaVersion: 1, serial: f.evidence.runtime.serial, bootIdBefore: boot, absence, enforcing: true });
@@ -204,6 +196,14 @@ test("action coverage requires three locale cancel captures and the genuine fina
   removal.status = "passed";
   f.evidence.boots.push({ caseNumber: 17, kind: "settings-uninstall", status: "passed", after: absence.bootId });
   const complete = actionCoverage(f.evidence, copy, normalAbsence); assert.ok(complete?.includes(observer.artifacts[1].path));
+  // A tap counting toward coverage must be a genuine member of the case's action list.
+  const case21 = f.evidence.cases.find((row: any) => row.number === 21);
+  const memberIndex = case21.actions.indexOf(enButtonId);
+  assert.ok(memberIndex > 0);
+  case21.actions.splice(memberIndex, 1);
+  assert.equal(actionCoverage(f.evidence, copy, normalAbsence), null);
+  case21.actions.splice(memberIndex, 0, enButtonId);
+  assert.ok(actionCoverage(f.evidence, copy, normalAbsence)?.includes(observer.artifacts[1].path));
   removal.status = "unavailable"; assert.equal(actionCoverage(f.evidence, copy, normalAbsence), null); removal.status = "passed";
   const cancel = f.evidence.cases.find((row: any) => row.number === 21).subchecks.find((check: any) => check.id === "uninstall-action-captures-cancel-zh");
   cancel.status = "unavailable"; assert.equal(actionCoverage(f.evidence, copy, normalAbsence), null); cancel.status = "passed";

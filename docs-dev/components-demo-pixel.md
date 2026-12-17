@@ -10,6 +10,6 @@ Run from `voboost-components`:
 ./gradlew :demo-pixel:demoPixelVerify
 ```
 
-A focused `:demo-pixel:testReleaseUnitTest --rerun-tasks --tests "ru.voboost.components.demo.pixel.<TestClassName>"` run diagnoses a case and does not replace full verification. The [visual procedure](components-visual-testing.md) covers reports, immutable originals, baseline and cleanup.
+A focused `./gradlew :demo-pixel:testReleaseUnitTest --rerun-tasks --tests "ru.voboost.components.demo.pixel.<TestClassName>"` run diagnoses a case and does not replace full verification. The [visual procedure](components-visual-testing.md) covers reports, immutable originals, baseline and cleanup.
 
-Build with `./gradlew :demo-pixel:assembleRelease`; authorized device installation is a separate `:demo-pixel:installRelease` action. A host bitmap does not establish vehicle runtime behavior.
+Build with `./gradlew :demo-pixel:assembleRelease`; authorized device installation is a separate `./gradlew :demo-pixel:installRelease` action. A host bitmap does not establish vehicle runtime behavior.

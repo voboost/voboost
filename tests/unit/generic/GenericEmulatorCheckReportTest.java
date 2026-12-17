@@ -31,6 +31,14 @@ class GenericEmulatorCheckReportTest {
         assertEquals("not-run", cases.get(2).getAsJsonObject().get("status").getAsString());
     }
 
+    @Test void emptySelectionsCannotPassEvenWithAForeignSuccess() {
+        for (boolean full : List.of(true, false)) {
+            var report = EmulatorCheckReport.summarize(List.of(),
+                    Map.of("other", new EmulatorCheckReport.Outcome("passed", null)), List.of(), full, null);
+            assertEquals("incomplete", report.get("status").getAsString());
+        }
+    }
+
     @Test void missingAndSkippedCoverageCannotPassAFullCheck() {
         var report = EmulatorCheckReport.summarize(List.of(
                 new EmulatorCheckReport.Case("Launcher.movesIcon", "agents", List.of("launcher")),

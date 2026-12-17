@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatRussianMarkdown } from "./format-russian-docs.ts";
 
@@ -7,29 +9,13 @@ const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 export type AgentsCheckoutProbe = (root: string) => { head: string; status: string };
 
-function checkoutHead(root: string): string {
-    const marker = join(root, ".git");
-    const metadata = statSync(marker);
-    const gitDirectory = metadata.isDirectory()
-        ? marker
-        : resolve(root, readFileSync(marker, "utf8").trim().replace(/^gitdir:\s*/u, ""));
-    const head = readFileSync(join(gitDirectory, "HEAD"), "utf8").trim();
-    if (/^[0-9a-f]{40}$/u.test(head)) return head;
-    const match = /^ref:\s+(.+)$/u.exec(head);
-    if (!match) throw new Error("release agents checkout HEAD is malformed");
-    const loose = join(gitDirectory, match[1]);
-    if (existsSync(loose)) return readFileSync(loose, "utf8").trim();
-    const packed = readFileSync(join(gitDirectory, "packed-refs"), "utf8")
-        .split("\n")
-        .find((line) => line.endsWith(` ${match[1]}`));
-    if (packed === undefined) throw new Error("release agents checkout ref is unresolved");
-    return packed.slice(0, 40);
-}
-
-const gitProbe: AgentsCheckoutProbe = (root) => ({
-    head: checkoutHead(root),
-    status: process.env.VOBOOST_AGENTS_CHECKOUT_CLEAN === "1" ? "" : "unverified",
-});
+const gitProbe: AgentsCheckoutProbe = (root) => {
+    const product = resolve(root, "../..");
+    const git = (...args: string[]) => execFileSync("git", ["--no-replace-objects", "-C", root, ...args], { encoding: "utf8" }).trim();
+    if (git("rev-parse", "--show-toplevel") !== product || realpathSync(root) !== join(product, "src/agents") ||
+        git("cat-file", "-t", "HEAD:src/agents") !== "tree") throw new Error("foreign agents root");
+    return { head: git("rev-parse", "HEAD"), status: git("status", "--porcelain", "--ignore-submodules=none") };
+};
 
 export function validateReleaseAgentsCheckout(
     root: string,
@@ -37,9 +23,9 @@ export function validateReleaseAgentsCheckout(
     probe: AgentsCheckoutProbe = gitProbe,
 ): string {
     if (!isAbsolute(root)) throw new Error("release VOBOOST_AGENTS_ROOT must be absolute");
-    if (!/^[0-9a-f]{40}$/u.test(expectedCommit)) throw new Error("release VOBOOST_AGENTS_COMMIT must be a full lowercase commit");
+    if (!/^[0-9a-f]{40}$/u.test(expectedCommit)) throw new Error("release product SHA must be a full lowercase commit");
     if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`release agents checkout is absent: ${root}`);
-    for (const required of ["src/main/java/ru/voboost/agents", "openspec/specs"]) {
+    for (const required of ["src/main/java/ru/voboost/agents", "src/main/cpp/agents", "release-profile.json"]) {
         if (!existsSync(join(root, required))) throw new Error(`release agents checkout is incomplete: ${required}`);
     }
     const actual = probe(root);
@@ -50,22 +36,17 @@ export function validateReleaseAgentsCheckout(
 
 function selectedAgentsRoot(productRoot: string): string {
     const configured = process.env.VOBOOST_AGENTS_ROOT;
-    if (process.env.VOBOOST_DOCS_RELEASE_MODE === "1") {
-        if (configured === undefined || process.env.VOBOOST_AGENTS_COMMIT === undefined) {
-            throw new Error("release docs require explicit VOBOOST_AGENTS_ROOT and VOBOOST_AGENTS_COMMIT");
-        }
-        if (process.env.VOBOOST_AGENTS_CHECKOUT_CLEAN !== "1") {
-            throw new Error("release docs require an explicit clean-checkout assertion");
-        }
-        return validateReleaseAgentsCheckout(configured, process.env.VOBOOST_AGENTS_COMMIT);
-    }
-    return configured === undefined ? resolve(productRoot, "../voboost-agents") : resolve(configured);
+    const agents = resolve(productRoot, "src/agents");
+    if (configured !== undefined && configured !== agents) throw new Error("foreign agents root");
+    return process.env.VOBOOST_DOCS_RELEASE_MODE === "1"
+        ? validateReleaseAgentsCheckout(agents, process.env.GITHUB_SHA ?? "") : agents;
 }
 
 type Locale = "ru" | "en";
 
 type Metadata = {
     id: string;
+    title: Record<Locale, string>;
     status: "stable" | "unstable" | "planned";
     target?: string | string[];
     applicability: Record<string, Array<string | number>>;
@@ -76,11 +57,7 @@ type Entry = {
     path: string;
     agentsRoot: string;
     metadata: Metadata;
-    specPath: string;
-    unverified: string[];
-    // Android metadata declares `target`; a QNX-only agent keeps its processes in
-    // the native descriptor beside its metadata and may not declare `target`.
-    processes: string | string[];
+    qnx?: string[];
 };
 
 function files(directory: string): string[] {
@@ -95,12 +72,14 @@ function compact(values: Array<string | number>): string {
     return values.join("/");
 }
 
+const plural = new Intl.PluralRules("ru");
+
 function target(value: string | string[], locale: Locale): string {
     const values = Array.isArray(value) ? value : [value];
     if (values.length > 3) {
-        return locale === "ru"
-            ? `${values.length} процессов; точный список — в документации`
-            : `${values.length} processes; see the documentation for the exact list`;
+        const form = plural.select(values.length);
+        const noun = form === "one" ? "процесс" : form === "few" ? "процесса" : "процессов";
+        return `${values.length} ${locale === "ru" ? noun : "processes"}`;
     }
     return values.map((item) => `\`${item}\``).join(", ");
 }
@@ -115,27 +94,12 @@ function applicability(value: Metadata["applicability"]): string {
     ].join("; ");
 }
 
-function unverified(spec: string): string[] {
-    return [...new Set(
-        [...spec.matchAll(/^#{1,6} Unverified: (.+)$/gm)].map((match) => match[1]),
-    )];
-}
-
-function slug(value: string): string {
-    return value
-        .toLowerCase()
-        .replace(/[^a-z0-9\s-]/g, "")
-        .trim()
-        .replace(/\s+/g, "-")
-        .replace(/-+/g, "-");
-}
-
 function relativeFromDeveloper(productRoot: string, path: string): string {
     return relative(join(productRoot, "docs-dev"), path).replaceAll("\\", "/");
 }
 
 function canonicalOwnerPath(agentsRoot: string, productRoot: string, sourcePath: string): string {
-    const canonicalRoot = resolve(productRoot, "../voboost-agents");
+    const canonicalRoot = resolve(productRoot, "src/agents");
     return join(canonicalRoot, relative(agentsRoot, sourcePath));
 }
 
@@ -146,87 +110,68 @@ function documentLink(metadataPath: string, productRoot: string, agentsRoot: str
     return `[${label}](${relativeFromDeveloper(productRoot, document)})`;
 }
 
-function links(entry: Entry, productRoot: string, locale: Locale): string {
-    const canonicalSpec = canonicalOwnerPath(entry.agentsRoot, productRoot, entry.specPath);
-    return `${documentLink(entry.path, productRoot, entry.agentsRoot, locale)} · `
-        + `[OpenSpec](${relativeFromDeveloper(productRoot, canonicalSpec)})`;
-}
-
-function contribution(entry: Entry, locale: Locale): string {
-    if (entry.unverified.length > 0) {
-        return locale === "ru"
-            ? `Открытых проверок: ${entry.unverified.length}`
-            : `Open checks: ${entry.unverified.length}`;
+// Verification belongs to an agent, not to a requirement title. A single
+// section can describe several distinct observations (for example, a working
+// Settings row and a separate vehicle readback). Never count or deduplicate them.
+function agentRow(entry: Entry, productRoot: string, locale: Locale): string {
+    const { path, agentsRoot, metadata, qnx } = entry;
+    const ru = locale === "ru";
+    const document = path.replace(/\.json$/u, ru ? ".ru.md" : ".md");
+    const link = relativeFromDeveloper(productRoot, canonicalOwnerPath(agentsRoot, productRoot, document));
+    const heading = ru ? "Что ещё проверить" : "What still needs verification";
+    const text = readFileSync(document, "utf8").replace(/<!--[\s\S]*?-->/gu, "");
+    const sections = text.split(/^## /mu).slice(1).filter(section => section.split(/\r?\n/u)[0].trim() === heading);
+    if (sections.length !== 1 || !sections[0].slice(heading.length).trim()) {
+        throw new Error(`Expected one nonempty '${heading}' section in ${document}`);
     }
-    if (entry.metadata.status === "planned") {
-        return locale === "ru"
-            ? "Проверить на устройстве и в автомобиле перед переводом в stable"
-            : "Verify on a device and in a vehicle before promotion to stable";
-    }
-    return locale === "ru"
-        ? "Закрыть обязательные проверки выпуска на устройстве и в автомобиле"
-        : "Complete required release checks on a device and in a vehicle";
-}
-
-function openChecks(entries: Entry[], productRoot: string, locale: Locale): string {
-    const sections = entries
-        .filter((entry) => entry.unverified.length > 0)
-        .map((entry) => {
-            const spec = relativeFromDeveloper(
-                productRoot,
-                canonicalOwnerPath(entry.agentsRoot, productRoot, entry.specPath),
-            );
-            const checks = entry.unverified.map((title, index) => {
-                const label = locale === "ru"
-                    ? `Непроверенное требование ${index + 1}`
-                    : `Unverified requirement ${index + 1}`;
-                return `- [${label}](${spec}#unverified-${slug(title)})`;
-            });
-            return `### \`${entry.metadata.id}\`\n\n${checks.join("\n")}`;
-        });
-    if (sections.length === 0) return "";
-    const heading = locale === "ru" ? "## Непроверенные требования" : "## Unverified requirements";
-    const intro = locale === "ru"
-        ? "Ссылки ведут на точные требования OpenSpec. Названия не копируются в этот файл, поэтому источником формулировки остаётся спецификация."
-        : "Links point to the exact OpenSpec requirements. Titles are not copied here, so the specification remains the wording authority.";
-    return `${heading}\n\n${intro}\n\n${sections.join("\n\n")}`;
+    const anchor = heading.toLowerCase().replaceAll(" ", "-");
+    const platforms = [];
+    if (metadata.target) platforms.push(`Android: ${target(metadata.target, locale)}`);
+    if (qnx) platforms.push(`QNX: ${target(qnx, locale)}`);
+    const title = metadata.title[locale];
+    const checks = ru ? "Что ещё проверить" : "What to verify";
+    return `| \`${metadata.id}\` | \`${metadata.status}\` | ${platforms.join("; ")} | ${applicability(metadata.applicability)} | [${title}](${link}) · [${checks}](${link}#${anchor}) |`;
 }
 
 const rank = { stable: 0, unstable: 1, planned: 2 } as const;
 
-function processes(path: string, metadata: Metadata): string | string[] {
-    if (metadata.target !== undefined) return metadata.target;
-    const descriptor = join(dirname(path), "agent.json");
-    if (!existsSync(descriptor)) {
-        throw new Error(`agent ${metadata.id} declares neither target nor a native descriptor: ${path}`);
+function names(value: unknown, field: string): string[] {
+    if (!Array.isArray(value) || !value.length || new Set(value).size !== value.length ||
+        value.some(item => typeof item !== "string" || !item.trim())) {
+        throw new Error(`Expected distinct nonempty names in ${field}`);
     }
-    const declared = (JSON.parse(readFileSync(descriptor, "utf8")) as { processes?: unknown }).processes;
-    if (!Array.isArray(declared) || declared.length === 0 || declared.some((item) => typeof item !== "string")) {
-        throw new Error(`agent ${metadata.id} has a native descriptor without a non-empty processes list: ${descriptor}`);
-    }
-    return declared as string[];
+    return value;
 }
 
 function entries(sourceFiles: string[], agentsRoot: string): Entry[] {
-    return sourceFiles
-        .filter((path) => path.endsWith("Agent.json"))
-        .map((path) => {
-            const metadata = JSON.parse(readFileSync(path, "utf8")) as Metadata;
-            const specPath = join(agentsRoot, `openspec/specs/agent-${metadata.id}/spec.md`);
-            if (!existsSync(specPath)) {
-                throw new Error(`agent ${metadata.id} has no OpenSpec at ${relative(agentsRoot, specPath)}; add it before indexing ${relative(agentsRoot, path)}`);
-            }
-            return {
-                path,
-                agentsRoot,
-                metadata,
-                specPath,
-                unverified: unverified(readFileSync(specPath, "utf8")),
-                processes: processes(path, metadata),
-            };
-        })
-        .sort((left, right) => rank[left.metadata.status] - rank[right.metadata.status]
-            || left.metadata.id.localeCompare(right.metadata.id));
+    const profile = JSON.parse(readFileSync(join(agentsRoot, "release-profile.json"), "utf8"));
+    const stable = new Set(names(profile.stableAgents, "stableAgents"));
+    const candidates = profile.developmentCandidates ?? [];
+    if (!Array.isArray(candidates)) throw new Error("Invalid developmentCandidates in release profile");
+    const expected = new Set(names([...stable, ...candidates], "release profile"));
+    const native = new Map<string, string[]>();
+    for (const path of sourceFiles.filter(path => basename(path) === "agent.json")) {
+        const { id, platform, processes } = JSON.parse(readFileSync(path, "utf8"));
+        if (platform !== "qnx" || native.has(id) || !expected.has(id)) {
+            throw new Error(`Unexpected or duplicate native descriptor: ${path}`);
+        }
+        native.set(id, names(processes, path));
+    }
+    const result: Entry[] = [];
+    for (const path of sourceFiles.filter(path => path.endsWith("Agent.json"))) {
+        const metadata = JSON.parse(readFileSync(path, "utf8")) as Metadata;
+        const { id, status, target } = metadata;
+        if (!expected.delete(id) || !Object.hasOwn(rank, status) || stable.has(id) !== (status === "stable")) {
+            throw new Error(`Agent ${id} (${status}) disagrees with release profile or is duplicated`);
+        }
+        const qnx = native.get(id);
+        if (target !== undefined) names(typeof target === "string" ? [target] : target, path);
+        else if (!qnx) throw new Error(`Missing processes for agent ${id}`);
+        result.push({ path, agentsRoot, metadata, qnx });
+    }
+    if (expected.size) throw new Error(`Missing agent metadata: ${[...expected].join(", ")}`);
+    return result.sort((left, right) => rank[left.metadata.status] - rank[right.metadata.status]
+        || left.metadata.id.localeCompare(right.metadata.id));
 }
 
 function executorSection(sourceFiles: string[], productRoot: string, agentsRoot: string, locale: Locale): string {
@@ -260,8 +205,7 @@ function generate(productRoot: string, agentsRoot: string, locale: Locale): stri
             all.filter((entry) => entry.metadata.status === status).length,
         ]),
     );
-    const rows = all.map((entry) => `| \`${entry.metadata.id}\` | \`${entry.metadata.status}\` | ${target(entry.processes, locale)} | ${applicability(entry.metadata.applicability)} | ${contribution(entry, locale)} | ${links(entry, productRoot, locale)} |`);
-    const checks = openChecks(all, productRoot, locale);
+    const rows = all.map(entry => agentRow(entry, productRoot, locale));
     const executors = executorSection(sourceFiles, productRoot, agentsRoot, locale);
 
     if (locale === "en") {
@@ -269,25 +213,21 @@ function generate(productRoot: string, agentsRoot: string, locale: Locale): stri
 
 **English** | [Русский](agents-status.ru.md)
 
-This page is generated from metadata and applied OpenSpec in the sibling \`voboost-agents\` repository. There is no second manually maintained status list.
+The release profile and agent metadata in \`src/agents\` must agree. Android targets and QNX processes come from separate descriptors.
 
 Composition: **${counts.stable} stable**, **${counts.unstable} unstable**, **${counts.planned} planned**.
 
 Applicability notation: chip (\`8155\` or \`nxp\`); vehicle (\`free\` or \`dreamer\`); Android version; powertrain (\`ev\` or \`hybrid\`); market (\`china\` or \`global\`).
 
-The Next contribution column shows the number of OpenSpec Unverified requirements. A planned agent without an explicit Unverified block still requires device and vehicle verification before promotion to stable.
+The agent guide explains why the change is needed and how it works. Follow “What to verify” for the remaining observations on the target. A stable status means release inclusion, not proof of behavior in a vehicle.
 
-| Agent | Status | Processes | Applicability | Next contribution | Documents |
-| --- | --- | --- | --- | --- | --- |
+| Agent | Status | Processes | Applicability | Guide and checks |
+| --- | --- | --- | --- | --- |
 ${rows.join("\n")}${executors}
-
-${checks}
 
 ## Changing a status
 
-Status changes only in agent metadata. Before promotion to stable, the contract, stop and removal behavior, stubs, tests, paired documentation, OpenSpec, and required target-environment checks must be ready.
-
-After a change, run the generator and the complete agent checks. The generated page must match metadata and OpenSpec byte for byte.
+Update the metadata and \`release-profile.json\` together. Before promotion to stable, verify stop and removal behavior, stubs, tests, paired guides and target behavior. Regenerate both pages with \`node tools/generate-agent-status.ts\` and run the full agent checks.
 `;
     }
 
@@ -295,25 +235,21 @@ After a change, run the generator and the complete agent checks. The generated p
 
 [English](agents-status.md) | **Русский**
 
-Страница создаётся из метаданных и применённого OpenSpec в соседнем репозитории \`voboost-agents\`. Ручного второго списка статусов нет.
+Профиль выпуска и метаданные агентов в \`src/agents\` должны совпадать. Целевые процессы Android и QNX указаны в отдельных описаниях.
 
 Состав: **${counts.stable} stable**, **${counts.unstable} unstable**, **${counts.planned} planned**.
 
 Обозначения применимости: chip — процессор \`8155\` или \`nxp\`; vehicle — \`free\` или \`dreamer\`; версия Android; powertrain — \`ev\` или \`hybrid\`; market — \`china\` или \`global\`.
 
-Колонка «Следующий вклад» показывает число требований OpenSpec со статусом Unverified. Если такого блока нет, planned-агент всё равно требует проверки на устройстве и в автомобиле перед переводом в stable.
+В руководстве агента описано, для чего и как он работает. Ссылка «Что ещё проверить» ведёт к наблюдениям, которые нужны в целевой среде. Статус stable означает включение в выпуск, но не подтверждает поведение в автомобиле.
 
-| Агент | Статус | Процессы | Применимость | Следующий вклад | Документы |
-| --- | --- | --- | --- | --- | --- |
+| Агент | Статус | Процессы | Применимость | Руководство и проверки |
+| --- | --- | --- | --- | --- |
 ${rows.join("\n")}${executors}
-
-${checks}
 
 ## Как изменить статус
 
-Статус меняется только в метаданных агента. Перед переводом в stable должны быть готовы контракт, остановка и удаление, заглушки, тесты, парная документация, OpenSpec и обязательные проверки целевой среды.
-
-После изменения выполните генератор и полные проверки агентов. Сгенерированная страница должна совпасть с метаданными и OpenSpec байт-в-байт.
+Обновите метаданные вместе с \`release-profile.json\`. Перед переводом в stable проверьте остановку и удаление, заглушки, тесты, обе языковые версии руководства и поведение в целевой среде. Обновите обе страницы командой \`node tools/generate-agent-status.ts\` и выполните полные проверки агентов.
 `);
 }
 
@@ -363,7 +299,9 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
             process.exitCode = 1;
         }
     } else {
-        writeFileSync(russian, generateAgentStatus(defaultRoot, agentsRoot));
-        writeFileSync(english, generateEnglishAgentStatus(defaultRoot, agentsRoot));
+        const ru = generateAgentStatus(defaultRoot, agentsRoot);
+        const en = generateEnglishAgentStatus(defaultRoot, agentsRoot);
+        writeFileSync(russian, ru);
+        writeFileSync(english, en);
     }
 }

@@ -2,13 +2,13 @@
 
 **English** | [Русский](roadmap.ru.md)
 
-The sections below describe areas of work. The current build contents and compatibility for each agent are in the [agent catalog](../docs-dev/agents-status.md).
+These are areas of work, not promised dates or release contents. Some features already appear in the [agent catalog](../docs-dev/agents-status.md). Check the compatibility requirements for your vehicle.
 
 ## beta1
 
-The release build includes the `stable` agents. Development builds can also include `unstable` agents for testing.
+The `release` build includes only `stable` agents. Agents marked `unstable` remain in the source tree and do not ship.
 
-beta1 covers computer-based installation, updates, management of the installed product, restoration after a stock firmware update, log downloads, and complete removal.
+The beta1 plan covers computer-based installation, updates, management of the installed product, restoration after a stock firmware update, log downloads, and complete removal.
 
 ## Launcher and home screen
 
@@ -62,7 +62,7 @@ beta1 covers computer-based installation, updates, management of the installed p
 
 ## When a feature becomes available
 
-Before an agent can be marked `stable` and included in a release, it must:
+Before treating a feature as ready for a particular vehicle, check that its agent meets these requirements:
 
 1. Detect compatibility through available stock app capabilities
 2. Turn on and off safely
@@ -76,4 +76,6 @@ Before an agent can be marked `stable` and included in a release, it must:
 
 Developers can use the catalog to find open checks and get started with the [contribution guide](../docs-dev/contributing.md).
 
-When reporting a problem, include the Voboost version, vehicle model, and action performed, and attach the [log archive](logs.md).
+When reporting a problem, include the Voboost version, vehicle model, and action performed, and review the [log archive](logs.md) before sharing.
+
+[All guides](index.md) · [Changelog](changelog.md).

@@ -1,6 +1,9 @@
 node_modules/
 release/target/
 /build/
+/tests/build/
+/tools/build/
+/.build-cache/
 .vscode/
 .DS_Store
 *.key

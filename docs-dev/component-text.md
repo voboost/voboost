@@ -4,12 +4,14 @@
 
 **English** | [Русский](component-text.ru.md)
 
+`Text` extends the platform `TextView`. It displays a label and has no children to receive theme or language changes. For explanatory text with manual line wrapping, see [Hint](component-hint.md).
+
 ## Architecture
 
 - **[Text.java](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java)** — Extended platform `TextView`: native text rendering, robust sizing, and theming integration
 - **[Text.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/text/Text.compose.kt)** — Kotlin Compose wrapper + `TextData` model
 
-Java handles all logic. Kotlin wrapper bridges to Compose. `Text` implements `IThemable` (`propagateTheme(Theme)`, [Text.java:99](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java)) and `ILocalizable` (`propagateLanguage(Language)`, [Text.java:122](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java)) — leaf methods with no children to propagate to.
+`Text` implements `IThemable` and `ILocalizable`. Its [`propagateTheme`](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java#L115) and [`propagateLanguage`](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java#L138) methods are empty.
 
 ## Usage
 
@@ -68,13 +70,15 @@ Text(
 
 ```java
 // Text content
-void setText(Map<Language, String> localizedText)  // OWN setter: localized map
-void setText(String text)                          // inherited from TextView (plain string)
-String getText()
+void setText(Map<Language, String> localizedText)  // translations, not language codes
+void setText(CharSequence text)
+void setText(CharSequence text, TextView.BufferType type)
+CharSequence getText()
 
 // Theme and role
 void setTheme(Theme theme)            // throws IllegalArgumentException if null
 Theme getTheme()
+Theme getCurrentTheme()
 void setRole(TextRole role)           // throws IllegalArgumentException if null; TextRole.CONTROL, TextRole.TITLE
 TextRole getRole()
 
@@ -126,11 +130,7 @@ class TextData(
 if `label` is empty, or if a Java caller supplies a null label value. It stores an immutable
 iteration-ordered snapshot of `label`.
 
-Localized resolution always assigns a result: exact language first, otherwise the first non-null
-value in captured iteration order, otherwise `""`. Null or empty localized input clears rendered
-text instead of retaining an earlier value. A plain `setText(String)` exits localized mode, so later
-language changes do not overwrite it; calling the localized setter enters localized mode again.
-The internal `TextData.value` is never displayed as a localization fallback.
+`Text` tries the exact language, then the first non-null value in the captured iteration order, then `""`. Use a `LinkedHashMap` if fallback order matters. The internal `TextData.value` is never displayed. Passing an empty map or a typed null map clears the label. A plain `setText(CharSequence)` switches off translation until you set a map again. A bare Java `setText(null)` is ambiguous between the overloads.
 
 ### TextRole
 
@@ -162,7 +162,7 @@ Weight >= 600 selects a bold typeface (`Font.getBold`); otherwise a regular type
 
 ## Rendering
 
-Native Android text rendering via the platform `TextView`. Avoids custom Canvas clipping bugs. Fonts are loaded and applied natively via `Font.getRegular(context)` and `Font.getBold(context, text)` depending on the role.
+The platform `TextView` renders the text. The role selects `Font.getRegular(context)` or `Font.getBold(context, text)`; changing the text also updates the typeface.
 
 ## File Structure
 
@@ -177,6 +177,8 @@ text/
 
 ## Testing
 
+From the pinned component checkout:
+
 ```bash
-./gradlew test --tests "*TextTest*"
+./gradlew :testJava --tests "*TextTest*"
 ```

@@ -24,8 +24,8 @@ test("ordinary log tar.xz binds exact package/device and exposes actual agent di
   assert.deepEqual(parseInstallerLogs(archive({ records: rows }), identity).diagnostics[0].fields, {});
 });
 test("checked ordinary log envelope retains canonical daemon enqueue proof independently of UI capture", () => {
-  const proof = JSON.parse(readFileSync(new URL("../../testdata/emulator-cycle64/queued-layout-proof.json", import.meta.url), "utf8")).record;
-  const actual = JSON.parse(readFileSync(new URL("../../testdata/emulator-cycle64/truncated-layout-events.json", import.meta.url), "utf8"));
+  const proof = JSON.parse(readFileSync(new URL("./fixtures/emulator-cycle64/queued-layout-proof.json", import.meta.url), "utf8")).record;
+  const actual = JSON.parse(readFileSync(new URL("./fixtures/emulator-cycle64/truncated-layout-events.json", import.meta.url), "utf8"));
   const ui = actual.map((record, index) => {
     const diagnostic = JSON.parse(record.message.slice(8));
     if (diagnostic.event === "ui.layout.capture") diagnostic.fields = { captureId: diagnostic.fields.captureId, desiredRevision: proof.fields.documentGeneration, snapshotSha256: proof.fields.snapshotSha256, generationId: proof.fields.generationId, catalogSha256: proof.fields.catalogSha256, effectiveLanguage: "en", count: 8, rootWidth: 1380 };

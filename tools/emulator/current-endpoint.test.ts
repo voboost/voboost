@@ -4,8 +4,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { inspectionResident, residentStatusShape, currentVehicleRead } from "./functional-observations.ts";
 import { currentEndpointShape, currentAcceptedEndpoint, stableCurrentAccepted } from "./current-endpoint.ts";
-const injectRoot = process.env.VOBOOST_INJECT_CONTRACT_ROOT;
-const fixture = JSON.parse(readFileSync(injectRoot ? `${injectRoot}/daemon/tests/fixtures/current-endpoint146.json` : new URL("../../../voboost-inject/daemon/tests/fixtures/current-endpoint146.json", import.meta.url), "utf8"));
+const fixture = JSON.parse(readFileSync(new URL("../../src/inject/daemon/tests/fixtures/current-endpoint146.json", import.meta.url), "utf8"));
 const authority = { ...fixture.accepted, ...fixture.accepted.acceptedStatus.receipt };
 test("producer serialized fixtures preserve accepted revision exactly", () => {
   for (const key of ["accepted", "pending", "reboundPending", "staleRejected"]) currentEndpointShape(fixture[key]);

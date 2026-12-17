@@ -1,6 +1,8 @@
 # Common Voboost glossary
 
-This is a semantic reference, not a mandatory replacement list. It defines distinctions for product documentation, OpenSpec, handoffs, and engineering notes. Keep exact API, file, command, format, field, and value names unchanged.
+**English** | [Русский](GLOSSARY.ru.md)
+
+This is a semantic reference, not a mandatory replacement list. It defines distinctions for product documentation, contracts, handoffs, and engineering notes. Keep exact API, file, command, format, field, and value names unchanged.
 
 <!-- term: delivery-steps -->
 
@@ -8,7 +10,7 @@ This is a semantic reference, not a mandatory replacement list. It defines disti
 
 <!-- term: source-of-truth -->
 
-- **Source of truth.** The current authoritative input for a specific claim: for example, applied OpenSpec for a contract, source or a generator for an implementation, or a signed artifact for delivered bytes. Name it explicitly.
+- **Source of truth.** The current authoritative input for a specific claim: for example, an accepted requirement for a contract, source or a generator for an implementation, or a signed artifact for delivered bytes. Name it explicitly.
 
 <!-- term: evidence -->
 
@@ -24,7 +26,7 @@ This is a semantic reference, not a mandatory replacement list. It defines disti
 
 <!-- term: update -->
 
-- **Update.** One Voboost product transaction identified by a new Product SemVer and complete signed `voboost.json`. The app downloads changed artifacts; `voboost-daemon` verifies and activates the complete candidate by role. This is not an independently versioned app, agent, or native release.
+- **Update.** Moving to a different Voboost version without clearing settings. The app downloads changed files; the installer uses its embedded bundle. In both cases the daemon checks the complete signed `voboost.json`. Restoration after a firmware change and clean installation are distinct operations.
 
 <!-- term: manifest-trust -->
 
@@ -76,4 +78,4 @@ This is a semantic reference, not a mandatory replacement list. It defines disti
 
 <!-- term: license-summary -->
 
-- **License summary.** A short explanation shown before the full MIT license in the GUI and CLI. It does not replace or add conditions to the license.
+- **License summary.** An explanation that neither replaces the license nor adds terms. Including licenses in the distribution does not require an acceptance step during installation.

@@ -1,0 +1,9 @@
+[submodule "src/inject/third_party/lsplant"]
+	path = src/inject/third_party/lsplant
+	url = https://github.com/LSPosed/LSPlant.git
+[submodule "src/inject/third_party/dobby"]
+	path = src/inject/third_party/dobby
+	url = https://github.com/jmpews/Dobby.git
+[submodule "src/inject/third_party/libsepol"]
+	path = src/inject/third_party/libsepol
+	url = https://android.googlesource.com/platform/external/libsepol

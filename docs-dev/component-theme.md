@@ -41,7 +41,7 @@ static boolean isValidThemeValue(@Nullable String value) // strict validation
 The `fromValue` method uses **case-insensitive** matching:
 - `"free-light"`, `"FREE-LIGHT"`, `"Free-Light"` all return `Theme.FREE_LIGHT`
 - Invalid values (null, empty, unknown) default to `Theme.FREE_DARK`
-- For strict validation, check values with `isValidThemeValue()` first
+- `isValidThemeValue("FREE-LIGHT")` is false. Validation is case-sensitive. Neither method strips surrounding spaces: `" free-light "` fails validation and parses as `FREE_DARK`.
 
 **Examples:**
 ```java
@@ -72,7 +72,7 @@ Java enum (not Kotlin) because:
 2. Works seamlessly in Kotlin
 3. No conversion needed between layers
 
-Consuming projects (like voboost-config) should use this shared `Theme` enum instead of defining their own, since voboost-components is a standalone library that can be used outside the voboost infrastructure.
+Use the library’s `Theme` rather than defining an application-specific copy.
 
 ## Best Practices
 
@@ -102,7 +102,7 @@ Consuming projects (like voboost-config) should use this shared `Theme` enum ins
 
 ## IThemable Interface
 
-Components that support theme switching implement `IThemable`:
+View containers propagate theme through `IThemable`. Not every object with `setTheme` implements it:
 
 ```java
 public interface IThemable {
@@ -113,6 +113,6 @@ public interface IThemable {
 ```
 
 **Implementation patterns:**
-- **Container components** (Screen, Panel, Section, Tabs): snapshot immediate `IThemable` children and call each `setTheme()` once; child setters own deeper propagation
-- **Leaf components** (Button, Checkbox, Text, Radio, Select): Implement `propagateTheme()` as empty (Text, Toast) or delegate to primitive via `primitive.setTheme()` (Button, Checkbox, Radio, Select); Hint forwards to its own `setTheme`
+- `Screen` passes the theme to `Tabs`, the panels and the current `Toast`. `Panel` and `Section` call `setTheme()` on immediate `IThemable` children. Each child handles any deeper propagation.
+- `Tabs`, `Text` and `Toast` have an empty `propagateTheme()`. `Button`, `Checkbox`, `Radio` and `Select` call `primitive.setTheme()`; `Hint` forwards to its own `setTheme()`.
 - **Theme-aware non-IThemable** (Dialog, Popup): expose `setTheme(Theme)`/`getCurrentTheme()` but do NOT implement `IThemable`. They are overlay containers (not custom Views with children to propagate to), so implementing the interface is intentionally skipped.

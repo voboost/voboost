@@ -4,12 +4,12 @@
 
 **English** | [Русский](component-radio.ru.md)
 
+Use `Radio` to choose one of several visible options. For independent settings, use separate [checkboxes](component-checkbox.md).
+
 ## Architecture
 
 - **[Radio.java](../../voboost-components/src/main/java/ru/voboost/components/radio/Radio.java)** — Java container (LinearLayout): layout, state; delegates canvas rendering, animations, and touch to package-private [RadioPrimitive.java](../../voboost-components/src/main/java/ru/voboost/components/radio/RadioPrimitive.java)
 - **[Radio.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/radio/Radio.compose.kt)** — Kotlin Compose wrapper: lightweight AndroidView integration
-
-Java handles all logic. Kotlin wrapper only bridges to Compose.
 
 ## Usage
 
@@ -34,10 +34,7 @@ parentLayout.addView(radio);
 
 ### Kotlin (recommended — DSL)
 
-The receiver-lambda extensions defined in `Section.kt` wrap the Java Builder so Kotlin callers
-never write `.create()`/`.build()`. The lambda runs against `Radio.Builder`, so optional
-properties are set as Builder method calls (`title(map)`, `margin(l, t, r, b)`,
-`onValueChange { }`).
+The `Section.kt` extension configures `Radio.Builder` and handles `create()` and `build()`.
 
 ```kotlin
 section.addRadio(Theme.FREE_LIGHT, Language.EN, buttons, "en") {
@@ -140,13 +137,13 @@ This is the Java entry point; in Kotlin prefer the DSL extension shown in
 
 ```java
 Radio.create(context, theme, language, buttons, selectedValue)
-    .title(Map<String, String>)
-    .descriptionAbove(Map<String, String>)
-    .description(Map<String, String>)
-    .margin(int left, int top, int right, int bottom)   // or marginTop/Bottom/Left/Right
-    .width(int widthPx)
-    .onValueChange(OnValueChangeListener)
-    .on(String value, Consumer<Radio> handler)          // per-option handler
+    .title(titles)
+    .descriptionAbove(above)
+    .description(below)
+    .margin(0, 10, 0, 10)
+    .width(600)
+    .onValueChange(listener)
+    .on("en", englishHandler)
     .build();
 ```
 
@@ -200,10 +197,10 @@ Theme colors defined in [RadioTheme.java](../../voboost-components/src/main/java
 
 ## Localization
 
-External via `Map<String, String>` — no shared i18n system:
+Supply the translations as a `Map<String, String>`:
 
 ```java
-new RadioButton("value", Map.of("en", "English", "ru", "Русский"));
+new RadioButton("en", Map.of("en", "English", "ru", "Английский"));
 ```
 
 Language is set via `setLanguage(Language.EN)` / `language = Language.EN`. Text setters, Builder
@@ -223,9 +220,9 @@ Canvas-based with 3 layers:
 
 ### Animation
 
-`ValueAnimator` + `OvershootInterpolator`. Animates X position and width of selection background (400ms). Hardware layer disabled — `RadioPrimitive` calls `setLayerType(LAYER_TYPE_NONE, null)` (contrast: Button/Select use `LAYER_TYPE_HARDWARE`).
+`ValueAnimator` and `OvershootInterpolator` move and resize the indicator over 400 ms. `LAYER_TYPE_NONE` requests no separate layer. It does not turn off hardware acceleration for the window.
 
-On touch selection, `OnValueChangeListener.onValueChange` is fired after a 300ms delay (`RadioDimensions.VALUE_CHANGE_DELAY`), during the animation — not synchronously on touch.
+A tap schedules the change after 300 ms, during the 400 ms animation. Delivery requires both the same generation and the same value. `setSelectedValue(value)` is silent. With `true` as a second argument a changed, nonempty normalized value triggers the callback immediately. For either path the per-option handler runs before the general listener.
 
 ### Touch
 
@@ -239,13 +236,11 @@ after the 300ms delay above.
 
 Selection is normalized to `""` when its value is null, unknown, removed from the options, or
 when options are empty. Duplicate values are supported; the first matching segment owns the
-indicator. Empty options clear item and indicator geometry. Programmatic selection or option
-changes cancel in-flight selection animation and invalidate delayed touch callbacks, so a prior
-tap cannot report a value after a newer state update.
+indicator. Empty options clear item and indicator geometry. Changing the selection in code or replacing the options cancels the old animation and delayed event. Repeating the same normalized value is a no-op, not a way to cancel the pending event.
 
 ### Dimensions
 
-All sizes in **pixels** (automotive requirement). Constants in `RadioDimensions`.
+All dimensions in `RadioDimensions` are in pixels. The description above the switch has no title gap when the title is absent or empty. Showing the title restores the default gap.
 
 ## File Structure
 
@@ -268,17 +263,17 @@ radio/
 - **Visual**: `Radio.test/RadioTestVisual.java` — all theme/language combinations, animation frames
 - **Screenshots**: `Radio.screenshots/` — reference images for visual regression
 
+From the pinned component checkout. Use `record` only when intentionally updating screenshots:
+
 ```bash
-./gradlew test --tests "*RadioTest*"   # All Radio tests
-./gradlew record                       # Record new screenshots
+./gradlew :testJava --tests "*RadioTest*"
+# ./gradlew :record  # Updates reference images across the checkout
 ```
 
 ## Demo Applications
 
-4 demos in [`src/demo-*/`](../../voboost-components/src/demo-java):
+Four examples in the [component sources](../../voboost-components/src/):
 - **demo-java** — Pure Java
 - **demo-kotlin** — Kotlin + Java Custom View
 - **demo-compose** — Jetpack Compose
 - **demo-pixel** — Pixel-perfect visual testing
-
-The description above has no title gap when the title is absent or empty; adding a visible title restores the default title gap.

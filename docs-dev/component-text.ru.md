@@ -4,12 +4,14 @@
 
 [English](component-text.md) | **Русский**
 
+`Text` расширяет штатный `TextView`. Он сам отображает подпись и не передаёт тему или язык дочерним элементам. Для подсказки с ручным переносом строк см. [Hint](component-hint.ru.md).
+
 ## Архитектура
 
-- **[Text.java](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java)** — Расширяет платформенный `TextView`: нативный рендеринг текста, надёжное масштабирование и интеграция с темами
+- **[Text.java](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java)** — отвечает за отрисовку текста, масштабирование и применение темы
 - **[Text.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/text/Text.compose.kt)** — Kotlin-обёртка для Compose + модель `TextData`
 
-Вся логика — в Java. Kotlin-обёртка только мостит к Compose. `Text` реализует `IThemable` (`propagateTheme(Theme)`, [Text.java:99](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java)) и `ILocalizable` (`propagateLanguage(Language)`, [Text.java:122](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java)) — листовые методы без дочерних элементов для пропагации.
+`Text` реализует `IThemable` и `ILocalizable`. Методы [`propagateTheme`](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java#L115) и [`propagateLanguage`](../../voboost-components/src/main/java/ru/voboost/components/text/Text.java#L138) у него пустые.
 
 ## Использование
 
@@ -68,13 +70,15 @@ Text(
 
 ```java
 // Содержимое текста
-void setText(Map<Language, String> localizedText)  // СОБСТВЕННЫЙ сеттер: локализованная карта
-void setText(String text)                          // унаследован от TextView (обычная строка)
-String getText()
+void setText(Map<Language, String> localizedText)  // ключи — значения Language, не коды языков
+void setText(CharSequence text)
+void setText(CharSequence text, TextView.BufferType type)
+CharSequence getText()
 
 // Тема и роль
 void setTheme(Theme theme)            // выбрасывает IllegalArgumentException при null
 Theme getTheme()
+Theme getCurrentTheme()
 void setRole(TextRole role)           // выбрасывает IllegalArgumentException при null; TextRole.CONTROL, TextRole.TITLE
 TextRole getRole()
 
@@ -83,7 +87,7 @@ void setLanguage(Language language)  // выбрасывает IllegalArgumentEx
 Language getLanguage()
 Language getCurrentLanguage()        // переопределение ILocalizable (то же значение, что и getLanguage())
 
-// Хуки интерфейсов (листовой компонент — без пропагации)
+// Эти методы не передают свойства дальше: у текста нет дочерних элементов
 void propagateTheme(Theme theme)     // IThemable: no-op
 void propagateLanguage(Language lang) // ILocalizable: no-op
 ```
@@ -122,9 +126,9 @@ class TextData(
 }
 ```
 
-`TextData` проверяет аргументы и выбрасывает `IllegalArgumentException`, если `value` пустой/blank, если `label` пустая или если Java-клиент передал null-значение метки. Метки сохраняются как неизменяемый снимок с исходным порядком итерации.
+`TextData` вызывает `IllegalArgumentException`, если `value` пуст или состоит из пробелов, словарь `label` пуст или Java-код передал `null` вместо подписи. Объект хранит неизменяемую копию подписей в исходном порядке обхода.
 
-Локализованный resolver всегда присваивает результат: сначала точный язык, иначе первое non-null значение в сохранённом порядке, иначе `""`. Null или пустая локализованная map очищает текст и не оставляет прежнее значение. Обычный `setText(String)` выходит из локализованного режима, поэтому последующая смена языка его не перезаписывает; локализованный setter включает режим снова. Внутренний `TextData.value` никогда не отображается как localization fallback.
+`Text` выбирает точный язык, затем первое значение, отличное от `null`, затем пустую строку. Если важен порядок подстановки, используйте `LinkedHashMap`. Внутренний `TextData.value` не выводится. Пустой словарь или `null`, приведённый к типу словаря, очищает подпись. Обычный `setText(CharSequence)` отключает перевод до следующей передачи словаря. В Java вызов `setText(null)` без указания типа неоднозначен.
 
 ### TextRole
 
@@ -140,8 +144,8 @@ enum TextRole {
 
 | Роль | Размер (px) | Вес | Назначение |
 |------|-----------|--------|-----|
-| `TextRole.CONTROL` | 24 | 500 (medium) | Радиокнопки, вкладки, другие UI-контролы |
-| `TextRole.TITLE` | 32 | 600 (semi-bold) | Заголовки секций, заметный текст |
+| `TextRole.CONTROL` | 24 | 500 | Переключатели, вкладки и другие элементы управления |
+| `TextRole.TITLE` | 32 | 600 | Заголовки секций, выделенный текст |
 
 Вес >= 600 выбирает жирный шрифт (`Font.getBold`); в противном случае — обычный шрифт (`Font.getRegular`). Роль определяет как внешний вид (размер + вес), так и цвет. Цвета заданы для каждой пары роль x тема в [TextTheme.java](../../voboost-components/src/main/java/ru/voboost/components/text/TextTheme.java).
 
@@ -156,7 +160,7 @@ enum TextRole {
 
 ## Рендеринг
 
-Нативный рендеринг текста Android через платформенный `TextView`. Избегает багов с обрезкой на кастомном Canvas. Шрифты загружаются и применяются нативно через `Font.getRegular(context)` и `Font.getBold(context, text)` в зависимости от роли.
+За отрисовку отвечает штатный `TextView`. В зависимости от роли используется `Font.getRegular(context)` или `Font.getBold(context, text)`. Изменение текста также обновляет шрифт.
 
 ## Структура файлов
 
@@ -171,6 +175,8 @@ text/
 
 ## Тестирование
 
+Из корня закреплённой версии библиотеки:
+
 ```bash
-./gradlew test --tests "*TextTest*"
+./gradlew :testJava --tests "*TextTest*"
 ```

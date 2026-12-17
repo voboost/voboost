@@ -4,12 +4,13 @@
   "title": "Voboost CI vehicle evidence",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "releaseIdentity", "producer", "product", "ci", "artifactSet", "artifactSetSha256", "vehicle", "uninstall", "cleanState"],
+  "required": ["schemaVersion", "releaseIdentity", "producer", "product", "sources", "ci", "artifactSet", "artifactSetSha256", "vehicle", "uninstall", "cleanState"],
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "const": 2 },
     "releaseIdentity": { "const": "1.0.0-beta1" },
     "producer": { "$ref": "#/$defs/producer" },
     "product": { "$ref": "#/$defs/product" },
+    "sources": { "$ref": "#/$defs/sources" },
     "ci": { "$ref": "#/$defs/ci" },
     "artifactSet": { "$ref": "#/$defs/artifactSet" },
     "artifactSetSha256": { "$ref": "#/$defs/sha256" },
@@ -34,8 +35,30 @@
     },
     "product": {
       "type": "object", "additionalProperties": false,
-      "required": ["commit", "workflowBlobSha", "sourceDefinitionSha256", "trustDocumentSha256"],
-      "properties": { "commit": { "$ref": "#/$defs/sha1" }, "workflowBlobSha": { "$ref": "#/$defs/sha1" }, "sourceDefinitionSha256": { "$ref": "#/$defs/sha256" }, "trustDocumentSha256": { "$ref": "#/$defs/sha256" } }
+      "required": ["commit", "tree", "workflowBlobSha", "sourceDefinitionSha256", "trustDocumentSha256"],
+      "properties": { "tree": { "$ref": "#/$defs/sha1" }, "commit": { "$ref": "#/$defs/sha1" }, "workflowBlobSha": { "$ref": "#/$defs/sha1" }, "sourceDefinitionSha256": { "$ref": "#/$defs/sha256" }, "trustDocumentSha256": { "$ref": "#/$defs/sha256" } }
+    },
+    "sources": {
+      "type": "object", "additionalProperties": false,
+      "required": ["app", "agents", "inject", "installer"],
+      "properties": {
+        "app": {
+          "type": "object", "additionalProperties": false, "required": ["path", "tree"],
+          "properties": { "path": { "const": "src/app" }, "tree": { "$ref": "#/$defs/sha1" } }
+        },
+        "agents": {
+          "type": "object", "additionalProperties": false, "required": ["path", "tree"],
+          "properties": { "path": { "const": "src/agents" }, "tree": { "$ref": "#/$defs/sha1" } }
+        },
+        "inject": {
+          "type": "object", "additionalProperties": false, "required": ["path", "tree"],
+          "properties": { "path": { "const": "src/inject" }, "tree": { "$ref": "#/$defs/sha1" } }
+        },
+        "installer": {
+          "type": "object", "additionalProperties": false, "required": ["path", "tree"],
+          "properties": { "path": { "const": "src/installer" }, "tree": { "$ref": "#/$defs/sha1" } }
+        }
+      }
     },
     "artifact": {
       "type": "object", "additionalProperties": false, "required": ["id", "digest", "payloadSha256"],
@@ -55,7 +78,7 @@
     "artifactRow": {
       "type": "object", "additionalProperties": false, "required": ["component", "file", "size", "sha256"],
       "properties": {
-        "component": { "enum": ["product", "app", "agents", "inject", "installer", "license", "logo"] },
+        "component": { "enum": ["product", "app", "agents", "inject", "installer"] },
         "file": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
         "size": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "sha256": { "$ref": "#/$defs/sha256" }

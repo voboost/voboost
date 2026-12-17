@@ -4,7 +4,7 @@
 
 [English](component-theme.md) | **Русский**
 
-Общее перечисление (enum) тем для всех компонентов Voboost.
+Общее перечисление тем для всех компонентов Voboost.
 
 ## Файл
 
@@ -36,14 +36,14 @@ boolean isDreamer()                      // true для DREAMER_LIGHT, DREAMER_D
 static boolean isValidThemeValue(@Nullable String value) // строгая валидация
 ```
 
-## Поведение разбора
+## Разбор значения
 
 Метод `fromValue` использует **сравнение без учёта регистра**:
 - `"free-light"`, `"FREE-LIGHT"`, `"Free-Light"` — все возвращают `Theme.FREE_LIGHT`
 - Недопустимые значения (null, пустая строка, неизвестные) по умолчанию дают `Theme.FREE_DARK`
-- Для строгой валидации сначала проверяйте значения через `isValidThemeValue()`
+- `isValidThemeValue("FREE-LIGHT")` возвращает `false`: проверка учитывает регистр. Ни один метод не удаляет пробелы по краям: `" free-light "` не проходит проверку и даёт `FREE_DARK` при разборе
 
-**Примеры:**.
+Примеры:
 ```java
 // Простой разбор — используется FREE_DARK как запасное значение
 Theme theme = Theme.fromValue(configValue);
@@ -67,12 +67,12 @@ if (Theme.isValidThemeValue(userInput)) {
 
 ## Архитектурное решение
 
-Java enum (а не Kotlin), потому что:
+Перечисление объявлено на Java по трём причинам:
 1. Используется напрямую в Java-коде View
 2. Без проблем работает в Kotlin
 3. Не требует преобразования между слоями
 
-Проекты-потребители (например, voboost-config) должны использовать именно это общее перечисление `Theme`, а не определять собственное, поскольку voboost-components — самостоятельная библиотека, которую можно применять вне инфраструктуры voboost.
+Используйте общее перечисление `Theme` из `voboost-components`, не создавайте копию в приложении.
 
 ## Лучшие практики
 
@@ -84,7 +84,7 @@ Java enum (а не Kotlin), потому что:
    theme = Theme.fromValue(configValue);
    ```
 
-2. **Валидируйте внешний ввод** перед разбором
+2. **Проверяйте внешний ввод** перед разбором
    ```java
    if (Theme.isValidThemeValue(userInput)) {
        theme = Theme.fromValue(userInput);
@@ -102,7 +102,7 @@ Java enum (а не Kotlin), потому что:
 
 ## Интерфейс IThemable
 
-Компоненты, поддерживающие переключение тем, реализуют `IThemable`:
+Контейнеры передают тему через `IThemable`. Не каждый объект с методом `setTheme` реализует этот интерфейс:
 
 ```java
 public interface IThemable {
@@ -112,7 +112,7 @@ public interface IThemable {
 }
 ```
 
-**Шаблоны реализации:**.
-- **Контейнерные компоненты** (Screen, Panel, Section, Tabs): берут snapshot непосредственных `IThemable`-детей и один раз вызывают `setTheme()` каждого; глубиной владеют setter-ы детей
-- **Листовые компоненты** (Button, Checkbox, Text, Radio, Select): реализуют `propagateTheme()` как пустой метод (Text, Toast) или делегируют примитиву через `primitive.setTheme()` (Button, Checkbox, Radio, Select); Hint пробрасывает в собственный `setTheme`
-- **Тематичные не-IThemable** (Dialog, Popup): предоставляют `setTheme(Theme)`/`getCurrentTheme()`, но НЕ реализуют `IThemable`. Это overlay-контейнеры (не custom View с дочерними элементами для проброса темы), поэтому реализация интерфейса намеренно пропущена
+Как передаётся тема:
+- `Screen` передаёт тему в `Tabs`, панели и текущее уведомление `Toast`. `Panel` и `Section` вызывают `setTheme()` у непосредственных дочерних элементов с `IThemable`. За дальнейшую передачу отвечают сами элементы
+- У `Tabs`, `Text` и `Toast` метод `propagateTheme()` пуст. `Button`, `Checkbox`, `Radio` и `Select` вызывают `primitive.setTheme()`, а `Hint` — собственный `setTheme()`
+- Dialog и Popup открываются поверх основного интерфейса. Они предоставляют `setTheme(Theme)` и `getCurrentTheme()`, но не реализуют `IThemable`

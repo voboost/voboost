@@ -67,7 +67,7 @@ test("actual owning Gradle JUnit declaration and CDATA retain exact tests and re
     ["settings-copy-junit.xml", "ru.voboost.agents.settings.SettingsCopyEvidenceTest", 1],
     ["forced-ev-junit.xml", "ru.voboost.agents.vehicle.drive.forcedev.VehicleDriveForcedEvDisarmSnapshotRegressionTest", 7],
   ] as const) {
-    const xml = readFileSync(new URL(`../../testdata/emulator-cycle64/${file}`, import.meta.url), "utf8");
+    const xml = readFileSync(new URL(`./fixtures/emulator-cycle64/${file}`, import.meta.url), "utf8");
     assert.equal(junit(xml, name), count);
     for (const value of [
       xml.replace("<![CDATA[", "<![CDATA[<testcase name=\"not-a-test\"/><failure/>"),

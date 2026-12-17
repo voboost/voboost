@@ -3,15 +3,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, symlinkSync, realpathSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { createHash } from "node:crypto";
-import { stripTypeScriptTypes } from "node:module";
-import { NativeSession, invocation, nativeReadTransportTimeout } from "../emulator/native-session.ts";
-import { spawnAdapter, voyemuInvocation, retainTimedOutDeviceOperation } from "../../release/emulator-gate.ts";
+import { NativeSession, invocation, nativeDispatch, nativeReadTransportTimeout } from "../emulator/native-session.ts";
+import { createRecorder, spawnAdapter, voyemuInvocation } from "../../release/emulator-gate.ts";
 
 async function fixture(mutate?: (inv: any, root: string) => void, deadline?: "boot" | "snapshot" | "both") {
-  const root = join(realpathSync("."), "native-dispatch-" + randomUUID());
+  const root = join(realpathSync("."), "build/unit-fixtures", "native-dispatch-" + randomUUID());
   const executable = join(root, ".local/native-cpp/bin/voyemu");
   mkdirSync(join(root, ".local/native-cpp/bin"), { recursive: true, mode: 0o700 });
+  try {
   const script = `#!${process.execPath}\nimport fs from 'node:fs';const q=JSON.parse(fs.readFileSync(process.argv[6],'utf8'));console.log(JSON.stringify({schema:2,request_id:q.request_id,operation_id:'c'.repeat(32),ok:true,elapsed_ms:1,result:{ok:true,session_id:q.session.id,android_pid:123,stopped:false,deliveries:{android:{pid:123,serial:'emulator-5554',quickboot:{mode:'restored'}}}}}));\n`;
   writeFileSync(executable, script, { mode: 0o700 });
   const config = { executable, root, profile: "free-09", session: { id: "a".repeat(32), ownership_id: "b".repeat(32) } };
@@ -21,15 +20,16 @@ async function fixture(mutate?: (inv: any, root: string) => void, deadline?: "bo
   };
   let run = adapter;
   if (deadline) {
-    const source = readFileSync(new URL("../../release/emulator-gate.ts", import.meta.url), "utf8");
-    const block = source.slice(source.indexOf("const record = async"), source.indexOf("const immutable =", source.indexOf("const record = async")));
     const output = join(root, "evidence"); mkdirSync(output);
     const evidence = { actions: [], cases: [{ number: 12, actions: [] }], activeOperation: null };
-    const deps = { retainTimedOutDeviceOperation, nativeReadTransportTimeout, settingsNavigationDeadline: null, deferred: false, firstBootCaptureDeadline: deadline === "snapshot" ? null : performance.now() + 10000, snapshotReadbackDeadline: deadline === "boot" ? null : performance.now() + 9000, performance, Unavailable: Error, bootBudgetPhase: "capture", evidence, caseNumber: 12, nativeConfig: config, regular: () => {}, readFileSync, join, c: { output }, writeFileSync, digest: (bytes: any) => createHash("sha256").update(bytes).digest("hex"), regression: null, assertRegressionInvocation: () => {}, adapter, MAX_CAPTURE: 1048576, serial: "emulator-5554", persist: () => {} };
-    run = new Function(...Object.keys(deps), stripTypeScriptTypes(block) + "return record;")(...Object.values(deps));
+    run = createRecorder({ adapter, evidence, nativeConfig: config, c: { output }, deferred: false,
+      state: { caseNumber: 12, serial: "emulator-5554", settingsNavigationDeadline: null, keyboardCaptureScope: null,
+        bootBudgetPhase: "capture", firstBootCaptureDeadline: deadline === "snapshot" ? null : performance.now() + 10000,
+        snapshotReadbackDeadline: deadline === "boot" ? null : performance.now() + 9000 },
+      persist: () => assert.ok(!JSON.stringify(evidence).includes(config.session.ownership_id)) });
   }
   const client = new NativeSession(config, join(root, "requests"), run, () => ({ width: 1920, height: 720 }));
-  try { return await client.status(); } finally { rmSync(root, { recursive: true, force: true }); }
+  return await client.status(); } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
 test("actual NativeSession.status dispatches installed fixture through production spawnAdapter", async () => {
@@ -66,6 +66,62 @@ for (const [name, mutate] of Object.entries({
 
 test("native-looking arbitrary executable receives no admission", async () => {
   await assert.rejects(() => spawnAdapter({ executable: "/untrusted/.local/native-cpp/bin/voyemu", args: ["test", "--root", "/untrusted", "--request", "/private/request.json"], timeoutMs: 100, voyemu: true }), /only packaged installer or official Voyemu allowed/);
+});
+
+test("recorded session.ui reads stay budget-clipped, ownership-free and uniquely identified", async () => {
+  const root = join(realpathSync("."), "build/unit-fixtures", "native-dispatch-recorder-" + randomUUID());
+  const executable = join(root, ".local/native-cpp/bin/voyemu");
+  mkdirSync(join(root, ".local/native-cpp/bin"), { recursive: true, mode: 0o700 });
+  const output = join(root, "evidence");
+  try {
+    mkdirSync(output);
+    writeFileSync(executable, "fixture executable", { mode: 0o700 });
+    const config = { executable, root, profile: "free-09", session: { id: "a".repeat(32), ownership_id: "b".repeat(32) } };
+    const evidence = { actions: [], cases: [{ number: 12, actions: [] }], activeOperation: null };
+    let now = 1000;
+    const dispatched: any[] = [];
+    const adapter = async (inv: any) => {
+      assert.equal(nativeDispatch(inv), true);
+      assert.equal(nativeReadTransportTimeout({...inv}, 123), 123);
+      const request = JSON.parse(readFileSync(inv.args[4], "utf8"));
+      assert.deepEqual(request.session, config.session);
+      assert.equal(request.timeout_ms, 3796);
+      dispatched.push(inv);
+      return { exitCode: 0, stderr: "", stdout: JSON.stringify({ schema: 2, request_id: request.request_id, operation_id: "c".repeat(32), ok: true, elapsed_ms: 1, result: { format: "voyemu.session.ui.v1", profile: config.profile, session_id: config.session.id, status: "ready", complete: true, atomic_ui_state: false, cluster: null, multimedia: [{ screen: "primary", status: "ok", complete: true, source: "android.ui", nodes: [], windows: [] }, null] } }) };
+    };
+    const run = createRecorder({ adapter, evidence, nativeConfig: config, c: { output }, deferred: false, now: () => now,
+      state: { caseNumber: 12, serial: "emulator-5554", settingsNavigationDeadline: null, keyboardCaptureScope: null, bootBudgetPhase: "capture", firstBootCaptureDeadline: 4500, snapshotReadbackDeadline: 4000 },
+      persist: () => assert.ok(!JSON.stringify(evidence).includes(config.session.ownership_id)) });
+    const client = new NativeSession(config, join(root, "requests"), run, () => ({ width: 1920, height: 720 }));
+    await client.primaryMultimediaUi(3796);
+    now = 3999;
+    await client.primaryMultimediaUi(3796);
+    now = 4000;
+    await assert.rejects(client.primaryMultimediaUi(3796), /snapshot readback budget exhausted/);
+    // Unique monotonic action ids of the real record, never reused after cleanup of the dispatch.
+    assert.deepEqual(evidence.actions.map((row: any) => row.id), [1, 2]);
+    assert.deepEqual(evidence.cases[0].actions, [1, 2]);
+    for (const row of evidence.actions) {
+      assert.equal(row.nativeOperation, "session.ui");
+      assert.equal(row.exitCode, 0);
+      assert.ok(row.artifacts.some((artifact: any) => artifact.kind === "request"));
+      assert.ok(row.artifacts.some((artifact: any) => artifact.kind === "stdout"));
+      // The retained public request is redacted to the bare session identity.
+      const retained = JSON.parse(readFileSync(row.nativeRequest, "utf8"));
+      assert.deepEqual(retained.session, {id: config.session.id});
+      for (const artifact of row.artifacts) assert.ok(!readFileSync(artifact.path,"utf8").includes(config.session.ownership_id));
+      assert.ok(!JSON.stringify(retained).includes(config.session.ownership_id));
+    }
+    assert.equal(dispatched.length, 2);
+    const ids = dispatched.map(inv => JSON.parse(readFileSync(inv.args[4], "utf8")).request_id);
+    assert.notEqual(ids[0], ids[1]);
+    assert.deepEqual(dispatched.map(inv => inv.timeoutMs), [8000, 5001]);
+    for (const inv of dispatched) {
+      assert.equal(nativeDispatch(inv), false);
+      assert.equal(nativeReadTransportTimeout(inv, 123), 123);
+    }
+    assert.equal(evidence.activeOperation, null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("official legacy Node status and verify argv remain dispatchable", async () => {

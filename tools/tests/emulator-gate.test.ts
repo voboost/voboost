@@ -11,7 +11,9 @@ import { NativeInputRejected } from "../emulator/native-session.ts";
 import { windowModel } from "../emulator/window-fixture.ts";
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { stripTypeScriptTypes } from "node:module";
+import { after as afterKeyboard } from "node:test";
+import { keyboardEvidence } from "./native-capture-fixture.ts";
+import { keyboardDiagnosticRequest,keyboardDiagnosticEvidence,focusEditor,rememberKeyboardFrame,dispatchKeyboardFrame,verifyKeyboardPrefix,scopedKeyboardCapture,fixedOrder } from "../../release/emulator-gate.ts";
 import { createHash } from "node:crypto";
 import { installerLog } from "./installer-diagnostic-fixture.ts";
 import {
@@ -174,13 +176,13 @@ test("intermediate observer retains its actual incomplete identity without subst
   assert.equal(retained[0].bootCompleted, false, "an actual identity does not claim completed boot proof");
 });
 test("actual closed Inspect transition retries only a completed bounded transport failure", () => {
-  const result = { exitCode: 1, stdout: "", stderr: readFileSync(new URL("../../testdata/emulator-cycle64/inspect-closed-stderr.txt", import.meta.url), "utf8") };
+  const result = { exitCode: 1, stdout: "", stderr: readFileSync(new URL("./fixtures/emulator-cycle64/inspect-closed-stderr.txt", import.meta.url), "utf8") };
   assert.equal(offlineObservation(result), true);
   assert.equal(offlineObservation({ ...result, stderr: "Emulator acceptance failed: emulator operation failed (Some(1)): adb: device offline\n" }), true);
   for (const changed of [{ ...result, timedOut: true }, { ...result, overflow: true }, { ...result, signal: "SIGTERM" }, { ...result, exitCode: null }, { ...result, exitCode: 0 }, { ...result, stderr: "root read failed: permission denied" }, { ...result, stderr: "runtime lease identity changed" }]) assert.equal(offlineObservation(changed), false);
 });
 test("actual closed boot capture retries only terminal bounded transport loss", () => {
-  const result = { exitCode: 1, stdout: "", stderr: readFileSync(new URL("../../testdata/emulator-cycle79/boot-capture-closed-stderr.txt", import.meta.url), "utf8") };
+  const result = { exitCode: 1, stdout: "", stderr: readFileSync(new URL("./fixtures/emulator-cycle79/boot-capture-closed-stderr.txt", import.meta.url), "utf8") };
   assert.equal(offlineObservation(result), true);
   for (const changed of [
     { ...result, exitCode: 0 }, { ...result, exitCode: null },
@@ -515,7 +517,7 @@ test("functional schema rejects old phase receipts caller extras and unavailable
   assert.equal(validate(terminal), false, "terminal case26 needs a named subcheck");
 });
 test("actual cycle64 semantic false capture and empty terminal proof are rejected", () => {
-  const evidence = JSON.parse(readFileSync(new URL("../../testdata/emulator-cycle64/semantic-discrepancies.json", import.meta.url), "utf8"));
+  const evidence = JSON.parse(readFileSync(new URL("./fixtures/emulator-cycle64/semantic-discrepancies.json", import.meta.url), "utf8"));
   assert.throws(() => functionalEvidence(evidence), /capture pass lacks/);
   assert.throws(() => functionalEvidence({ ...evidence, cases: [evidence.cases[2]] }), /case26 lacks/);
 });
@@ -826,7 +828,7 @@ async function lifecycle(options: { canonicalProgress?: boolean; residentDiagnos
           if (options.residentDiagnostics === "malformed") (resident as any).lastUnsafeNativeFailure.targetPid = "123";
         }
         if (options.residentEndpoint) {
-          const root = process.env.VOBOOST_INJECT_CONTRACT_ROOT || new URL("../../../voboost-inject/", import.meta.url).pathname;
+          const root = new URL("../../src/inject/", import.meta.url).pathname;
           const endpoint = JSON.parse(readFileSync(join(root, "daemon/tests/fixtures/current-endpoint146.json"), "utf8")).accepted;
           Object.assign(resident.injections[0], {documentGeneration:endpoint.desiredDocumentGeneration,lifecycleGeneration:"17",currentEndpoint:endpoint});
           if (options.residentEndpoint === "numeric-document") endpoint.acceptedStatus.documentGeneration = Number(endpoint.acceptedStatus.documentGeneration);
@@ -1019,7 +1021,7 @@ test("case three reuses normal removal proof only with fresh absent status and t
   }
 });
 
-const historicalInstall = () => JSON.parse(readFileSync(new URL("../../testdata/emulator-cycle65/completed-old-install.json", import.meta.url), "utf8"));
+const historicalInstall = () => JSON.parse(readFileSync(new URL("./fixtures/emulator-cycle65/completed-old-install.json", import.meta.url), "utf8"));
 
 test("preparation accepts retained completed older installation only before normal CLI cleanup", async () => {
   const { e, calls } = await lifecycle({ historicalOperation: historicalInstall() });
@@ -1028,7 +1030,7 @@ test("preparation accepts retained completed older installation only before norm
   assert.equal(calls.filter((c) => c.args[0] === "--uninstall").length, 2);
 });
 
-const failedHistoricalInstall = () => JSON.parse(readFileSync(new URL("../../testdata/emulator-cycle109/failed-old-install.json", import.meta.url), "utf8"));
+const failedHistoricalInstall = () => JSON.parse(readFileSync(new URL("./fixtures/emulator-cycle109/failed-old-install.json", import.meta.url), "utf8"));
 
 test("preparation cleans failed previous-boot install through packaged CLI without borrowing reboot evidence", async () => {
   const failed = failedHistoricalInstall();
@@ -1693,36 +1695,40 @@ test("drawer switch reacquires semantic target only after definitive missing win
  const old=node(24),fresh=node(25),window={id:24,type:3,layer:0,bounds:{x:0,y:0,width:1224,height:720}};
  const rejection=()=>new NativeInputRejected("r","o","missing","TEST_INPUT_STALE",{reason:"window_missing",expected_window:window});
  let taps:any[]=[],reads=0;
- await tapDrawerSwitch({tap:async n=>{taps.push(n);if(taps.length===1) throw rejection();}},old,async()=>{reads++;return fresh;},100,()=>1);
- assert.deepEqual(taps,[old,fresh]);assert.equal(reads,1);
+ // The switch is non-idempotent: even a proven correlated non-dispatch never earns a second tap.
+ await assert.rejects(tapDrawerSwitch({tap:async n=>{taps.push(n);if(taps.length===1) throw rejection();}},old,async()=>{reads++;return fresh;},100,()=>1),/second tap forbidden/);
+ assert.deepEqual(taps,[old]);assert.equal(reads,1);
  for(const failure of [new Error("delivered or unknown"),new NativeInputRejected("r","o","source","TEST_INPUT_STALE",{reason:"source_changed"}),new NativeInputRejected("r","o","wrong","TEST_INPUT_STALE",{reason:"window_missing",expected_window:{...window,id:99}})]) {
   reads=0;taps=[];
   await assert.rejects(tapDrawerSwitch({tap:async n=>{taps.push(n);throw failure;}},old,async()=>{reads++;return fresh;},100,()=>1));
   assert.equal(taps.length,1);assert.equal(reads,0);
  }
  for(const changed of [old,node(25,true),{...fresh,packageName:"foreign"},{...fresh,className:"foreign"}]) {
-  taps=[];await assert.rejects(tapDrawerSwitch({tap:async n=>{taps.push(n);throw rejection();}},old,async()=>changed,100,()=>1));assert.equal(taps.length,1);
+  taps=[];await assert.rejects(tapDrawerSwitch({tap:async n=>{taps.push(n);throw rejection();}},old,async()=>changed,100,()=>1),/changed during reacquisition/);assert.equal(taps.length,1);
  }
- taps=[];await assert.rejects(tapDrawerSwitch({tap:async n=>{taps.push(n);throw rejection();}},old,async()=>fresh,100,()=>1));assert.equal(taps.length,2);
+ taps=[];await assert.rejects(tapDrawerSwitch({tap:async n=>{taps.push(n);throw rejection();}},old,async()=>fresh,100,()=>1),/second tap forbidden/);assert.equal(taps.length,1);
  taps=[];await assert.rejects(tapDrawerSwitch({tap:async n=>{taps.push(n);throw rejection();}},old,async()=>{throw new Error("drawer reacquisition crossed boot identity");},100,()=>1),/crossed boot/);assert.equal(taps.length,1);
  taps=[];reads=0;await assert.rejects(tapDrawerSwitch({tap:async n=>{taps.push(n);throw rejection();}},old,async()=>{reads++;return fresh;},1,()=>1));assert.equal(reads,0);
 });
 
-test("drawer held switch boot fences do not invalidate InstallerUi observation",()=>{
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const start=source.indexOf("    const tapSwitch = async");
- const body=source.slice(start,source.indexOf("    const drawerCheck = async",start)).replace(/\/\/[^\n]*/g,"");
- assert.equal((body.match(/await probe\(true\)/g)||[]).length,2);
- assert.doesNotMatch(body,/bootObservation\(|inspect\(|ui\.call\(/);
- assert.match(body,/drawer reacquisition crossed boot identity/);
-});
+import {switchDrawer,cycleDrawer} from "../../release/emulator-gate.ts";
+function modeScene(node:any,text:string){
+ return [node,{packageName:node.packageName,resource:node.packageName+":id/tv_title",visibleToUser:true,parent:0,text}];
+}
 
-test("actual InstallerUi rejects diagnostic-invalidated drawer node and accepts direct boot read",async()=>{
- const directory=mkdtempSync(join(tmpdir(),"drawer-node-lifetime-"));
+test("actual InstallerUi rejects diagnostic-invalidated drawer node and accepts direct boot read",async t=>{
+ const parent=join(process.cwd(),"build/unit-fixtures");mkdirSync(parent,{recursive:true});
+ const directory=mkdtempSync(join(parent,"drawer-node-lifetime-"));t.after(()=>removeSystemFixture(directory,{recursive:true}));
  const owner="com.qinggan.app.launcher";
  const makeNode=()=>({text:"",packageName:owner,resource:owner+":id/force_ev_switcher",className:"android.view.View",enabled:true,visibleToUser:true,selected:false,bounds:[669,172,750,214],windowRef:{capture:{},id:24,type:3,layer:0,active:true,inputFocused:true,rootStatus:"available",rootPackage:owner,bounds:[0,0,1224,720],scope:"default-display",captureEnd:1,title:""}} as any);
- let dispatches=0;
- const ui=new InstallerUi("/package/voboost-installer","emulator-5562",join(directory,"ui"),async()=>({exitCode:0,stdout:JSON.stringify({schemaVersion:1,serial:"emulator-5562",body:"boot"})+"\n",stderr:""}),async()=>{},async()=>[makeNode()],async()=>{dispatches++;return {};});
+ let dispatches=0, rejectInput=false;
+ const ui=new InstallerUi("/package/voboost-installer","emulator-5562",join(directory,"ui"),async()=>({exitCode:0,stdout:JSON.stringify({schemaVersion:1,serial:"emulator-5562",body:"boot"})+"\n",stderr:""}),async()=>{},async()=>[makeNode()],async()=>{
+   dispatches++;
+   if(rejectInput) throw new NativeInputRejected("r","o","missing","TEST_INPUT_STALE",{
+     reason:"window_missing",expected_window:{id:24,type:3,layer:0,bounds:{x:0,y:0,width:1224,height:720}},
+   });
+   return {};
+ });
  const stale=(await ui.snapshot())[0];
  await ui.call({action:"boot-observation"});
  await assert.rejects(tapDrawerSwitch(ui,stale,async()=>{throw new Error("must not reacquire local stale guard");},100,()=>1),/stale or foreign UI node/);
@@ -1730,37 +1736,48 @@ test("actual InstallerUi rejects diagnostic-invalidated drawer node and accepts 
  const current=(await ui.snapshot())[0];
  // A direct root/Enforcing read is outside InstallerUi.callObserved.
  const readBoot=async()=>"same-boot";assert.equal(await readBoot(),"same-boot");
- await tapDrawerSwitch(ui,current,async()=>{throw new Error("no rejection");},100,()=>1);
+ const observer={source_instance:"drawer-observer",observer_pid:123};
+ await switchDrawer({ui,probe:readBoot,stableDrawer:async()=>{throw Error("no rejection");},state:{nativeInputTree:observer}},current);
  assert.equal(dispatches,1);
  await assert.rejects(ui.tap(current),/stale or foreign UI node/);
+ rejectInput=true;
+ for(const [drift,reason] of [
+   [{source_instance:"replaced"},/crossed observer epoch/],
+   [{observer_pid:456},/crossed observer epoch/],
+   [{boot:"other"},/crossed boot identity/],
+   [{},/second tap forbidden/],
+ ] as const) {
+   const state={nativeInputTree:{...observer}}, original=(await ui.snapshot())[0];
+   const before=dispatches;
+   let reads=0,boot="same-boot";
+   await assert.rejects(switchDrawer({ui,state,probe:async()=>boot,stableDrawer:async()=>{
+     reads++;
+     if("boot" in drift) boot=drift.boot;
+     else Object.assign(state.nativeInputTree,drift);
+     return ui.snapshot();
+   }},original),reason);
+   assert.equal(reads,1);assert.equal(dispatches,before+1);
+ }
 });
 
 // Exercise the actual closed-over navigation implementation with a deterministic
 // transport. No alternate implementation of the readback state machine.
-const settings185Source = readFileSync(new URL("../../release/emulator-gate.ts", import.meta.url), "utf8");
-const settings185Start = settings185Source.indexOf("  const open = async () => {");
-const settings185End = settings185Source.indexOf("\n  const ", settings185Start + 20);
-const settings185Block = settings185Source.slice(settings185Start, settings185End);
-const settings185Executable = stripTypeScriptTypes(settings185Block, { mode: "strip" });
-const Settings185AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+import {openSettings, Unavailable as SettingsPowerUnavailable} from "../../release/emulator-gate.ts";
 
 const settings185Tab = (checked = false, focused = true, pane = false) => ({
-  packageName: "settings", text: "Voboost", clickable: true, visibleToUser: true, checked, pane,
-  windowRef: { type: 1, rootPackage: "settings", active: focused, inputFocused: focused },
+  packageName: "com.qinggan.app.setting", text: "Voboost", clickable: true, visibleToUser: true, checked, enabled:!checked || pane, bounds:[0,0,100,50],
+  windowRef: { type: 1, rootPackage: "com.qinggan.app.setting", active: focused, inputFocused: focused },
 });
 async function runSettings185(frames: any[][], changeBootAt = Infinity, powerOverride: any = {}) {
   let reads = 0, taps = 0, recovery = 0, bootReads = 0;
-  const fn = new Settings185AsyncFunction("ui", "bootObservation", "ownership", "inspect", "selectedSettingsTab", "focusedApplication", "settingsForeground", "SETTINGS", "native", "hiddenVoboostMenuScroll", "Unavailable", `let settingsNavigationDeadline; let firstBootCaptureDeadline; ${settings185Executable}; await open();`);
-  const promise = fn({ snapshot: async () => frames[Math.min(reads++, frames.length - 1)], tap: async () => { taps++; }, call: async (request: any) => { if (request.action === "key") recovery++; } },
-    async () => ({ bootCompleted: true, boot: ++bootReads >= changeBootAt ? "other" : "same" }), async () => {},
-    async () => ({ boot: "same", bootCompleted: true, body: "  mCurrentFocus=Window{abc u0 com.qinggan.app.launcher/com.qinggan.secondlauncher.activity.SecondMainActivity}" }),
-    (nodes: any[]) => nodes.some(n => n.checked && n.pane && n.windowRef.active && n.windowRef.inputFocused),
-    (n: any) => n.windowRef.active && n.windowRef.inputFocused,
-    async () => { throw new Error("foreground unavailable"); }, "settings",
+  const promise = openSettings({deadlines:{}, ui:{ snapshot: async () => frames[Math.min(reads++, frames.length - 1)], tap: async () => { taps++; }, call: async (request: any) => { if (request.action === "key") recovery++; } },
+    bootObservation:async () => ({ bootCompleted: true, boot: ++bootReads >= changeBootAt ? "other" : "same" }), ownership:async () => {},
+    inspect:async () => ({ boot: "same", bootCompleted: true, body: "  mCurrentFocus=Window{abc u0 com.qinggan.app.launcher/com.qinggan.secondlauncher.activity.SecondMainActivity}" }),
+    settingsForeground:async () => { throw new Error("foreground unavailable"); }, native:
     { system: async () => { if (powerOverride.fail) throw new Error("private transport details"); return {
       boot_id: powerOverride.boot ?? "same", value: { boot_id: powerOverride.valueBoot ?? "same",
         power: { status: "ready", complete: true, display_ready: true, wakefulness: "Awake", display_state: "ON", ...powerOverride } },
-    }; } }, hiddenVoboostMenuScroll, class SettingsPowerUnavailable extends Error {});
+    }; } } });
   return { promise, counts: () => ({ reads, taps, recovery }) };
 }
 test("focused unchecked readback waits for real checked pane without replay", async () => {
@@ -1798,13 +1815,13 @@ test("Settings power preflight rejects asleep, incomplete, foreign boot before a
     { boot: "other" }, { valueBoot: "other" },
   ]) {
     const r = await runSettings185([[settings185Tab()]], Infinity, override);
-    await assert.rejects(r.promise, error => error.constructor.name === "SettingsPowerUnavailable" && /power preflight rejected/.test(error.message));
+    await assert.rejects(r.promise, error => error instanceof SettingsPowerUnavailable && /power preflight rejected/.test(error.message));
     assert.deepEqual(r.counts(), { reads: 0, taps: 0, recovery: 0 });
   }
 });
 test("Settings power preflight transport failure is typed and sanitizes transport details", async () => {
   const r = await runSettings185([[settings185Tab()]], Infinity, { fail: true });
-  await assert.rejects(r.promise, error => error.constructor.name === "SettingsPowerUnavailable" && error.message === "Settings navigation power preflight unavailable");
+  await assert.rejects(r.promise, error => error instanceof SettingsPowerUnavailable && error.message === "Settings navigation power preflight unavailable");
   assert.deepEqual(r.counts(), { reads: 0, taps: 0, recovery: 0 });
 });
 
@@ -1819,9 +1836,6 @@ test("case failure stack artifact excludes messages, requests and external frame
   assert.deepEqual(caseFailureFrames("private data"), []);
   error.stack = "Error\n" + Array.from({length:80}, () => `    at safe (file://${root}release/emulator-gate.ts:1:2)`).join("\n");
   assert.equal(caseFailureFrames(error).length,32);
-  const source = readFileSync(new URL("../../release/emulator-gate.ts", import.meta.url), "utf8");
-  assert.ok(source.includes("case-${number}-stack-${stackSha}.json"));
-  assert.ok(source.includes("artifacts: [stackPath]"));
 });
 
 
@@ -1852,17 +1866,14 @@ test("drawer mode card reacquires only unchanged semantic mode after correlated 
 
 
 test("actual drawer mode cycle checks boot before replay without invalidating UI observation",async()=>{
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const start=source.indexOf("    const cycle = async (raw: number, armed: boolean) => {");
- const body=source.slice(start,source.indexOf("    await drawerCheck(",start)).replace("const cycle = async (raw: number, armed: boolean)","const cycle = async (raw, armed)");
- assert.doesNotMatch(body,/ui\.tap\(|bootObservation\(|ui\.call\(/);
- const run=new (Object.getPrototypeOf(async function(){}).constructor)("probe","stableDrawer","drawerModeCard","tapDrawerModeCard","ui","drawerState","nativeInputTree",body+"return cycle(3,true);");
  const owner="com.qinggan.app.launcher",node={packageName:owner,resource:owner+":id/rl_root",className:"android.widget.RelativeLayout",clickable:true,enabled:true,visibleToUser:true,windowRef:{id:24,type:3,layer:0,bounds:[0,0,1224,720],rootPackage:owner,rootStatus:"available"}};
  const failure=()=>new NativeInputRejected("r","o","missing","TEST_INPUT_STALE",{reason:"window_missing",expected_window:{id:24,type:3,layer:0,bounds:{x:0,y:0,width:1224,height:720}}});
  for(const change of ["none","boot","source","observer"]) {
   const nativeInputTree={source_instance:"original",observer_pid:123,revision:1};
   let reads=0,taps=0,probes=0,states=0;
-  const result=run(async()=>++probes===2 && change==="boot"?"new":"old",async()=>{reads++;nativeInputTree.revision++;if(reads===2 && change==="source")nativeInputTree.source_instance="new";if(reads===2 && change==="observer")nativeInputTree.observer_pid=456;return {node:reads===1?node:{...node,windowRef:{...node.windowRef,id:25}},caption:"Electric"};},x=>x,tapDrawerModeCard,{tap:async()=>{if(++taps===1)throw failure();}},async(raw,armed)=>{states++;assert.equal(raw,3);assert.equal(armed,true);return "confirmed";},nativeInputTree);
+  const result=cycleDrawer({state:{nativeInputTree},probe:async()=>++probes===2 && change==="boot"?"new":"old",
+    stableDrawer:async()=>{reads++;nativeInputTree.revision++;if(reads===2 && change==="source")nativeInputTree.source_instance="new";if(reads===2 && change==="observer")nativeInputTree.observer_pid=456;return modeScene(reads===1?node:{...node,windowRef:{...node.windowRef,id:25}},"Electric");},
+    ui:{tap:async()=>{if(++taps===1)throw failure();}},drawerState:async(raw,armed)=>{states++;assert.equal(raw,3);assert.equal(armed,true);return "confirmed";}},3,true);
   if(change!=="none") {await assert.rejects(result,/crossed boot|observer epoch/);assert.equal(taps,1);assert.equal(states,0);}
   else {assert.equal(await result,"confirmed");assert.equal(taps,2);assert.equal(states,1);}
   assert.equal(reads,2);assert.equal(probes,2);
@@ -1881,10 +1892,6 @@ test("drawer entry explicitly prepares observed OEM Home instead of assuming Set
  }
  let probes=0;await assert.rejects(prepareDrawerHome({call:async()=>{},snapshot:async()=>frame()} as any,async()=>++probes===1?"old":"new",100,()=>1),/crossed boot/);
  await assert.rejects(prepareDrawerHome({call:async()=>{},snapshot:async()=>{throw Error("observer epoch changed");}} as any,async()=>"same",100,()=>1),/observer epoch/);
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const arm=source.slice(source.indexOf('await drawerCheck("fev-drawer-arm"'),source.indexOf('await drawerCheck("fev-drawer-hybrid"'));
- assert.ok(arm.indexOf("await toggle(VEHICLE.fev,true)")<arm.indexOf("await prepareDrawerHome("));
- assert.ok(arm.indexOf("await prepareDrawerHome(")<arm.indexOf("findSwitch(await stableDrawer())"));
 });
 
 
@@ -1913,22 +1920,16 @@ test("accepted drawer gesture awaits a fenced power card without additional inpu
  assert.equal(boundedReads,64);
  let lateClock=0;
  await assert.rejects(awaitDrawerPowerCard({snapshot:async()=>{lateClock=100;return visible;}} as any,async()=>"same","same",100,()=>lateClock),/not visible before deadline/);
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const open=source.slice(source.indexOf("const openDrawer = async"),source.indexOf("const stableDrawer = async"));
- assert.equal((open.match(/action: "gesture"/g)??[]).length,1);
- assert.ok(open.includes("awaitDrawerPowerCard(ui"));
 });
 
 test("drawer mode operation excludes delayed preparation and admits one 6.2 second reacquisition",async()=>{
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const start=source.indexOf("    const cycle = async (raw: number, armed: boolean) => {");
- const body=source.slice(start,source.indexOf("    await drawerCheck(",start)).replace("const cycle = async (raw: number, armed: boolean)","const cycle = async (raw, armed)");
- const run=new (Object.getPrototypeOf(async function(){}).constructor)("probe","stableDrawer","drawerModeCard","tapDrawerModeCard","ui","drawerState","nativeInputTree","performance",body+"return cycle(4,true);");
  const owner="com.qinggan.app.launcher",node={packageName:owner,resource:owner+":id/rl_root",className:"android.widget.RelativeLayout",clickable:true,enabled:true,visibleToUser:true,windowRef:{id:26,type:3,layer:0,bounds:[0,0,1224,720],rootPackage:owner,rootStatus:"available"}};
  const rejection=()=>new NativeInputRejected("r","o","missing","TEST_INPUT_STALE",{reason:"window_missing",expected_window:{id:26,type:3,layer:0,bounds:{x:0,y:0,width:1224,height:720}}});
  for(const delay of [6200,10001]) {
   let clock=0,reads=0,taps=0,confirmed=0;
-  const result=run(async()=>"same",async()=>{clock+=++reads===1?6200:delay;return {node:reads===1?node:{...node,windowRef:{...node.windowRef,id:28}},caption:"Hybrid"};},x=>x,(ui,initial,reacquire,deadline)=>tapDrawerModeCard(ui,initial,reacquire,deadline,()=>clock),{tap:async()=>{if(++taps===1)throw rejection();}},async()=>{confirmed++;return "confirmed";},{source_instance:"same",observer_pid:123},{now:()=>clock});
+  const result=cycleDrawer({now:()=>clock,state:{nativeInputTree:{source_instance:"same",observer_pid:123}},probe:async()=>"same",
+    stableDrawer:async()=>{clock+=++reads===1?6200:delay;return modeScene(reads===1?node:{...node,windowRef:{...node.windowRef,id:28}},"Hybrid");},
+    ui:{tap:async()=>{if(++taps===1)throw rejection();}},drawerState:async()=>{confirmed++;return "confirmed";}},4,true);
   if(delay===6200) {assert.equal(await result,"confirmed");assert.equal(taps,2);assert.equal(confirmed,1);}
   else {await assert.rejects(result,/deadline expired/);assert.equal(taps,1);assert.equal(confirmed,0);}
   assert.equal(reads,2);
@@ -1938,19 +1939,6 @@ test("drawer mode operation excludes delayed preparation and admits one 6.2 seco
  assert.equal(taps,1);assert.equal(reads,0);
  await assert.rejects(tapDrawerModeCard({tap:async()=>{taps++;}},{node,caption:"Hybrid"} as any,async()=>{throw Error("must not read");},1,()=>1),/deadline expired before input/);
  assert.equal(taps,1);
-});
-
-test("fixture first publication is captured before route and drag work and completed only after both draws",()=>{
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const installed=source.indexOf('installed = await ui.call({ action: "install-fixture"');
- const capture=source.indexOf("const firstPublicationCapture=await launcherObservations()",installed);
- const routes=source.indexOf('await subcheck("launcher-entry-routes-after-install"',installed);
- const seek=source.indexOf("const firstPublishedObservation=await seekSecondaryCache",installed);
- const completed=source.indexOf("firstPublishedFixture = launcherFirstPublished",installed);
- const drag=source.indexOf('action: "drag", points',installed);
- assert.ok(installed<capture && capture<routes && routes<seek && seek<completed && completed<drag);
- assert.match(source.slice(completed,drag),/firstPublishedObservation\.canonicalArchives/);
- assert.match(source,/joinCacheWitness\(\{rows:retained\.logData\.diagnostics/);
 });
 
 test("secondary physical input provenance is closed and cannot claim a semantic fence",()=>{
@@ -1963,22 +1951,19 @@ test("secondary physical input provenance is closed and cannot claim a semantic 
 
 // Canvas routing diagnostics remain distinct from visual acceptance.
 {
-const source=readFileSync(new URL('../../release/emulator-gate.ts',import.meta.url),'utf8');
-const start=source.indexOf('export function keyboardDiagnosticRequest');
-const end=source.indexOf('\nexport function normalAbsence',start);
-const text=stripTypeScriptTypes(source.slice(start,end).replaceAll('export function ','function '));
-const {keyboardDiagnosticRequest,keyboardDiagnosticEvidence,functionalEvidence}=new Function('readNativeRequest','nativeCaptureAction','nativeTreeAction','focusedApplication','EXECUTION_ORDER','REGRESSION_ORDER','installedSemanticRequired','verificationContract',text+';return {keyboardDiagnosticRequest,keyboardDiagnosticEvidence,functionalEvidence};')(
- a=>a.request,(e,a)=>{assert.equal(a.validCapture,true);return {android_boot_id:'boot'};},(e,a)=>{assert.equal(a.validTree,true);return a.nodes;},n=>n.owned,[8,9,10,11,19],{input:[9,19,10,11],'lifecycle-input':[8,9,19,10,11],keyboards:[10,11]},s=>['input','lifecycle-input','keyboards'].includes(s),{});
 const rect={x:0,y:400,width:1920,height:320};
-function fixture(){
- const window={id:8,type:2,rootPackage:'com.qinggan.app.qgime',capture:'frame'};
- const nodes=[{packageName:'com.pateonavi.naviapp',className:'android.widget.EditText',owned:true,focused:true,password:false,enabled:true,visibleToUser:true,windowRef:{capture:'frame'}},{packageName:'com.qinggan.app.qgime',resource:'com.qinggan.app.qgime:id/alpha_view1',enabled:true,visibleToUser:true,windowRef:window,bounds:[0,400,1920,720],rawBounds:[0,400,1920,720]}];
- const tree=(id,start,end)=>({id,caseNumber:9,validTree:true,nodes:structuredClone(nodes),context:{bootId:'boot'},startedMonotonicNs:start,finishedMonotonicNs:end,args:[],artifacts:[]});
- const action={id:2,caseNumber:9,validCapture:true,nativeOperation:'session.screenshot',context:{kit:'kit',serial:'serial',runtime:{pid:42}},request:{profile:'profile',op:'session.screenshot',artifact_dir:'/project/.local/tmp/keyboard',screens:['primary'],rect},keyboardDiagnostic:{before:1,after:3},nativeAuthority:{output:'/retained/primary.png'},artifacts:[{kind:'png',path:'/retained/primary.png'}],args:['test'],startedMonotonicNs:'20',finishedMonotonicNs:'30'};
- return {voyemuProfile:'profile',identity:{package:'kit'},runtime:{serial:'serial',pid:42},imageCapture:'deferred',regressionScenario:'input',passed:false,cases:[],boots:[],actions:[tree(1,'1','10'),action,tree(3,'40','50')]};
+function fixture():any {
+ const parent=join(process.cwd(),'build/unit-fixtures');mkdirSync(parent,{recursive:true});
+ const directory=mkdtempSync(join(parent,'keyboard-'));afterKeyboard(()=>removeSystemFixture(directory,{recursive:true}));
+ return keyboardEvidence(directory,rect);
+}
+function changeWire(action:any,kind:string,edit:(value:any)=>void){
+ const artifact=action.artifacts.find(a=>a.kind===kind);
+ const value=JSON.parse(readFileSync(artifact.path,'utf8'));edit(value);
+ const bytes=JSON.stringify(value);writeFileSync(artifact.path,bytes);artifact.sha256=createHash('sha256').update(bytes).digest('hex');
 }
 test('only scoped exact primary crop dispatch is admitted',()=>{
- const request=fixture().actions[1].request, scope={directory:request.artifact_dir,rect};
+ const request=JSON.parse(readFileSync(fixture().actions[1].nativeRequest,'utf8')),scope={directory:request.artifact_dir,rect};
  assert.equal(keyboardDiagnosticRequest(request,scope),true);
  for(const changed of [null,{directory:'/other',rect},{directory:request.artifact_dir,rect:{...rect,width:1919}}])assert.equal(keyboardDiagnosticRequest(request,changed),false);
  assert.equal(keyboardDiagnosticRequest({...request,screens:['secondary']},scope),false);
@@ -1997,16 +1982,16 @@ test('lifecycle-input never admits keyboard captures in enablement case8',()=>{
 });
 test('normal full run admits source-bound keyboard routing after completed enablement',()=>{
  const e=fixture();delete e.imageCapture;delete e.regressionScenario;
- e.cases=[8,9,10,11,19].map(number=>({number,status:number===8?'passed':'not-run',subchecks:[]}));
+ e.cases=EXECUTION_ORDER.map(number=>({number,status:number===8?'passed':'not-run',subchecks:[]}));
  assert.doesNotThrow(()=>keyboardDiagnosticEvidence(e,e.actions[1]));
  assert.equal(e.passed,false);
  for(const mutate of [
   value=>value.cases.pop(),
   value=>value.cases[4].number=9,
-  value=>value.cases[0].status='not-run',
+  value=>value.cases.find(row=>row.number===8).status='not-run',
   value=>value.regressionScenario='launcher',
   value=>value.imageCapture='unknown',
-  value=>value.actions[1].validCapture=false,
+  value=>value.actions[1].nativeAuthority.operationId="foreign",
   value=>value.actions[2].context.bootId='other',
  ]) {
   const invalid=structuredClone(e);mutate(invalid);
@@ -2020,18 +2005,18 @@ for(const [name,mutate] of [
  ['no diagnostic proof',e=>delete e.actions[1].keyboardDiagnostic],
  ['other scenario',e=>e.regressionScenario='startup'],
  ['other case',e=>e.actions[1].caseNumber=12],
- ['invalid capture authority',e=>e.actions[1].validCapture=false],
- ['invalid tree authority',e=>e.actions[0].validTree=false],
- ['different profile',e=>e.actions[1].request.profile='other'],
+ ['invalid capture authority',e=>e.actions[1].nativeAuthority.operationId='foreign'],
+ ['invalid tree authority',e=>e.actions[0].artifacts[1].sha256='0'.repeat(64)],
+ ['different profile',e=>changeWire(e.actions[1],'request',v=>v.profile='other')],
  ['different PID',e=>e.actions[1].context.runtime.pid=43],
  ['cross boot',e=>e.actions[2].context.bootId='other'],
- ['window drift',e=>e.actions[2].nodes[1].windowRef.id=9],
- ['clipped canvas',e=>e.actions[2].nodes[1].rawBounds[0]=1],
- ['different crop',e=>e.actions[1].request.rect={...rect,width:1919}],
+ ['window drift',e=>changeWire(e.actions[2],'stdout',v=>{const s=v.result.multimedia[0];s.windows[1].id=9;s.nodes[1].window_id=9;})],
+ ['clipped canvas',e=>changeWire(e.actions[2],'stdout',v=>{const b=v.result.multimedia[0].nodes[1].bounds;b.x--;b.width++;})],
+ ['different crop',e=>changeWire(e.actions[1],'request',v=>v.rect.width--)],
  ['extra image',e=>e.actions[1].artifacts.push({kind:'png',path:'/retained/other.png'})],
  ['disguised extra image',e=>e.actions[1].artifacts.push({kind:'archive',path:'/retained/other.jpg'})],
  ['out of sequence',e=>e.actions[0].finishedMonotonicNs='21'],
- ['visual acceptance attempt',e=>{e.cases=[{number:9,status:'unavailable',subchecks:[{id:'panel-captures-en',status:'passed',artifacts:['/retained/primary.png']}]}];}],
+ ['visual acceptance attempt',e=>{e.cases=[{number:9,status:'unavailable',subchecks:[{id:'panel-captures-en',status:'passed',artifacts:[e.actions[1].nativeAuthority.output]}]}];}],
  ['overall visual pass',e=>e.passed=true],
 ]) test(name+' is rejected',()=>{const e=fixture();mutate(e);assert.throws(()=>functionalEvidence(e));});
 
@@ -2080,15 +2065,23 @@ test('keyboard await never treats ambiguous editor or clipped foreign IME as pen
  assert.throws(()=>keyboardCanvasNode([f.editor,f.keyboard,f.keyboard]),/unclipped/);
 });
 test('actual canvas prefix callback consumes exact post-capture tree once without a TTL cache',async()=>{
- const gate=readFileSync(new URL('../../release/emulator-gate.ts',import.meta.url),'utf8');
- const begin=gate.indexOf('},async()=>{',gate.indexOf('await reviewedKeyboardRoute(document.layouts'))+2;
- const end=gate.indexOf('},\n      {theme:document.theme',begin)+1;
- assert.ok(begin>1 && end>begin);
- const code=stripTypeScriptTypes('const callback='+gate.slice(begin,end)+';');
- const retained=[{id:'actual-post-capture'}],fresh=[{id:'next-observation'}];let reads=0;const checked:any[]=[];
- const callback=new Function('nodes','ui','editorCheck','prefix','let postCaptureEditorNodes=nodes;'+code+'return callback;')(retained,{snapshot:async()=>{reads++;return fresh;}},(nodes:any,prefix:string)=>{assert.equal(prefix,'prefix');checked.push(nodes);},'prefix');
- await callback();assert.equal(reads,0);assert.equal(checked[0],retained);
- await callback();assert.equal(reads,1);assert.equal(checked[1],fresh);
+ const retained=keyboardAppearanceFixture(),fresh=keyboardAppearanceFixture();let reads=0;
+ for(const {editor} of [retained,fresh]) Object.assign(editor,{text:'prefix',selectionStart:6,selectionEnd:6});
+ const pair={postCaptureEditorNodes:[retained.editor],postCaptureDispatch:null};
+ const callback=()=>verifyKeyboardPrefix(pair,{snapshot:async()=>{reads++;return [fresh.editor];}},'prefix');
+ await callback();assert.equal(reads,0);assert.equal(pair.postCaptureEditorNodes,null);
+ await callback();assert.equal(reads,1);
+});
+test('keyboard crop authority is cleared on refusal and success',async()=>{
+ const state={keyboardCaptureScope:null};const rect={x:0,y:400,width:1920,height:320};
+ for(const fail of [true,false]){
+   const operation=scopedKeyboardCapture(state,{capture:async(...args)=>{
+     assert.deepEqual(state.keyboardCaptureScope,{directory:'stage',rect});assert.deepEqual(args,['stage',500,['primary'],rect]);
+     if(fail)throw Error('transport failed');return {};
+   }} as any,'stage',rect);
+   if(fail)await assert.rejects(operation,/transport failed/);else await operation;
+   assert.equal(state.keyboardCaptureScope,null);
+ }
 });
 
 
@@ -2158,10 +2151,8 @@ test("System TBOX seek callback routes actual run12 tree through observed author
 const actualRun6OpenTree = {"android_pid":90778,"atomic_ui_state":false,"boot_id":"9e6608d8-5fa8-4d63-8a93-02dd0e7651a6","complete":true,"completed_uptime_ms":"238862","format":"voyemu.ui.v1","host_interval":{"clock_domain":"host.steady","clock_id":"715c5b461bb71e05342a6a6485537d08","end_ns":"514073661956000","start_ns":"514073603356000"},"observation_id":"4630fc0d-0b4b-4e37-a2ef-2b54bd1a9ce9","observer_epoch":"04f0c084-0429-4358-a981-74581c115f1b","observer_pid":13560,"profile":"free-09-chinese-20260106-6.0.3","read_attempts":1,"revision":"4630fc0d-0b4b-4e37-a2ef-2b54bd1a9ce9","screens":[{"atomic_ui_state":false,"complete":true,"display_id":0,"height":720,"nodes":[{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":30,"x":0,"y":0},"checkable":false,"checked":false,"class":"android.widget.FrameLayout","clickable":false,"clipped_bounds":{"height":720,"width":30,"x":0,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"1","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.launcher","parent":null,"resource_id":"","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":31},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":50,"width":1775,"x":145,"y":0},"checkable":false,"checked":false,"class":"android.widget.FrameLayout","clickable":false,"clipped_bounds":{"height":50,"width":1775,"x":145,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"3","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.launcher","parent":null,"resource_id":"","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":32},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":145,"x":0,"y":0},"checkable":false,"checked":false,"class":"android.widget.FrameLayout","clickable":false,"clipped_bounds":{"height":720,"width":145,"x":0,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"5","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.launcher","parent":null,"resource_id":"","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":30},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":1920,"x":0,"y":0},"checkable":false,"checked":false,"class":"android.widget.FrameLayout","clickable":false,"clipped_bounds":{"height":720,"width":1920,"x":0,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"20","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":null,"resource_id":"","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":22},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":1920,"x":0,"y":0},"checkable":false,"checked":false,"class":"android.widget.LinearLayout","clickable":false,"clipped_bounds":{"height":720,"width":1920,"x":0,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"21","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":"20","resource_id":"","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":22},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":1920,"x":0,"y":0},"checkable":false,"checked":false,"class":"android.widget.FrameLayout","clickable":false,"clipped_bounds":{"height":720,"width":1920,"x":0,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"22","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":"21","resource_id":"android:id/content","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":22},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":1920,"x":0,"y":0},"checkable":false,"checked":false,"class":"android.widget.RelativeLayout","clickable":false,"clipped_bounds":{"height":720,"width":1920,"x":0,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"23","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":"22","resource_id":"com.qinggan.app.setting:id/root_layout","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":22},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":1920,"x":0,"y":0},"checkable":false,"checked":false,"class":"android.widget.RelativeLayout","clickable":false,"clipped_bounds":{"height":720,"width":1920,"x":0,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"24","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":"23","resource_id":"com.qinggan.app.setting:id/main_space","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":22},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":268,"x":175,"y":0},"checkable":false,"checked":false,"class":"android.widget.LinearLayout","clickable":false,"clipped_bounds":{"height":720,"width":268,"x":175,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"26","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":"24","resource_id":"com.qinggan.app.setting:id/main_menu","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":22},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":268,"x":175,"y":0},"checkable":false,"checked":false,"class":"android.widget.RelativeLayout","clickable":false,"clipped_bounds":{"height":720,"width":268,"x":175,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"27","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":"26","resource_id":"com.qinggan.app.setting:id/content_main_left_menu_layout","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":22},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":268,"x":175,"y":0},"checkable":false,"checked":false,"class":"android.widget.ScrollView","clickable":false,"clipped_bounds":{"height":720,"width":268,"x":175,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"28","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":"27","resource_id":"com.qinggan.app.setting:id/layout_menu_setting_left","screen":"primary","scrollable":true,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":22},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":268,"x":175,"y":0},"checkable":false,"checked":false,"class":"android.widget.LinearLayout","clickable":false,"clipped_bounds":{"height":720,"width":268,"x":175,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"29","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":"28","resource_id":"com.qinggan.app.setting:id/content_main_left_menu","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":22},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":720,"width":268,"x":175,"y":0},"checkable":false,"checked":false,"class":"android.widget.RadioGroup","clickable":false,"clipped_bounds":{"height":720,"width":268,"x":175,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"30","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":"29","resource_id":"com.qinggan.app.setting:id/menu_radio_group","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"","text_redacted":false,"touchability":"unknown","visible":true,"window_id":22},{"actionable":false,"actionable_basis":"node_state_and_viewport_only","actionable_candidate":false,"bounds":{"height":-415,"width":268,"x":175,"y":0},"checkable":true,"checked":false,"class":"android.widget.RadioButton","clickable":true,"clipped_bounds":{"height":0,"width":0,"x":175,"y":0},"description":"","enabled":true,"focused":false,"hint":"","id":"31","identity_scope":"this_observation_only","occlusion":"unknown","package":"com.qinggan.app.setting","parent":"30","resource_id":"com.qinggan.app.setting:layout/layout_menu_with_icon","screen":"primary","scrollable":false,"selected":false,"selection_end":-1,"selection_start":-1,"showing_hint":false,"text":"Voboost","text_redacted":false,"touchability":"unknown","visible":false,"window_id":22}],"scope":"api28_default_display","screen":"primary","sdk_display_id":0,"status":"ok","unavailable_windows":[],"width":1920,"windows":[{"accessibility_focused":false,"active":false,"bounds":{"height":720,"width":30,"x":0,"y":0},"component":null,"id":31,"identity_basis":"accessibility_window_id_and_metadata","input_focused":false,"layer":3,"package":"com.qinggan.app.launcher","title":"","type":3},{"accessibility_focused":false,"active":false,"bounds":{"height":50,"width":1775,"x":145,"y":0},"component":null,"id":32,"identity_basis":"accessibility_window_id_and_metadata","input_focused":false,"layer":2,"package":"com.qinggan.app.launcher","title":"","type":3},{"accessibility_focused":false,"active":false,"bounds":{"height":720,"width":145,"x":0,"y":0},"component":null,"id":30,"identity_basis":"accessibility_window_id_and_metadata","input_focused":false,"layer":1,"package":"com.qinggan.app.launcher","title":"","type":-1},{"accessibility_focused":false,"active":true,"bounds":{"height":720,"width":1920,"x":0,"y":0},"component":null,"id":22,"identity_basis":"accessibility_window_id_and_metadata","input_focused":true,"layer":0,"package":"com.qinggan.app.setting","title":"Settings","type":1}]}],"session_id":"715c5b461bb71e05342a6a6485537d08","source":"android.ui","source_clock_domain":"android.uptime","source_instance":"04f0c084-0429-4358-a981-74581c115f1b","source_timestamp_ms":"238862","started_uptime_ms":"238832","status":"ready","transient_rejections":{},"vehicle_revision":"125"};
 
 test("actual open callback probes boot before fresh hidden-menu authority and completes tab selection", async () => {
-  const gate = readFileSync(new URL("../../release/emulator-gate.ts", import.meta.url), "utf8");
-  const body = gate.slice(gate.indexOf("  const open = async () => {"), gate.indexOf("  const settingsScrollBox ="));
-  const executable = stripTypeScriptTypes(body, { mode: "strip" });
-  const directory = mkdtempSync(join(tmpdir(), "voboost-open-menu-route-"));
+  const parent = join(process.cwd(),"build/unit-fixtures"); mkdirSync(parent,{recursive:true});
+  const directory = mkdtempSync(join(parent, "open-menu-route-"));
   let scrolled = false, selected = false, reads = 0, rootProbes = 0, swipes = 0;
   const tree = structuredClone(actualRun6OpenTree);
   const fence = { sessionId: tree.session_id, pid: tree.android_pid, bootId: tree.boot_id, profile: tree.profile };
@@ -2185,11 +2176,8 @@ test("actual open callback probes boot before fresh hidden-menu authority and co
       return {};
     });
     const bootObservation = async () => { await ui.call({ action: "boot-observation" }); return { boot: fence.bootId, bootCompleted: true }; };
-    const make = new Function("ui", "bootObservation", "ownership", "hiddenVoboostMenuScroll", "selectedSettingsTab", "focusedApplication", "SETTINGS", "Unavailable", "inspect", "screenshot", "drawerCloseTarget", "settingsForeground", "caseNumber", "let settingsNavigationDeadline=null, firstBootCaptureDeadline=null; const native=null; " + executable + "; return open;");
-    const focused = (n: any) => n.visibleToUser === true && n.windowRef?.inputFocused;
-    const isSelected = (nodes: any[]) => nodes.some(n => n.text === "Voboost" && focused(n) && n.checked);
-    const open = make(ui, bootObservation, async () => {}, hiddenVoboostMenuScroll, isSelected, focused, "com.qinggan.app.setting", Error, async () => { throw new Error("unexpected focus recovery"); }, async () => {}, () => { throw new Error("drawer"); }, async () => { throw new Error("navigation failed"); }, 15);
-    await open();
+    await openSettings({ui,bootObservation,ownership:async()=>{},deadlines:{},native:null,
+      inspect:async()=>{throw new Error("unexpected focus recovery");},settingsForeground:async()=>{throw new Error("navigation failed");}});
     assert.equal(swipes, 1); assert.equal(selected, true); assert.ok(rootProbes >= 4); assert.ok(reads >= 4);
   } finally { removeSystemFixture(directory, { recursive: true }); }
 });
@@ -2208,8 +2196,7 @@ test('keyboards selection reuses exact existing semantic IDs and excludes other 
  assert.equal(regressionOptions('keyboards',{imageCapture:'deferred'}),true);
  assert.throws(()=>regressionOptions('keyboards',{}),/deferred/);
  assert.throws(()=>regressionOptions('keyboards',{imageCapture:'deferred',vehiclePart:'pw'}),/vehicle subset/);
- const gate=readFileSync(new URL('../../release/emulator-gate.ts',import.meta.url),'utf8');
- assert.match(gate,/keyboards: \[10, 11\]/);
+ assert.deepEqual(fixedOrder('keyboards'),[10,11]);
  const e:any={regressionScenario:'keyboards',imageCapture:'deferred',passed:false,cases:[{number:9,status:'unavailable',subchecks:[]}],actions:[],boots:[]};
  assert.throws(()=>functionalEvidence(e),/run other cases/);
 });
@@ -2221,10 +2208,8 @@ test('keyboards exact semantic summary needs only two existing checks and no unr
  for(const mutate of [(x:any)=>x.cases[9].subchecks.shift(),(x:any)=>x.cases[9].subchecks.push({...x.cases[9].subchecks[0]}),(x:any)=>x.cases[9].subchecks[0].status='failed',(x:any)=>x.cases[8].status='unavailable']){const bad=fixture();mutate(bad);assert.equal(regressionSummary(bad,'keyboards').semanticPassed,false);}
 });
 test('actual nonempty-editor focus stage uses right interior and verifies text/caret',async()=>{
- const gate=readFileSync(new URL('../../release/emulator-gate.ts',import.meta.url),'utf8');const begin=gate.indexOf('    const focusValue=editorValue(fields[0]);'),end=gate.indexOf('    if (prefix && editorValue(editor[0]) !== prefix)',begin);assert.ok(begin>0&&end>begin);
- const code=stripTypeScriptTypes('const callback=async()=>{let nodes;'+gate.slice(begin,end)+'return editor;};');
  const original:any={packageName:'com.pateonavi.naviapp',className:'android.widget.EditText',bounds:[275,50,815,150],rawBounds:[275,50,815,150],focused:false,text:'Москваmoscowё',selectionStart:13,selectionEnd:13};
- for(const caret of [13,12]){const requests:any[]=[];const cb=new Function('fields','prefix','editorValue','editorCaretAtEnd','center','ui','focusedApplication','unavailable',code+'return callback;')([original],'',(n:any)=>n.text,(n:any)=>n.selectionStart===n.text.length&&n.selectionEnd===n.text.length,()=>{throw Error('center forbidden');},{gestureAuthority:()=>({}),call:async(r:any)=>{requests.push(r);},snapshot:async()=>[{...original,focused:true,selectionStart:caret,selectionEnd:caret}]},()=>true,(m:string)=>{throw Error(m);});
+ for(const caret of [13,12]){const requests:any[]=[];const cb=()=>focusEditor({gestureAuthority:()=>({}),call:async(r:any)=>{requests.push(r);},snapshot:async()=>[{...original,focused:true,selectionStart:caret,selectionEnd:caret}]} as any,[original],'');
  if(caret===13)await cb();else await assert.rejects(cb(),/end-focus/);assert.equal(requests.length,1);assert.equal(requests[0].x,807);assert.equal(requests[0].y,100);}
 });
 
@@ -2239,35 +2224,23 @@ test("completed actual Restore is historical state, while live or malformed Rest
   assert.throws(()=>installOperation(body(row)+JSON.stringify(historicalInstall()),boot,"b".repeat(64),true),/conflicting/);
 });
 
-import keyboard214Vm from "node:vm";
-const keyboard214Source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
 function keyboard214Harness(options: Record<string,unknown>={}) {
-  const start=keyboard214Source.indexOf("    const take = async (): Promise<KeyboardFrame>");
-  const tail=keyboard214Source.indexOf("      const frame: KeyboardFrame =",start);
-  const tailEnd=keyboard214Source.indexOf("\n    };",tail);
-  assert.ok(start>=0 && tail>start && tailEnd>tail,"actual take() second-frame assignment absent");
-  const begin=keyboard214Source.indexOf("async(point,second)=>{",tailEnd);
-  const end=keyboard214Source.indexOf("\n      },async()=>{",begin);
-  assert.ok(begin>tailEnd && end>begin,"keyboard214 actual dispatch callback absent");
-  const node={windowRef:{id:7},resource:"ime:alpha_view1",bounds:[0,100,1920,720]};
-  const nodes=[node], calls: unknown[]=[];
+  const {keyboard:node,editor}=keyboardAppearanceFixture();node.windowRef.id=7;
+  Object.assign(editor,{text:options.badPrefix?'wrong':'Москва',selectionStart:6,selectionEnd:6});
+  const nodes=[editor,node],calls:unknown[]=[];
   const state: Record<string,any>={postCaptureDispatch:null,boot:"boot",snapshotBoot:"boot",
     capture:{manifest:{android_boot_id:"boot",session_id:"session",android_pid:123}},
     after:node,afterNodes:nodes,bounds:node.bounds,observedAt:100,
     decoded:{width:1920,height:620,rgba:new Uint8Array(0)},prefix:"Москва",
     performance:{now:()=>1600},
-    unavailable:(message:string)=>{throw Error(message);},
-    canvas:(actual:unknown)=>{assert.equal(actual,nodes);return node;},
-    editorCheck:(actual:unknown,prefix:string)=>{assert.equal(actual,nodes);assert.equal(prefix,"Москва");if(options.badPrefix)throw Error("prefix mismatch");},
     ui:{
       snapshot:async()=>{throw Error("redundant snapshot prohibited");},
       gestureAuthority:(actual:unknown)=>{assert.equal(actual,node);if(options.stale)throw Error("stale or foreign UI node");return {expectedWindow:{id:7}};},
       call:async(request:unknown)=>{calls.push(request);},
     },
   };
-  const context=keyboard214Vm.createContext(state);
-  const take=keyboard214Vm.runInContext(stripTypeScriptTypes("()=>{"+keyboard214Source.slice(tail,tailEnd)+"}"),context);
-  const dispatch=keyboard214Vm.runInContext(stripTypeScriptTypes(keyboard214Source.slice(begin,end)+"\n}"),context);
+  const take=()=>rememberKeyboardFrame(state as any,state);
+  const dispatch=(point,second)=>dispatchKeyboardFrame(state as any,{ui:state.ui,state,prefix:state.prefix,now:()=>state.performance.now()},point,second);
   const first=take(),second=take();
   return {state,node,nodes,calls,first,second,dispatch};
 }
@@ -2287,14 +2260,18 @@ for(const [name,change,pattern] of [
   ["absent observation",(h:any)=>h.state.postCaptureDispatch=null,/observation absent/],
   ["boot drift",(h:any)=>h.state.snapshotBoot="other",/identity changed/],
   ["window drift",(h:any)=>h.node.windowRef.id=8,/identity changed/],
-  ["resource drift",(h:any)=>h.node.resource="other",/identity changed/],
-  ["bounds drift",(h:any)=>h.node.bounds=[0,101,1920,720],/identity changed/],
+  ["resource drift",(h:any)=>h.node.resource="com.qinggan.app.qgime.second:id/alpha_view1",/identity changed/],
+  ["bounds drift",(h:any)=>h.node.rawBounds=h.node.bounds=[0,101,1920,720],/identity changed/],
 ] as const) test("keyboard214 actual dispatch rejects "+name+" without gesture",async()=>{
   const h=keyboard214Harness();change(h);await assert.rejects(()=>h.dispatch({x:20,y:200},h.second),pattern);assert.equal(h.calls.length,0);
 });
 test("keyboard214 actual dispatch rejects committed prefix mismatch without gesture",async()=>{
-  const h=keyboard214Harness({badPrefix:true});await assert.rejects(()=>h.dispatch({x:20,y:200},h.second),/prefix mismatch/);assert.equal(h.calls.length,0);
+  const h=keyboard214Harness({badPrefix:true});await assert.rejects(()=>h.dispatch({x:20,y:200},h.second),/prefix or caret/);assert.equal(h.calls.length,0);
 });
 test("keyboard214 actual dispatch retains gestureAuthority stale-node rejection",async()=>{
   const h=keyboard214Harness({stale:true});await assert.rejects(()=>h.dispatch({x:20,y:200},h.second),/stale or foreign/);assert.equal(h.calls.length,0);
+});
+for(const age of [0,2000])test(`keyboard admits age ${age}ms exactly`,async()=>{
+ const h=keyboard214Harness();h.state.performance.now=()=>100+age;
+ await h.dispatch({x:20,y:400},h.second);assert.equal(h.calls.length,1);
 });

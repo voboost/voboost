@@ -252,7 +252,7 @@ pub fn compose(
     let observed_apk = crate::verify::inspect_apk(
         &artifact_directory.join("voboost-app.apk"),
         android_sdk,
-        &definition.repositories.app,
+        definition.apk_commit(),
     )?;
     definition.validate_apk_version_code(observed_apk.version_code)?;
     if let Some(declared) = apk_evidence {
@@ -400,7 +400,7 @@ pub fn produce_restore_pair(
     let observed_apk = crate::verify::inspect_apk(
         &artifact_directory.join("voboost-app.apk"),
         android_sdk,
-        &definition.repositories.app,
+        definition.apk_commit(),
     )?;
     definition.validate_apk_version_code(observed_apk.version_code)?;
     let artifacts = collect_artifacts(artifact_directory, &observed_apk, android_sdk, false)?;
@@ -509,6 +509,10 @@ fn compose_reuse(
     let mut decisions = BTreeMap::new();
     if let Some((base_definition, base_manifest, base_directory)) = base {
         ensure!(
+            definition.schema == base_definition.schema,
+            "incomparable source inventories"
+        );
+        ensure!(
             base_definition.release == base_manifest.release_identity,
             "base definition and base manifest release identities differ"
         );
@@ -596,9 +600,8 @@ fn require_source_change(
 ) -> Result<()> {
     if let ArtifactSource::Component(repository) = artifact_source(role) {
         ensure!(
-            definition.repositories.commit(repository)
-                != base_definition.repositories.commit(repository),
-            "reproducibility failure: {file} {change} while its {repository:?} commit is unchanged"
+            definition.producer_key(repository) != base_definition.producer_key(repository),
+            "reproducibility failure: {file} {change} while its {repository:?} producer input is unchanged"
         );
     }
     Ok(())
@@ -707,15 +710,29 @@ pub fn required_inventory() -> BTreeSet<&'static str> {
 }
 
 pub(crate) fn english_resource_packages(apk_file: &str) -> Option<(&'static str, &'static str)> {
-    Some(match apk_file.strip_prefix("resource-i18n-en-")?.strip_suffix(".apk")? {
-        "setting-a11" => ("com.qinggan.app.setting", "ru.voboost.translation.setting.a11.en"),
-        "launcher-a9" => ("com.qinggan.app.launcher", "ru.voboost.translation.launcher.en"),
-        "launcher-a11" => ("com.qinggan.app.launcher", "ru.voboost.translation.launcher.a11.en"),
-        "systemui-a9" => ("com.qinggan.systemui", "ru.voboost.translation.systemui.en"),
-        "media-a9" => ("com.qinggan.media", "ru.voboost.translation.media.en"),
-        "media-a11" => ("com.qinggan.media", "ru.voboost.translation.media.a11.en"),
-        _ => return None,
-    })
+    Some(
+        match apk_file
+            .strip_prefix("resource-i18n-en-")?
+            .strip_suffix(".apk")?
+        {
+            "setting-a11" => (
+                "com.qinggan.app.setting",
+                "ru.voboost.translation.setting.a11.en",
+            ),
+            "launcher-a9" => (
+                "com.qinggan.app.launcher",
+                "ru.voboost.translation.launcher.en",
+            ),
+            "launcher-a11" => (
+                "com.qinggan.app.launcher",
+                "ru.voboost.translation.launcher.a11.en",
+            ),
+            "systemui-a9" => ("com.qinggan.systemui", "ru.voboost.translation.systemui.en"),
+            "media-a9" => ("com.qinggan.media", "ru.voboost.translation.media.en"),
+            "media-a11" => ("com.qinggan.media", "ru.voboost.translation.media.a11.en"),
+            _ => return None,
+        },
+    )
 }
 
 pub(crate) fn classify(name: &str) -> Result<(ArtifactRole, Activation, Option<Abi>)> {
@@ -747,8 +764,12 @@ pub(crate) fn classify(name: &str) -> Result<(ArtifactRole, Activation, Option<A
             .strip_prefix("resource-i18n-ru-")
             .and_then(|s| s.strip_suffix(suffix))
             .or_else(|| {
-                let stem = name.strip_prefix("resource-i18n-en-")?.strip_suffix(suffix)?;
-                voboost_contract_core::release::EN_RESOURCE_PROFILES.contains(&stem).then_some(stem)
+                let stem = name
+                    .strip_prefix("resource-i18n-en-")?
+                    .strip_suffix(suffix)?;
+                voboost_contract_core::release::EN_RESOURCE_PROFILES
+                    .contains(&stem)
+                    .then_some(stem)
             })
             && !stem.is_empty()
             && stem.len() <= 128
@@ -912,6 +933,56 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
+    #[test]
+    fn v2_reuse_compares_producer_keys_not_product_commits() {
+        let mut text = include_str!("version.toml").to_owned();
+        let hash = "a".repeat(64);
+        let oid = "b".repeat(40);
+        text.push_str(&format!("\n[source]\ncommit='{oid}'\ntree='{oid}'\nauthoringSha256='{hash}'\ninventoryVersion=1\n"));
+        for name in ["app", "agents", "inject", "installer"] {
+            text.push_str(&format!(
+                "[source.components.{name}]\npath='src/{name}'\ntree='{oid}'\n"
+            ));
+        }
+        text.push_str("[source.keys]\n");
+        for name in ["app", "agents", "inject", "installer", "product"] {
+            text.push_str(&format!("{name}='{hash}'\n"));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.0.0-beta1.toml");
+        fs::write(&path, &text).unwrap();
+        let base = Definition::load(&path).unwrap();
+        let mut next = base.clone();
+        next.source.as_mut().unwrap().commit = "c".repeat(40);
+        assert_ne!(next.apk_commit(), base.apk_commit());
+        for role in [
+            ArtifactRole::App,
+            ArtifactRole::Daemon,
+            ArtifactRole::AgentModule,
+        ] {
+            for change in ["added", "changed", "removed"] {
+                assert!(require_source_change(&next, &base, role, "file", change).is_err());
+            }
+        }
+        next.source
+            .as_mut()
+            .unwrap()
+            .keys
+            .insert("app".into(), "d".repeat(64));
+        assert!(require_source_change(&next, &base, ArtifactRole::App, "file", "changed").is_ok());
+        assert!(
+            require_source_change(&next, &base, ArtifactRole::Daemon, "file", "changed").is_err()
+        );
+        for invalid in [
+            text.replace("src/app", "src/inject"),
+            format!("{text}logo='{hash}'\n"),
+            format!("{text}[repositories]\n"),
+        ] {
+            fs::write(&path, invalid).unwrap();
+            assert!(Definition::load(&path).is_err());
+        }
+    }
+
     fn write_closure(directory: &Path) {
         fs::create_dir_all(directory).unwrap();
         for name in required_inventory()
@@ -1039,7 +1110,7 @@ mod tests {
         let mut apk = crate::verify::inspect_apk(
             &closure.join("voboost-app.apk"),
             &sdk,
-            &definition.repositories.app,
+            definition.apk_commit(),
         )
         .unwrap();
         let key = signing_key().verifying_key();
@@ -1081,7 +1152,7 @@ mod tests {
         apk = crate::verify::inspect_apk(
             &closure.join("voboost-app.apk"),
             &sdk,
-            &definition.repositories.app,
+            definition.apk_commit(),
         )
         .unwrap();
         apk.certificate_sha256 = "b".repeat(64);
@@ -1155,7 +1226,7 @@ mod tests {
 
         prepare_restore(&definition, &definition_sha256, &closure, &sdk);
         let mut next = next_definition(&definition);
-        next.repositories.app = definition.repositories.app.clone();
+        next.repositories.clone_from(&definition.repositories);
         assert!(
             compose(
                 &next,
@@ -1219,7 +1290,7 @@ mod tests {
         let base_evidence = crate::verify::inspect_apk(
             &base_directory.join("voboost-app.apk"),
             &sdk,
-            &base_definition.repositories.app,
+            base_definition.apk_commit(),
         )
         .unwrap();
         let (base_manifest, _) = compose(
@@ -1238,7 +1309,7 @@ mod tests {
         let next_evidence = crate::verify::inspect_apk(
             &next_directory.join("voboost-app.apk"),
             &sdk,
-            &next_definition.repositories.app,
+            next_definition.apk_commit(),
         )
         .unwrap();
         let (_, decisions) = compose(
@@ -1265,7 +1336,7 @@ mod tests {
         let changed_evidence = crate::verify::inspect_apk(
             &next_directory.join("voboost-app.apk"),
             &sdk,
-            &next_definition.repositories.app,
+            next_definition.apk_commit(),
         )
         .unwrap();
         let error = compose(
@@ -1298,7 +1369,7 @@ mod tests {
         let base_evidence = crate::verify::inspect_apk(
             &base_directory.join("voboost-app.apk"),
             &base_sdk,
-            &base_definition.repositories.app,
+            base_definition.apk_commit(),
         )
         .unwrap();
         let (base_manifest, _) = compose(
@@ -1318,19 +1389,19 @@ mod tests {
             let mut next = next_definition(&base_definition);
             let version_code = match kind {
                 "app" => {
-                    next.repositories.app = "a".repeat(40);
+                    next.repositories.as_mut().unwrap().app = "a".repeat(40);
                     fs::write(next_directory.join("voboost-app.apk"), [8_u8]).unwrap();
                     1_000_002
                 }
                 "agents" => {
-                    next.repositories.agents = "b".repeat(40);
+                    next.repositories.as_mut().unwrap().agents = "b".repeat(40);
                     fs::write(next_directory.join("agents.json"), [8_u8]).unwrap();
                     fs::write(next_directory.join("agents.json.sig"), vec![8_u8; 64]).unwrap();
                     fs::write(next_directory.join("agent-settings.dex"), [8_u8]).unwrap();
                     1_000_001
                 }
                 "native" => {
-                    next.repositories.inject = "c".repeat(40);
+                    next.repositories.as_mut().unwrap().inject = "c".repeat(40);
                     fs::write(next_directory.join("voboost-daemon"), [8_u8]).unwrap();
                     1_000_001
                 }
@@ -1347,7 +1418,7 @@ mod tests {
             let next_evidence = crate::verify::inspect_apk(
                 &next_directory.join("voboost-app.apk"),
                 &sdk,
-                &next.repositories.app,
+                next.apk_commit(),
             )
             .unwrap();
             let (_, decisions) = compose(

@@ -4,6 +4,8 @@
 
 **English** | [Русский](component-toast.ru.md)
 
+A `Toast` is a transient message. In Compose give each new notification a distinct `eventKey`.
+
 ## Architecture
 
 - [Toast.java](../../voboost-components/src/main/java/ru/voboost/components/toast/Toast.java) is the self-contained custom `View`: canvas drawing, animation,
@@ -37,7 +39,7 @@ toast.show();
 
 ### Java Builder (preferred for new Java code)
 
-`Toast.create(...)` returns a `Builder`. Default duration is `ToastAnimation.DURATION_SHORT`
+`Toast.create(...)` returns a `Builder`. Default duration is `ToastTheme.DURATION_SHORT`
 and the close button defaults to false. `build()` returns a hidden, unattached Toast and never
 shows it. The consumer `onDismiss` callback is preserved when the Toast is hosted by Screen.
 
@@ -51,11 +53,7 @@ Toast toast = Toast.create(context, Theme.FREE_DARK, "Settings saved")
 // Inside a Screen: screen.showToast(toast); owns attach, show, replacement, and removal.
 ```
 
-`Screen.showToast(Toast)` is the host entry point for Screen-based layouts: Screen validates
-no foreign parent, deterministically replaces the current toast, installs only its internal
-observer (preserving the consumer callback), attaches/shows through Screen, removes the View
-after dismissal, and clears ownership. `Screen.showToast(String, long)` delegates through the
-same path.
+`Screen.showToast(Toast)` rejects `null` and any attached view, including one already on that screen, before replacing the current toast. `Screen` supplies its theme if set, adds its own observer without replacing your listener, attaches the view and shows it. On completed dismissal the host observer removes the view and clears ownership before your listener runs. Do not rely on this callback when detaching or replacing the toast. `Screen.showToast(String, long)` uses the same host path.
 
 ### Kotlin (factory)
 
@@ -139,7 +137,7 @@ fun Toast(
 ## Duration and animation
 
 `setDuration(0)` disables auto-dismiss. Positive values schedule a dismissal; negative
-values throw `IllegalArgumentException`. Changing duration on a visible session replaces its
+values throw `IllegalArgumentException`. Repeating the duration leaves the timer intact. Changing it on a visible session replaces the
 pending timer. Changing duration during an in-flight dismissal updates the next configured
 duration but never schedules a callback for the ending session.
 
@@ -175,6 +173,6 @@ Theme colors are defined in [ToastTheme.java](../../voboost-components/src/main/
 
 - [ToastTestUnit.java](../../voboost-components/src/main/java/ru/voboost/components/toast/Toast.test/ToastTestUnit.java) covers native configuration, drawing
   defaults, timing, input, owner destruction, repeated sessions, and callback cleanup.
-- [ToastComposeLifecycleTestUnit.kt](../../voboost-components/src/main/java/ru/voboost/components/toast/Toast.test/ToastComposeLifecycleTestUnit.kt) proves host
+- [ToastComposeLifecycleTestUnit.kt](../../voboost-components/src/main/java/ru/voboost/components/toast/Toast.test/ToastComposeLifecycleTestUnit.kt) checks host
   attachment, visibility, live updates, callback replacement, keyed replacement, and disposal.
 - [ToastTestVisual.java](../../voboost-components/src/main/java/ru/voboost/components/toast/Toast.test/ToastTestVisual.java) covers the visual variants.

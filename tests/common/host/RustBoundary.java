@@ -20,7 +20,7 @@ public final class RustBoundary {
         HostProcess.Result result = HostProcess.run(log, List.of(cargo.toString(), "test", "--offline", "--locked",
             "--manifest-path", Path.of("release/Cargo.toml").toAbsolutePath().toString(), "--test", suite), 300000,
             Map.of("RUSTC", rustc.toString(), "RUSTC_WRAPPER", "", "RUSTC_WORKSPACE_WRAPPER", "", "TMPDIR", work.toString(),
-                "CARGO_TARGET_DIR", Path.of("../.build-cache/inject-host").toAbsolutePath().normalize().toString(), "CARGO_TERM_COLOR", "never"));
+                "CARGO_TARGET_DIR", Path.of(".build-cache/inject-host").toAbsolutePath().normalize().toString(), "CARGO_TERM_COLOR", "never"));
         if (result.exit() != 0) throw new IOException("Rust interoperability failed; retained log: " + log);
         for (String name : requiredCases) {
             if (!name.matches("[a-z][a-z0-9_]{0,159}") || !result.output().lines().anyMatch(line -> line.equals("test " + name + " ... ok")))

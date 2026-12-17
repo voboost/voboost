@@ -55,7 +55,7 @@ test("symlink in the output path pointing at a source repository is rejected", (
     // The canonical artifact root exists; place a symlink inside it pointing
     // outside (a source repository). canonicalizeNearest resolves it and the
     // policy must reject the result.
-    symlinkSync(join(WORKSPACE, "voboost-inject"), join(build, "escape"));
+    symlinkSync(join(import.meta.dirname, "../../src/inject"), join(build, "escape"));
     throws(
       () => checkOutputPolicy(WORKSPACE, join(build, "escape", "out")),
       /must stay under the product build root/,
@@ -340,7 +340,7 @@ test("published bundles require marker and a typed receipt with inventory", () =
     mkdirSync(bare, { recursive: true });
     strictEqual(isPublishedBundle(bare), false, "bare directory is not a bundle");
     const receipt = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       kind: "source-build",
       release: "1.0.0-beta1",
       artifacts: { "voboost.json": { size: 1, sha256: "a".repeat(64) } },
