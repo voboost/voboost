@@ -1,5 +1,6 @@
 /* Exact A11 gauge observer. All calls occur on the already observed engine UI
  * frame. GNU strings remain owned by the OEM; only c_str() copies bytes out. */
+#include "ui_root.h"
 #include "voboost_locale_host_v1.h"
 #include "voboost_locale_object_host_v1.h"
 extern "C" const VbcLocaleObjectHostV1 *vbc_locale_object_host_v1();
@@ -8,11 +9,7 @@ extern "C" int vbc_host_ui_ready();
 extern "C" int vbc_locale_owner_identity(uint32_t);
 extern "C" int vbc_locale_prepare_identity(uint32_t);
 namespace {
-struct ScreenReference {
-    void *object, *owner;
-    ~ScreenReference() {} // OEM shared owner is released through its own ABI.
-};
-using Screen = ScreenReference (*)();
+using Screen = VbcUiSharedNode (*)();
 using Release = void (*)(void *);
 using FinalValue = const void *(*)(const void *, void *);
 using CStr = const char *(*)(const void *);
@@ -52,7 +49,7 @@ static VbcLocaleResultV1 observe(VbcLocaleOwnerV1 owner, VbcLocaleObservationV1 
     }
     if (!screen || !release || !value || !c_str || !descriptor || !*descriptor)
         return VBC_LOCALE_UNSUPPORTED;
-    ScreenReference current = screen();
+    VbcUiSharedNode current = screen();
     if (!current.object || !current.owner) {
         if (current.owner) release(current.owner);
         return VBC_LOCALE_WAITING_UI;

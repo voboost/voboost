@@ -1,6 +1,7 @@
 package ru.voboost
 
 import android.app.job.JobParameters
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
 import org.json.JSONObject
 import org.junit.After
@@ -21,6 +22,7 @@ import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], manifest = Config.NONE)
@@ -290,7 +292,19 @@ class OtaJobServiceTest {
             OtaJobRunner { error("runner must not execute") }
         }
         val service = Robolectric.buildService(OtaJobService::class.java).create().get()
-        service.constructionDispatcher = dispatcher
+        // The job starts on Dispatchers.IO. Do not drain an empty scheduler before
+        // that thread has actually queued the suspended construction.
+        val constructionQueued = CountDownLatch(1)
+        service.constructionDispatcher =
+            object : CoroutineDispatcher() {
+                override fun dispatch(
+                    context: CoroutineContext,
+                    block: Runnable,
+                ) {
+                    dispatcher.dispatch(context, block)
+                    constructionQueued.countDown()
+                }
+            }
         val completed = CountDownLatch(1)
         var count = 0
         var retry: Boolean? = null
@@ -301,6 +315,7 @@ class OtaJobServiceTest {
         }
         val params = Mockito.mock(JobParameters::class.java)
         assertTrue(service.onStartJob(params))
+        assertTrue("construction was not queued", constructionQueued.await(5, TimeUnit.SECONDS))
         assertEquals("construction dispatcher has not run yet", 0, calls)
         assertTrue(service.onStopJob(params))
         dispatcher.scheduler.runCurrent()

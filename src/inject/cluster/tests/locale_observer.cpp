@@ -1,3 +1,4 @@
+#include "../service/ui_root.h"
 #include "voboost_locale_host_v1.h"
 #include <cstdint>
 #include "voboost_locale_object_host_v1.h"
@@ -6,7 +7,6 @@
 #include <string>
 #include <unistd.h>
 extern "C" const VbcLocaleHostV1 *vbc_locale_host_v1();
-struct ScreenReference { void *object, *owner; ~ScreenReference() {} };
 static bool admitted = true, ui = true, attached = true;
 static bool owner_live, object_available = true, descriptor_available = true;
 static int identity = -1;
@@ -17,7 +17,7 @@ static const char *missing;
 static unsigned char screen_object[32];
 static int owner_object, descriptor_object;
 static void *descriptor = &descriptor_object;
-static ScreenReference screen() {
+static VbcUiSharedNode screen() {
     assert(!owner_live); owner_live = true;
     return {attached ? screen_object : nullptr, &owner_object};
 }

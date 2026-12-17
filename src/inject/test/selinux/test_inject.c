@@ -34,8 +34,11 @@ static type_datum_t *add_type_raw(policydb_t *p, const char *name, int flavor) {
     t->flavor = flavor;
     t->primary = 1;
     t->s.value = p->symtab[SYM_TYPES].nprim + 1;
-    hashtab_insert(p->symtab[SYM_TYPES].table, (hashtab_key_t)strdup(name),
-                   (hashtab_datum_t)t);
+    if (hashtab_insert(p->symtab[SYM_TYPES].table, (hashtab_key_t)strdup(name),
+                       (hashtab_datum_t)t) != 0) {
+        fprintf(stderr, "cannot add synthetic policy type: %s\n", name);
+        exit(1);
+    }
     p->symtab[SYM_TYPES].nprim = t->s.value;
     return t;
 }
@@ -66,8 +69,7 @@ static class_datum_t *add_class(policydb_t *p, const char *name,
 static void build_base(policydb_t *p) {
     const char *attrs[] = {"domain",       "exec_type",  "file_type",
                            "data_file_type", "mlstrustedsubject",
-                           "mlstrustedobject", "vendor_file_type",
-                           "mlstrustedsubject"};
+                           "mlstrustedobject", "vendor_file_type"};
     for (size_t i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
         add_type_raw(p, attrs[i], TYPE_ATTRIB);
     }
@@ -241,6 +243,7 @@ static void test_genfscon_firmware_optional(void) {
               !strcmp(labelled.genfs->head->u.name, "/configs/token/accountInfo") &&
               labelled.genfs->head->context[0].type == val(&labelled, "qg_data_file"),
           "firmware-labelled account path is neither duplicated nor relabelled");
+    policydb_destroy(&labelled);
 
     /* Without the firmware filesystem type there is nothing to label. */
     policydb_t absent;
@@ -257,6 +260,7 @@ static void test_genfscon_firmware_optional(void) {
     CHECK(allow_present(&absent, "voboost", "voboost_account_info_file", "file",
                         bit_for(&absent, "file", "read")),
           "the dedicated type and its rules are still created");
+    policydb_destroy(&absent);
 }
 
 static void test_firmware_type_preservation(void) {
@@ -831,6 +835,7 @@ int main(void) {
     CHECK(val(&pdb, "voboost") == v, "no duplicate voboost type");
     CHECK(privatefs->head->next->next == NULL && privatefs->head->context[0].type == account,
           "second inject keeps the single genfs entry");
+    policydb_destroy(&pdb);
 
     if (failures) {
         fprintf(stderr, "%d failures\n", failures);
