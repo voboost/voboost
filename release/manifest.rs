@@ -1001,27 +1001,31 @@ mod tests {
         }
     }
 
+    fn write_sdk_tool(path: &Path, script: String) {
+        // Open the executable only in a child. A concurrent test's fork can otherwise
+        // inherit a writable descriptor and cause ETXTBSY even after fs::write returns.
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1""#, "write-sdk-tool"])
+            .arg(path)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     fn fake_sdk(directory: &Path, version_code: u64, certificate: &str) -> PathBuf {
         let tools = directory.join("build-tools/34.0.0");
         fs::create_dir_all(&tools).unwrap();
         fs::write(tools.join("source.properties"), "Pkg.Revision=34.0.0\n").unwrap();
-        let aapt2 = tools.join("aapt2");
-        let apksigner = tools.join("apksigner");
-        fs::write(
-            &aapt2,
+        write_sdk_tool(
+            &tools.join("aapt2"),
             format!("#!/bin/sh\nprintf \"package: name='ru.voboost' versionCode='{version_code}' versionName='{version_code}'\\n\"\n"),
-        )
-        .unwrap();
-        fs::write(
-            &apksigner,
+        );
+        write_sdk_tool(
+            &tools.join("apksigner"),
             format!("#!/bin/sh\nprintf \"Verified using v2 scheme (APK Signature Scheme v2): true\\nNumber of signers: 1\\nSigner #1 certificate SHA-256 digest: {certificate}\\n\"\n"),
-        )
-        .unwrap();
-        for tool in [&aapt2, &apksigner] {
-            let mut permissions = fs::metadata(tool).unwrap().permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(tool, permissions).unwrap();
-        }
+        );
         directory.to_path_buf()
     }
 
