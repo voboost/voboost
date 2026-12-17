@@ -65,6 +65,14 @@ struct InlineHookRouting {
 #include "third-party-source/dobby/source/InterceptRouting/InlineHookRouting.h"
 
 
+static void release_installed_entry() {
+    auto *entry = gInterceptor.installed;
+    assert(entry && entry->routing);
+    gInterceptor.installed = nullptr;
+    delete static_cast<InlineHookRouting *>(entry->routing);
+    delete entry;
+}
+
 static std::shared_mutex mutator;
 static int sections = 0;
 static int suspensions = 0;
@@ -174,7 +182,7 @@ int main(void) try {
     void *unused_origin = nullptr;
     assert(DobbyHook(reinterpret_cast<void *>(original), reinterpret_cast<void *>(original),
                      &unused_origin) == -1 && activation_count == 1);
-    gInterceptor.installed = nullptr;
+    release_installed_entry();
     prepare_failed = true;
     assert(DobbyHook(reinterpret_cast<void *>(original), reinterpret_cast<void *>(original),
                      &unused_origin) == -1 && activation_count == 1 && !unused_origin);
@@ -226,6 +234,7 @@ int main(void) try {
                            };
     assert(HookHandler(info, transaction).unhook(hooker) && !static_cast<bool>(hooker));
     assert(sections == 0 && !suspended);
+    release_installed_entry();
     return 0;
 }
 catch (...) {

@@ -21,7 +21,7 @@ const CONTRACTS: readonly SourceContract[] = [
         repository: "third_party/dobby",
         patch: "patches/dobby/dobby-r29.patch",
         base: "5dfc8546954ce3b3198132ab13fddb89ee92cdd7",
-        patchSha256: "fd490c9d2ede9e8c567305c4275ba27354c2908ba0ca3a47d5e39f4d415c19aa",
+        patchSha256: "1526df26f6156b4b22e44b3d885f04a23b737715f76d5b75751aabbc80593055",
     },
     {
         name: "LSPlant",
