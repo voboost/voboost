@@ -10,12 +10,12 @@ fi
 workspace_root=$1
 authority=$2
 output=$3
-product="$workspace_root/voboost"
-app="$workspace_root/voboost-app"
-agents="$workspace_root/voboost-agents"
-inject="$workspace_root/voboost-inject"
-installer="$workspace_root/voboost-installer"
-logo="$workspace_root/voboost-logo"
+product=$(cd "$(dirname "$0")/.." && pwd -P)
+[[ $(cd "$workspace_root" && pwd -P) == "${product%/*}" ]] || { echo "foreign workspace" >&2; exit 2; }
+app="$product/src/app"
+agents="$product/src/agents"
+inject="$product/src/inject"
+installer="$product/src/installer"
 definition="$product/release/version.toml"
 release_cli=(cargo run --manifest-path "$product/release/Cargo.toml" --locked --offline --)
 source "$product/release/local-build-paths.sh"
@@ -23,8 +23,8 @@ output=$(canonical_new_durable_path "$workspace_root" "$output" output)
 work=$(canonical_new_durable_path "$workspace_root" "$output.work" work)
 keys=$(validate_local_test_authority "$workspace_root" "$authority")
 
-[[ -d "$product" && -d "$app" && -d "$agents" && -d "$inject" && -d "$installer" && -d "$logo" ]] || {
-    echo "workspace is missing a beta1 repository" >&2
+[[ -d "$product" && -d "$app" && -d "$agents" && -d "$inject" && -d "$installer" ]] || {
+    echo "workspace is missing a product component" >&2
     exit 2
 }
 for command in cargo openssl keytool jq shasum; do command -v "$command" >/dev/null || { echo "missing host command: $command" >&2; exit 2; }; done
@@ -32,10 +32,15 @@ for command in cargo openssl keytool jq shasum; do command -v "$command" >/dev/n
 ANDROID_SDK_ROOT=$(cd "$ANDROID_SDK_ROOT" && pwd -P)
 export ANDROID_SDK_ROOT
 export ANDROID_HOME="$ANDROID_SDK_ROOT"
-[[ -n "${ANDROID_NDK_HOME:-}" ]] || { echo "ANDROID_NDK_HOME is required" >&2; exit 2; }
+NDK_HOME=$(node "$inject/tools/lib.ts")
+export NDK_HOME ANDROID_NDK_HOME="$NDK_HOME"
 android_tools="$ANDROID_SDK_ROOT/build-tools/34.0.0"
 [[ -x "$android_tools/apksigner" && -x "$android_tools/aapt2" ]] || { echo "Android build-tools 34.0.0 are required" >&2; exit 2; }
 
+[[ "$output/" != "$keys/"* && "$work/" != "$keys/"* ]] || exit 2
+marker="$(git -C "$product" rev-parse --absolute-git-dir)/voboost-closure-build.owner"
+(set -o noclobber; printf '%s\n' "$$:build-local-beta1 $output" > "$marker") || exit 2
+trap 'rm -f -- "$marker"' EXIT
 mkdir -m 700 "$work"
 mkdir "$work/closure" "$work/package"
 
@@ -43,11 +48,12 @@ mkdir "$work/closure" "$work/package"
 node "$product/tools/release/installer-version.ts" "$definition" "$work/inputs" > "$work/installer-version.json"
 product_version=$(jq -er .productVersion "$work/installer-version.json")
 definition="$work/inputs/$product_version.toml"
+node "$product/tools/release/release-identity.ts" --verify "$definition" > "$work/source.json"
 
 "$product/release/local-beta1-ci.sh" "$workspace_root" "$work/snapshot-before.tsv"
 node "$product/tools/release/local-source-admission.ts" capture "$workspace_root" "$work/sources-before.json"
 "${release_cli[@]}" check-definition "$definition"
-ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" cargo test --manifest-path "$product/release/Cargo.toml" --locked --offline --features android-integration verify::tests::pinned_android_tools_extract_identity_from_exact_signed_apk -- --exact
+node "$product/tools/checked-libtest.ts" test --manifest-path "$product/release/Cargo.toml" --locked --offline --bin voboost-release --features android-integration verify::tests::pinned_android_tools_extract_identity_from_exact_signed_apk -- --exact
 
 android_certificate=$(keytool -exportcert -keystore "$keys/app.jks" -storepass changeit -alias voboost | shasum -a 256 | cut -d ' ' -f1)
 
@@ -65,25 +71,11 @@ VOBOOST_EMBEDDED_PRODUCT_PUBLIC_KEY_PEM="$keys/product.pem" \
 [[ -f "$work/voboost-app-unsigned.apk" ]] || { echo "app adapter did not produce its exact output" >&2; exit 1; }
 "$android_tools/apksigner" sign --ks "$keys/app.jks" --ks-pass pass:changeit --key-pass pass:changeit --v4-signing-enabled false --out "$work/closure/voboost-app.apk" "$work/voboost-app-unsigned.apk"
 
-(cd "$agents" && ./gradlew buildRelease --no-daemon)
+(cd "$agents" && ./gradlew generateNativeRegistry buildRelease --no-daemon -PvoboostAgentSet=release "-PnativeContract=$inject/contract/native_agent.rs")
 cp "$agents/build/agents-bundle/agents.json" "$agents/build/agents-bundle/agent-common.dex" "$agents"/build/agents-bundle/agent-*.dex "$work/closure/"
 "${release_cli[@]}" sign-file "$keys/agent-catalog.key" "$work/closure/agents.json" "$work/closure/agents.json.sig"
 
-VOBOOST_AGENT_CATALOG_PUBLIC_KEY_PEM="$keys/agent-catalog.pem" \
-VOBOOST_RELEASE_CATALOG_PUBLIC_KEY_PEM="$keys/product.pem" \
-VOBOOST_NATIVE_EXECUTABLE_PUBLIC_KEY_PEM="$keys/native-executable.pem" \
-VOBOOST_RESTORE_PUBLIC_KEY_PEM="$keys/restore.pem" \
-    make -C "$inject" build-android \
-        AGENT_CATALOG_PUBLIC_KEY_PEM="$keys/agent-catalog.pem" \
-        RELEASE_CATALOG_PUBLIC_KEY_PEM="$keys/product.pem" \
-        NATIVE_EXECUTABLE_PUBLIC_KEY_PEM="$keys/native-executable.pem" \
-        RESTORE_PUBLIC_KEY_PEM="$keys/restore.pem" \
-        NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_SDK_ROOT/ndk/29.0.14206865}"
-VOBOOST_AGENT_CATALOG_PUBLIC_KEY_PEM="$keys/agent-catalog.pem" \
-VOBOOST_RELEASE_CATALOG_PUBLIC_KEY_PEM="$keys/product.pem" \
-VOBOOST_NATIVE_EXECUTABLE_PUBLIC_KEY_PEM="$keys/native-executable.pem" \
-VOBOOST_RESTORE_PUBLIC_KEY_PEM="$keys/restore.pem" \
-    "$inject/tools/prepare-beta1-unsigned.sh" "$work/native-unsigned"
+node "$product/tools/release/native-capture.ts" "$keys" "$agents/build/native/registry.rs" "$work/native-unsigned"
 "${release_cli[@]}" verify-release-inject-profile "$work/native-unsigned/voboost-inject"
 
 for file in voboost.rc libimplant-arm64-v8a.so libimplant-armeabi-v7a.so; do
@@ -166,11 +158,11 @@ snapshot_sha=$(shasum -a 256 "$work/snapshot-before.tsv" | cut -d ' ' -f1)
 artifact_set_sha=$(shasum -a 256 "$work/artifact-set.json" | cut -d ' ' -f1)
 closure_inventory_sha=$(shasum -a 256 "$work/closure-inventory.json" | cut -d ' ' -f1)
 dmg="$work/package/voboost-installer-1.0.0-beta1.dmg"
-jq -cn --arg releaseIdentity 1.0.0-beta1 --arg androidCertificateSha256 "$android_certificate" --arg snapshotSha256 "$snapshot_sha" --arg sourceInventorySha256 "$(shasum -a 256 "$work/sources-before.json" | cut -d ' ' -f1)" --arg artifactSetSha256 "$artifact_set_sha" --arg closureInventorySha256 "$closure_inventory_sha" --arg manifestSha256 "$(shasum -a 256 "$work/closure/voboost.json" | cut -d ' ' -f1)" --arg manifestSignatureSha256 "$(shasum -a 256 "$work/closure/voboost.json.sig" | cut -d ' ' -f1)" --arg packageSha256 "$(shasum -a 256 "$dmg" | cut -d ' ' -f1)" --argjson packageSize "$(stat -f %z "$dmg")" --slurpfile publicIdentities "$work/public-identities.json" --slurpfile artifactSet "$work/artifact-set.json" --rawfile snapshot "$work/snapshot-before.tsv" '{schemaVersion:1,releaseIdentity:$releaseIdentity,authority:"persistent-local-test-only",androidCertificateSha256:$androidCertificateSha256,publicIdentities:$publicIdentities[0],evidenceAuthority:"not-created-before-vehicle-gate",sourceSnapshot:{inventorySha256:$sourceInventorySha256,sha256:$snapshotSha256,finalVerified:true,repositories:($snapshot|split("\n")|map(select(startswith("repository\t"))|split("\t")|{name:.[1],head:.[3],tree:.[4],statusSha256:.[5]}))},artifactSet:$artifactSet[0],artifactSetSha256:$artifactSetSha256,closure:{inventorySha256:$closureInventorySha256,manifestSha256:$manifestSha256,manifestSignatureSha256:$manifestSignatureSha256},package:{file:"voboost-installer-1.0.0-beta1.dmg",size:$packageSize,sha256:$packageSha256,reopened:true},privateKeysPersisted:true,privateKeysLocation:"explicit-retained-authority",runtimeReadiness:"ready-for-local-vehicle-gate",vehicle:"not-run",publication:"forbidden"}' > "$work/local-build-evidence.json"
-mkdir "$output"
-cp -R "$work/closure" "$output/closure"
-cp "$dmg" "$output/"
+jq -cn --slurpfile identity "$work/source.json" --arg releaseIdentity 1.0.0-beta1 --arg androidCertificateSha256 "$android_certificate" --arg snapshotSha256 "$snapshot_sha" --arg sourceInventorySha256 "$(shasum -a 256 "$work/sources-before.json" | cut -d ' ' -f1)" --arg artifactSetSha256 "$artifact_set_sha" --arg closureInventorySha256 "$closure_inventory_sha" --arg manifestSha256 "$(shasum -a 256 "$work/closure/voboost.json" | cut -d ' ' -f1)" --arg manifestSignatureSha256 "$(shasum -a 256 "$work/closure/voboost.json.sig" | cut -d ' ' -f1)" --arg packageSha256 "$(shasum -a 256 "$dmg" | cut -d ' ' -f1)" --argjson packageSize "$(stat -f %z "$dmg")" --slurpfile publicIdentities "$work/public-identities.json" --slurpfile artifactSet "$work/artifact-set.json" --rawfile snapshot "$work/snapshot-before.tsv" '{schemaVersion:2,sourceMode:"local-working-tree",source:$identity[0].source,definitionSha256:$identity[0].sha256,releaseIdentity:$releaseIdentity,authority:"persistent-local-test-only",androidCertificateSha256:$androidCertificateSha256,publicIdentities:$publicIdentities[0],evidenceAuthority:"not-created-before-vehicle-gate",sourceSnapshot:{inventorySha256:$sourceInventorySha256,sha256:$snapshotSha256,finalVerified:true,repositories:($snapshot|split("\n")|map(select(startswith("repository\t"))|split("\t")|{name:.[1],head:.[3],tree:.[4],statusSha256:.[5]}))},artifactSet:$artifactSet[0],artifactSetSha256:$artifactSetSha256,closure:{inventorySha256:$closureInventorySha256,manifestSha256:$manifestSha256,manifestSignatureSha256:$manifestSignatureSha256},package:{file:"voboost-installer-1.0.0-beta1.dmg",size:$packageSize,sha256:$packageSha256,reopened:true},privateKeysPersisted:true,privateKeysLocation:"explicit-retained-authority",runtimeReadiness:"ready-for-local-vehicle-gate",vehicle:"not-run",publication:"forbidden"}' > "$work/local-build-evidence.json"
+exportLocalPayload "$work" "$output" "$dmg"
 cp "$work/snapshot-before.tsv" "$output/source-snapshot.tsv"
+mkdir "$output/inputs"
+cp "$definition" "$output/inputs/"
 cp "$work/sources-before.json" "$output/source-inventory.json"
 cp "$work/local-build-evidence.json" "$output/"
 mkdir "$output/public-roots"
@@ -179,5 +171,5 @@ cp "$keys"/*.pub "$keys"/*.pem "$output/public-roots/"
 node "$product/tools/release/local-source-admission.ts" capture "$workspace_root" "$work/sources-final.json"
 cmp "$work/sources-before.json" "$work/sources-final.json"
 diff <(sed -n '/^repository\t/p' "$work/snapshot-before.tsv") <(sed -n '/^repository\t/p' "$work/snapshot-final.tsv")
-printf '%s\n' 'schema=1' "evidenceSha256=$(shasum -a 256 "$output/local-build-evidence.json" | cut -d ' ' -f1)" > "$output/output-identity.txt"
+printf '%s\n' 'schema=2' "evidenceSha256=$(shasum -a 256 "$output/local-build-evidence.json" | cut -d ' ' -f1)" > "$output/output-identity.txt"
 echo "local beta1 bytes built at $output; retained work is at $work and the supplied test authority remains at $keys"

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-const nativeFixture = JSON.parse(readFileSync(new URL("../../testdata/emulator/cycle125-launcher-cache-envelope.json", import.meta.url), "utf8"));
+const nativeFixture = JSON.parse(readFileSync(new URL("../tests/fixtures/emulator/cycle125-launcher-cache-envelope.json", import.meta.url), "utf8"));
 import { launcherCache, joinCacheWitness, CacheEvidenceUnavailable, type CacheAuthority } from "./launcher-cache.ts";
 import type { LogRecord, AgentDiagnostic } from "./installer-logs.ts";
 function fixture(boot = "11111111-1111-1111-1111-111111111111", source = "render") {

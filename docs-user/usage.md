@@ -10,18 +10,20 @@ The Voboost tab in the vehicle settings controls agents and startup mode. Choose
 - **Russian localization** — Russian translation, Russian and English keyboard, and the Cyrillic font fix
 - **Vehicle** — driving features and vehicle settings
 - **Interface** — launcher and phone features
-- **Unstable** — features for development and verification
+- **Cluster** — theme options on compatible instrument clusters
 - **Media** — media app and steering-wheel controls
 - **System** — activation and engineering menu features
 - **Uninstall** — complete Voboost removal
 
-Startup options appear at the top of the tab. Feature sections depend on the installed build. See the [agent catalog](../docs-dev/agents-status.md) for each feature’s compatibility.
+Startup options appear at the top of the tab. The `release` build contains no `unstable` agents, so the Unstable section does not appear. See the [agent catalog](../docs-dev/agents-status.md) for each feature’s compatibility.
 
 ## Turning features on and off
 
-A checkbox shows your selection immediately and stays disabled while Voboost saves the change. If saving fails, a notification explains the problem and the checkbox keeps your latest selection so you can retry. Voboost confirms separately whether the selected feature is running.
+Turn on the switch in the section header, then select the feature you want from the list that opens. Turning the section off stops its features but preserves your selections. When you turn it back on, Voboost starts only the compatible features you selected.
 
-Turning a section off stops all agents in it while keeping their individual selections. Turn the section back on to run only the agents you had selected.
+A check mark shows your choice immediately. It does not confirm that the setting was saved or that the feature is running. You cannot tap the checkbox again while Voboost waits for a reply. If the request cannot be sent, Voboost explains why and keeps your selection visible.
+
+If confirmation does not arrive within 10 seconds, the setting may still have been saved. Check its state before retrying. Once the save is confirmed, check separately that the feature works.
 
 ## Feature examples
 
@@ -55,27 +57,20 @@ The pedestrian warning agent remembers a confirmed choice to turn the warning so
 
 ## Startup modes
 
-The Voboost mode can be changed at the top of the tab:
+Choose a mode at the top of the tab or on your computer. The labels differ:
 
-- **Normal start** — selected agents run and the Voboost tab is visible
-- **Hidden** — selected agents run and the Voboost tab is hidden
-- **Do not start** — Voboost and its agents do not start
+| In the vehicle | In the installer | At the next startup |
+|---|---|---|
+| Normal start | With the Voboost tab | The tab is visible and selected compatible features run |
+| Hidden | Without the Voboost tab | The tab is hidden and features run |
+| Do not start | Do not start | The tab and agents do not start. This does not remove Voboost or erase your settings |
 
-To restore the tab, select **With the Voboost tab** in the installer.
+To bring the tab back, connect your computer, open the installer, select **With the Voboost tab** and choose **Apply mode**.
 
 ## Managing an installed release from a computer
 
-When the installer finds Voboost, it opens Management instead of Welcome. From there you can change the startup mode, run Restore, download logs, or start Uninstall. Upgrade appears only when the installer contains a newer compatible release.
+If an operation is in progress, the installer shows it first. For an installed copy of Voboost, it shows versions, status and available actions. If it cannot determine the state, check the connection and debugging permission instead of reinstalling.
 
-If the installer contains the same version, management actions remain available and reinstall is replaced by Restore. If it is older, Restore, logs, mode, and Uninstall remain available, but downgrade is not offered. An active operation always opens Current Operation and resumes before any other screen.
+[Updating or reinstalling](updates.md) keeps your settings. [Restore Voboost](restore.md) after a stock firmware update. [Save any logs](logs.md) you need before [uninstalling](uninstall.md).
 
-## After a reboot
-
-Voboost remembers the startup mode and your agent selections. In **Normal start**, the tab shows whether selected features are running.
-
-## Next steps
-
-- [how Voboost updates](updates.md)
-- [downloading logs](logs.md)
-- [restoring Voboost after a stock firmware update](restore.md)
-- [removing Voboost completely](uninstall.md)
+[All guides](index.md).

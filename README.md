@@ -2,45 +2,21 @@
 
 **English** | [Русский](README.ru.md)
 
-Voboost adds features to the Voyah Free and Dreamer infotainment system. After installation, users can turn them on and off from a dedicated tab in the vehicle settings.
+Voboost adds features to compatible Voyah Free and Dreamer infotainment systems running Android 9 or 11. Choose a keyboard layout or control music from the steering wheel. You can turn features on individually.
 
-beta1 includes seven stable agents:
+## For vehicle owners
 
-- `settings` adds the Voboost tab to the vehicle settings
-- `font-cyrillic` fixes Cyrillic text in the stock semibold font
-- `keyboard-ru` replaces the Chinese and English layouts with Russian and English layouts
-- `keyboard-en` keeps only the English layout
-- `launcher-apps` shows third-party apps in the stock launcher on Chinese-market vehicles
-- `vehicle-drive-forced-ev` restores Forced EV after switching to Electric or rebooting
-- `vehicle-drive-pedestrian-warning` restores only a confirmed disabled pedestrian-warning choice after a CAN restart; a later manual enable cancels restoration
+- [Quick start](docs-user/quick-start.md) — install Voboost for the first time and enable a feature
+- [Update](docs-user/updates.md) — change Voboost versions without losing settings
+- [Restore](docs-user/restore.md) — get Voboost working again after a stock firmware update
+- [User guide](docs-user/index.md) — find a setting, download logs or remove Voboost
 
-The unstable `logs` agent adds a Logs tab to the vehicle settings for records from the app, `voboost-daemon`, and agents. It is included in beta1 for development and diagnostics.
+## For developers
 
-## Documentation
+[Start here](docs-dev/index.md). One repository contains the [Android app](src/app/README.md), [agents](src/agents/README.md), [system services](src/inject/README.md) and [installer](src/installer/README.md). After [setting up the tools](docs-dev/build.md), run `make init` at the repository root.
 
-- [What Voboost is](docs-user/index.md)
-- [Quick start](docs-user/quick-start.md)
-- [Installation](docs-user/install.md)
-- [Using Voboost](docs-user/usage.md)
-- [Updates](docs-user/updates.md)
-- [Restoring after a stock firmware update](docs-user/restore.md)
-- [Complete removal](docs-user/uninstall.md)
-- [Logs](docs-user/logs.md)
-- [Roadmap](docs-user/roadmap.md)
-- [Changelog](docs-user/changelog.md)
-- [Developer documentation](docs-dev/index.md)
-- [Glossary](GLOSSARY.md)
-
-## Repositories
-
-- [voboost](https://github.com/voboost/voboost) — product version, manifests, release orchestration, and documentation
-- [voboost-app](https://github.com/voboost/voboost-app) — unprivileged Android OTA courier
-- [voboost-agents](https://github.com/voboost/voboost-agents) — agent runtime, target DEX files, catalog, and OEM fixtures
-- [voboost-inject](https://github.com/voboost/voboost-inject) — root daemon, injector, implant, and system operations
-- [voboost-installer](https://github.com/voboost/voboost-installer) — offline installer for macOS, Windows, and Linux
+The [agent catalog](docs-dev/agents-status.md) describes the source tree and outstanding checks. What works on a vehicle depends on the installed bundle and compatibility with its stock apps. See the [glossary](GLOSSARY.md).
 
 ## License
 
 Original source code and materials are available under [MIT](LICENSE); a [Russian translation](LICENSE.ru.md) is provided for convenience. Third-party components and materials retain their own terms; see [THIRD_PARTY.md](THIRD_PARTY.md).
-
-The current code license authority is this repository’s [LICENSE](LICENSE) and [Russian translation](LICENSE.ru.md). voboost-license preserves historical terms only; logo licensing is handled separately in voboost-logo.

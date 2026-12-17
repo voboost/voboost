@@ -4,13 +4,15 @@
 
 **English** | [Русский](component-hint.ru.md)
 
+Use `Hint` for explanatory text with custom line wrapping. See [Text](component-text.md) for a styled platform `TextView`.
+
 ## Architecture
 
 - **[Hint.java](../../voboost-components/src/main/java/ru/voboost/components/hint/Hint.java)** — Java Custom View: canvas text rendering with manual line wrapping
 
 `Hint extends View` and implements `IThemable` + `ILocalizable`. All rendering happens in `onDraw` on a `Canvas`; there is no XML layout and no separate primitive class. `HintTheme` is a package-private constants holder (`final class HintTheme`) — only `Hint` accesses it directly.
 
-No Compose wrapper (no `Hint.kt`). Use the Java Custom View directly from Compose via `AndroidView` if needed.
+There is no dedicated Compose wrapper. Use the Java view through `AndroidView`.
 
 ## Usage
 
@@ -22,7 +24,7 @@ hint.setTheme(Theme.FREE_DARK);
 hint.setLanguage(Language.EN);
 hint.setText(Map.of(
     "en", "Stop all running applications to free memory.",
-    "ru", "Остановить все запущенные приложения."
+    "ru", "Остановите все запущенные приложения, чтобы освободить память."
 ));
 section.addView(hint);
 ```
@@ -35,7 +37,7 @@ val hint = Hint(context).apply {
     setLanguage(Language.EN)
     setText(mapOf(
         "en" to "Stop all running applications to free memory.",
-        "ru" to "Остановить все запущенные приложения."
+        "ru" to "Остановите все запущенные приложения, чтобы освободить память."
     ))
 }
 section.addView(hint)
@@ -80,7 +82,7 @@ Theme is set via `setTheme(Theme.FREE_DARK)` etc. `null` is allowed and is treat
 
 ## Localization
 
-External via `Map<String, String>` — no shared i18n system:
+Pass the translations explicitly. Use an insertion-ordered map if you need a predictable fallback; `Map.of` does not guarantee iteration order.
 
 ```java
 hint.setText(Map.of("en", "Stop all apps", "ru", "Остановить все приложения"));
@@ -107,7 +109,7 @@ Canvas-based, single paint (`textPaint`, anti-aliased):
 2. `setText` / `setLanguage` call `resolveText()`, which picks the localized string and loads `Font.getRegular(...)` as the typeface, then `invalidate()` + `requestLayout()`.
 3. `onMeasure` builds the word-aware wrapped-line list and computes height from that exact list:
    - Empty text → height `0`.
-   - Otherwise: `height = PADDING_TOP_PX + wrappedLines.size * lineHeight + PADDING_BOTTOM_PX`,
+   - Otherwise: `height = PADDING_TOP_PX + (int) (wrappedLines.size * lineHeight) + PADDING_BOTTOM_PX`,
      where `lineHeight = TEXT_SIZE_PX * 1.3f`.
 4. `onDraw` consumes the same cached list; it does not re-wrap independently.
 
@@ -143,6 +145,8 @@ hint/
 - **Unit**: `Hint.test/HintTestUnit.java` — initialization, default state, `setText` (null, empty, unicode), language switching + fallback, `setTheme` (all enums + null), and `onMeasure` invariants (single-line height formula, padding inclusion, empty-text collapse to 0, width-equals-spec, idempotent re-measure). Runs with Robolectric at SDK 33.
 - **Visual**: `Hint.test/HintTestVisual.java` — Roborazzi screenshots for all theme/language combinations at `1920x720` landscape, including short text, wrapped (multi-line) text, empty map, and explicit `\n` multiline. Screenshots are written under `Hint.screenshots/`.
 
+In the pinned component checkout, not the product root:
+
 ```bash
-./gradlew test --tests "*HintTest*"   # All Hint tests
+./gradlew :testJava --tests "*HintTest*"
 ```

@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readSync, rmSync,
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseQnxResourceArtifacts, stageQnxResourceArtifacts, readBoundedQnxResource } from './qnx-resource-artifacts.ts';
-const root=join(import.meta.dirname,'../../../.work162/qnx-resource-stage-tests');
+const root=join(import.meta.dirname,'../../build/qnx-resource-stage-tests');
 const pair={pack:'qnx-resource-i18n-ru-a9-gauge.kzb',ledger:'qnx-resource-i18n-ru-a9-gauge.json'};
 const index={schemaVersion:1,owner:'i18n-ru',artifacts:[pair]};
 const catalog=Buffer.from(JSON.stringify({agents:[{id:'i18n-ru',targets:[{platform:'qnx'}]}]}));

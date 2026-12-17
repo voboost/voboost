@@ -12,7 +12,8 @@ pub struct Definition {
     pub channel: String,
     #[serde(default)]
     pub base_release: Option<String>,
-    pub repositories: Repositories,
+    pub repositories: Option<Repositories>,
+    pub source: Option<ProductSource>,
     pub android: Android,
     pub compatibility: Compatibility,
     pub gates: Gates,
@@ -71,7 +72,115 @@ impl Repositories {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProductSource {
+    pub commit: String,
+    tree: String,
+    authoring_sha256: String,
+    inventory_version: u32,
+    components: std::collections::BTreeMap<String, Component>,
+    pub keys: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Component {
+    path: String,
+    tree: String,
+}
+
+impl ProductSource {
+    fn validate(&self) -> Result<()> {
+        let digest = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        ensure!(
+            self.inventory_version == 1
+                && is_full_commit(&self.commit)
+                && is_full_commit(&self.tree)
+                && digest(&self.authoring_sha256),
+            "invalid product source"
+        );
+        ensure!(
+            self.components.len() == 4
+                && self.keys.len() == 5
+                && self.keys.contains_key("product")
+                && self.keys.values().all(|key| digest(key)),
+            "invalid producer inventory"
+        );
+        for name in ["app", "agents", "inject", "installer"] {
+            let component = self.components.get(name).context("missing component")?;
+            ensure!(
+                component.path == format!("src/{name}")
+                    && is_full_commit(&component.tree)
+                    && self.keys.contains_key(name),
+                "invalid component {name}"
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Definition {
+    pub fn apk_commit(&self) -> &str {
+        match &self.source {
+            Some(source) => &source.commit,
+            None => {
+                &self
+                    .repositories
+                    .as_ref()
+                    .expect("validated historical definition")
+                    .app
+            }
+        }
+    }
+    pub fn producer_key(&self, repository: Repository) -> &str {
+        match &self.source {
+            Some(source) => {
+                &source.keys[match repository {
+                    Repository::App => "app",
+                    Repository::Agents => "agents",
+                    Repository::Inject => "inject",
+                }]
+            }
+            None => self
+                .repositories
+                .as_ref()
+                .expect("validated historical definition")
+                .commit(repository),
+        }
+    }
+    // Parsing and independent reconstruction are both mandatory. Bind the
+    // digest to the very bytes that were parsed, not a later path lookup.
+    pub fn load_resolved(path: &Path, base: bool) -> Result<(Self, String)> {
+        use sha2::{Digest, Sha256};
+        let bytes = fs::read(path)?;
+        let definition: Self = toml::from_str(std::str::from_utf8(&bytes)?)?;
+        definition.validate(path)?;
+        ensure!(
+            definition.schema == 2,
+            "historical definition is not a build input"
+        );
+        let result = std::process::Command::new("node")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/release/release-identity.ts"))
+            .arg(if base { "--verify-base" } else { "--verify" })
+            .arg(path)
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "resolved definition differs from Git"
+        );
+        let digest = hex::encode(Sha256::digest(&bytes));
+        let verified: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        ensure!(
+            verified["sha256"] == digest,
+            "definition changed during verification"
+        );
+        Ok((definition, digest))
+    }
     pub fn load(path: &Path) -> Result<Self> {
         let source = fs::read_to_string(path)
             .with_context(|| format!("read release definition {}", path.display()))?;
@@ -91,12 +200,23 @@ impl Definition {
             .with_context(|| format!("read authoring release input {}", path.display()))?;
         let definition: Self = toml::from_str(&source)
             .with_context(|| format!("parse authoring release input {}", path.display()))?;
+        ensure!(
+            definition.schema == 2
+                && definition.source.is_none()
+                && definition.repositories.is_none()
+                && path.file_name().is_some_and(|name| name == "version.toml"),
+            "invalid authoring input"
+        );
         definition.validate_no_filename()?;
         Ok(definition)
     }
 
     pub fn validate(&self, path: &Path) -> Result<()> {
         self.validate_no_filename()?;
+        ensure!(
+            self.schema == 1 || self.source.is_some(),
+            "unresolved v2 definition"
+        );
         if let Some(name) = path.file_name().and_then(|value| value.to_str()) {
             ensure!(
                 name == format!("{}.toml", self.release),
@@ -108,7 +228,7 @@ impl Definition {
 
     fn validate_no_filename(&self) -> Result<()> {
         ensure!(
-            self.schema == 1,
+            matches!(self.schema, 1 | 2),
             "unsupported definition schema {}",
             self.schema
         );
@@ -130,19 +250,30 @@ impl Definition {
             ensure!(base < version, "base_release must be older than release");
         }
 
-        for (name, value) in [
-            ("app", &self.repositories.app),
-            ("agents", &self.repositories.agents),
-            ("inject", &self.repositories.inject),
-            ("installer", &self.repositories.installer),
-            ("logo", &self.repositories.logo),
-        ] {
+        if self.schema == 1 {
+            ensure!(self.source.is_none(), "historical definition with source");
+            let repos = self.repositories.as_ref().context("missing repositories")?;
+            for (name, value) in [
+                ("app", &repos.app),
+                ("agents", &repos.agents),
+                ("inject", &repos.inject),
+                ("installer", &repos.installer),
+                ("logo", &repos.logo),
+            ] {
+                ensure!(
+                    is_full_commit(value),
+                    "repositories.{name} must be a full 40-character lowercase Git commit"
+                );
+            }
+        } else {
             ensure!(
-                is_full_commit(value),
-                "repositories.{name} must be a full 40-character lowercase Git commit"
+                self.repositories.is_none(),
+                "v2 cannot contain repository pins"
             );
+            if let Some(source) = &self.source {
+                source.validate()?;
+            }
         }
-
         ensure!(
             (1..=crate::manifest::MAX_APK_VERSION_CODE).contains(&self.android.version_code),
             "android.versionCode must be in 1..={}",
@@ -277,22 +408,14 @@ vehicle = ["free-09-6.0.3"]
     }
 
     #[test]
-    fn authoring_input_bypasses_only_the_filename_rule() {
-        // Same bytes: valid under any filename as authoring input, valid as a
-        // resolved snapshot only under <release>.toml.
-        let directory = std::env::temp_dir().join("voboost-definition-authoring-test");
-        fs::create_dir_all(&directory).unwrap();
-        let authoring = directory.join("version.toml");
+    fn authoring_cannot_substitute_for_a_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let authoring = directory.path().join("version.toml");
+        fs::write(&authoring, include_str!("version.toml")).unwrap();
+        let parsed = Definition::load_authoring(&authoring).unwrap();
+        assert!(parsed.validate(Path::new("1.0.0-beta1.toml")).is_err());
         fs::write(&authoring, source("")).unwrap();
-        assert!(Definition::load_authoring(&authoring).is_ok());
-        let resolved = directory.join("1.0.0-beta1.toml");
-        fs::write(&resolved, source("")).unwrap();
-        assert!(Definition::load(&resolved).is_ok());
-        let misnamed = directory.join("1.0.0-beta2.toml");
-        fs::write(&misnamed, source("")).unwrap();
-        assert!(Definition::load(&misnamed).is_err());
-        assert!(Definition::load_authoring(&misnamed).is_ok());
-        let _ = fs::remove_dir_all(&directory);
+        assert!(Definition::load_authoring(&authoring).is_err());
     }
 
     #[test]

@@ -10,6 +10,6 @@ class CanTxPolicyTest {
     @Test void requiresActualOwnerCanTxAndPidPolicyGate() throws Exception {
         Path root = Path.of("").toRealPath();
         Path work = Path.of(System.getProperty("testWorkDir")).resolve("can-tx-policy-" + UUID.randomUUID());
-        CanTxPolicyGate.verify(root.resolve("../voboost-inject").normalize(), work);
+        CanTxPolicyGate.verify(root.resolve("src/inject").normalize(), work);
     }
 }

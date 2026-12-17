@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+# The host interop target imports the installer parser with its own cfg vocabulary.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(voboost_native_adb)', 'cfg(feature, values("emulator-driver"))'] }
+
 [features]
 android-integration = []
 
@@ -13,19 +17,19 @@ name = "voboost-release"
 path = "main.rs"
 
 [dependencies]
-voboost-contract-core = { path = "../../voboost-inject/common/contracts" }
+voboost-contract-core = { path = "../src/inject/common/contracts" }
 anyhow = "=1.0.104"
 base64 = "=0.22.1"
-ed25519-dalek = "=2.2.0"
+ed25519-dalek = { version = "=3.0.0", features = ["alloc"] }
 fluent-uri = "=0.4.1"
 hex = "=0.4.3"
 jsonschema = { version = "=0.53.0", default-features = false }
 semver = "=1.0.28"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 toml = "=0.9.12"
-zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
+zip = { version = "=9.0.5", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 libc = "=0.2.189"

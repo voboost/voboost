@@ -4,9 +4,9 @@
 
 ## Contract first
 
-- Change the permanent specification or active delta before changing behavior
-- Give every Scenario an exact named Gate or a complete `Unverified` entry with Maps, reason, and closure method
-- Do not present a build, lint, suite, or source scan as a behavioral Gate
+- Before changing a protocol, trust boundary or persistent operation, describe the [contract beside the tests](contributing.md): result, failure and recovery after restart
+- Name the test that checks each outcome. If another environment is needed, explain what is missing and what to observe there
+- A build, lint, suite run or source scan alone does not prove a scenario’s behavior
 
 ## Security and data flow
 
@@ -20,16 +20,24 @@
 - Make loading, error, empty, and cancellation states explicit
 - Provide EN and RU variants for all user-facing strings and preserve placeholders
 - Do not report success before terminal verification
+- Check [G01–G11](installer-gui-test-cases.md), including continuation without license acceptance, settings preservation and transport loss before and after request acceptance
 
 ## Tests and documentation
 
 - Add focused regression tests for normal and hostile paths
-- Keep EN and RU documentation, glossaries, OpenSpec, and actual commands in sync
+- Keep EN and RU documentation, glossaries and [installer commands](../src/installer/package.json) in sync
 - Do not edit architecture documentation or plans mechanically to satisfy parity
 
 ## Local gates
 
-Run formatting, lint, TypeScript, Vitest, Rust fmt/clippy/tests, build, strict OpenSpec, documentation/parity/forbidden checks, and `git diff --check`. Record exact results and the boundaries they do not prove.
+From `src/installer`, perform the [build checks](installer-build.md), including formatting, lint, TypeScript, Rust fmt and Clippy. Run:
+
+- `npm test -- --run` — Vitest, including the [frontend module inventory](../src/installer/tests/offline-runtime-surface.test.ts)
+- `npm run test:build` — resources and [offline packaging](../src/installer/tests/offline-package.test.ts)
+- `npm run test:rust` — Rust tests with temporary verification keys
+- `npm run test:adb-loopback` — [simulated ADB transport](../src/installer/scripts/test-adb-loopback.mjs), not physical USB
+
+From the product root, run `npm --prefix tools run docs:check` and `git diff --check`. Review the changed files and both language versions. Record the results and what they do not prove.
 
 ## Delivery evidence
 

@@ -2,37 +2,51 @@
 
 **English** | [Русский](release.ru.md)
 
-Only the `voboost` product repository creates a Voboost Git tag, GitHub Release, or signed channel pointer. Component workflows build and verify inputs but do not publish user-facing component releases.
+Version, tag, GitHub Release and signed channel pointer belong to the product. Components cannot publish independent releases. The [CI workflow](ci.md) builds packages; it cannot publish them.
 
 ## Source definition
 
-`release/<release-id>.toml` binds one canonical Product SemVer and channel to full commits of app, agents, inject, installer, license, and logo; the exact Android `versionCode`; positive compatibility values; required host/emulator/device/vehicle gates; and an optional older base release. It has no manual build/reuse mode. Beta1 pins `android.versionCode = 1000008`.
+Only `release/version.toml` is editable (schema 2, `versionCode = 1000022`). It specifies version, channel, compatibility and required gates, never its own SHA. Actual HEAD supplies the commit, product tree, four path/tree pairs and producer keys. Check in a fresh run directory:
+
+```sh
+node tools/release/release-identity.ts release/version.toml build/run/inputs
+node tools/release/release-identity.ts --verify build/run/inputs/1.0.0-beta1.toml
+cargo run --release --locked --manifest-path release/Cargo.toml -- check-definition build/run/inputs/1.0.0-beta1.toml
+```
+
+Use the resolved snapshot SHA-256, not the authoring digest. Keep `release/1.0.0-beta1.toml` as v1 history only. Require a canonical SemVer matching the snapshot filename, `stable` without a prerelease or `beta` with a prerelease starting with `beta`, positive compatibility values and nonempty host, emulator, device and vehicle checks. Reject unknown fields, including manual reuse modes and retired repository pins.
 
 ## Composition
 
-1. Check out every full commit into an independent clean worktree.
+1. Admit a single clean product checkout and the pinned submodules.
 2. Run the component-owned check and release-build entry points.
 3. Extract package, version-code, and signer identity from the exact signed APK through pinned Android tools; compare any retained evidence output.
-4. Compare every final component artifact with the verified base release.
-5. Reuse equal bytes and reject changed bytes at an unchanged owner commit.
-6. Author `restore.json` from release identity, exact source-definition digest, and the canonical restorable closure excluding the restore pair; verify its raw Ed25519 signature.
+4. If `base_release` is present, require an older verified base with the same source schema. Compare names, sizes, SHA-256 and metadata.
+5. Reuse identical component bytes with identical metadata. A change, addition or removal at the same producer key is a reproducibility error. Never mask it by copying old bytes.
+6. Regenerate both `restore.json` and its signature even for metadata-only changes. Bind the version, snapshot digest and canonical restorable rows, excluding the pair itself. Verify the raw restore signature.
 7. Verify the agent catalog and target DEX closure.
 8. Author canonical `voboost.json` with mandatory APK package/version/certificate identity.
-9. Sign exact manifest and product identity bytes last, then pass one immutable directory to installer packagers.
+9. Sign the final manifest bytes and pass one immutable bundle to all packagers. A build receipt is not a signed vehicle report.
 
 The local flat Rust crate implements definition validation, bounded pinned-tool APK inspection, compare-only evidence output, restore producer/verifier, manifest/channel/restore schema and semantic parsing, closure hashing, automatic byte decisions, local publication planning, and checksums. It performs no checkout, Git tag, upload, or publication. Restore signing runs only when an external raw private-key file is explicitly supplied; no production key is stored in the repository.
 
-`release/build-local-beta1.sh` defines one local ephemeral build session: freeze source snapshots, validate and reuse one explicitly selected retained local authority, invoke the app and native adapters, build the macOS installer from the same roots, sign and reopen closure/package bytes, persist only public identities and complete hashes, then confirm unchanged trees after the output copy. It does not select an authority by glob or generate replacement keys. Output below source, temp, build/cache, or a symlink alias is rejected before the build. The product verifier distinguishes the exact 67-file artifact directory from the signed 69-file closure and never permits undeclared extras. The eight-argument `build-mac-dmg` interface verifies a separate corresponding-source directory containing `corresponding-source.tar.gz`, `corresponding-source.json`, and `BUILD-MODIFIED.md` before packaging. The local output retains these files in `voboost-corresponding-source-<release>` beside the DMG. The DMG contains no source archives or source trees; readable licenses and notices remain in the application.
+The [product builder](../tools/release/build-closure.ts) requires one literal `appVersionCode` matching the frozen counter before component builds. It builds the `machine` profile with the release set even for AVD tests. It rejects emulator-only policy markers. The old `release/build-local-beta1.sh` omits five required QNX files and is not a substitute.
+
+A standalone build reserves the checkout and a new directory under the product’s `build/`. Compare the source snapshots, public identities and toolchain before accepting the renamed bundle. Require `.voboost-bundle-complete`, schema 2 `source-build` receipt and actual file verification. Retain interrupted work; do not clear a reservation on the assumption that all children stopped.
+
+After a [local macOS build](build-modified.md), check the external `OUTPUT` directory for one `voboost-installer-<version>.dmg`, `closure/`, public roots, an input snapshot and reports. The [packaging script](../release/local-installer-steps.sh) writes `output-identity.txt` only after copying the files and rechecking the sources. Do not accept the result without it. Neither a plan nor `runtimeReadiness` proves the emulator or vehicle gate. The intended report says `vehicle: "not-run"` and `publication: "forbidden"`. Keep test keys separate. Neither local nor CI packaging calls for a source companion beside the DMG. Retain readable licenses and notices.
+
+A producer’s signature check does not establish agreement across consumers. Compare acceptance and rejection by the app, native programs and installer on one bundle. Verify shared Android inputs, the absence of source archives in both macOS images and each final file’s provenance separately. These are checks to perform, not results of a CI run.
 
 ## Protected publication
 
-Secretless CI preparation produces unsigned immutable component inputs. Protected signing jobs apply Android, agents, native executable, restore, and product roles; a later secretless job re-downloads and verifies the signed closure. Three secretless post-closure jobs build the exact installer commit for Windows x86-64, Linux x86-64, and universal macOS, scan embedded roots with product-owned tooling, reopen every package, and aggregate the exact EXE/DMG/tar.bz2 set.
+In CI, verification and packaging consume the same input bundle by ID. The public package inventory must contain one EXE, two DMGs (arm64 and x86_64) and one tar.bz2. Verify the signed contents independently of the archive hashes.
 
-After trusted clean vehicle evidence for exact successful CI artifact IDs/digests/payload hashes, the protected publication workflow checks out the exact product commit, proves it clean, downloads release bytes outside the checkout, and creates or resumes the exact tag and draft through authenticated GitHub APIs. Existing assets are compared, missing assets are uploaded, and the full draft is downloaded again before publication. It never rebuilds, repackages, or re-signs release bytes.
+Publication is disabled by default. After admission, recheck the clean commit, download outside the checkout, rehash both payloads and compare the staged files before creating or validating the annotated tag. Require the same target, title and prerelease flag. Upload missing files only to a matching draft. Never overwrite a mismatch. Download and compare the complete set before publishing. An identical public release needs no change. Do not rebuild, repackage or re-sign.
 
-The beta1 sequence is local ephemeral build, local vehicle gate, verifiable uninstall/clean state, commit planning, source commit/push, exact-SHA CI, exact CI artifact download, clean CI vehicle gate with another uninstall/clean-state receipt, and only then a separate publication decision. Source push is not a product release and is forbidden before the local vehicle sequence passes.
+The [beta1 sequence](ci.md) is local test build, local vehicle gate, verifiable uninstall/clean state, commit planning, source commit/push, exact-SHA CI, exact CI artifact download, clean CI vehicle gate with another uninstall/clean-state receipt, and only then a separate publication decision. Source push is not a product release and is forbidden before the local vehicle sequence passes.
 
-Trusted evidence ingestion binds signed user-machine receipts to snapshot Git trees or exact CI artifact identity plus the product commit, CI workflow blob, and source-definition digest. Publication requires that evidence. The channel pointer is updated only after immutable release assets are public and have been downloaded and verified again.
+A channel may advance only to a strictly newer version after immutable publication and re-verification. Reuse the verified files without rebuilding. The current job only confirms an existing signed pointer against the admitted version and manifest size and hash. Missing or different bytes fail the check; no new pointer is written.
 
 ## Related pages
 

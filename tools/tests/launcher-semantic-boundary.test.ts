@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
+import { launcherBoundary, prepareStock12, Unavailable } from "../../release/emulator-gate.ts";
 import { InstallerUi, parseUi, uniqueNode, launcherPointerNode, focusedApplication, validateRequest, agentControl } from "../emulator/installer-ui.ts";
 import { launcherItems, launcherFirstPage } from "../../release/emulator-gate.ts";
 import { LauncherPageUnavailable, launcherSemanticBoundary, launcherPageReceipt, launcherPageLifetime, launcherPageHierarchy } from "../emulator/launcher-page-observation.ts";
@@ -32,11 +32,6 @@ function parse(value = receipt()) { return launcherPageReceipt(JSON.stringify(va
 
 // This is the actual production callback, including its image/semantic dispatch.
 async function dispatch(deferred: boolean, firstPosition = 0, mode = "observed", native = false) {
-  const source = readFileSync(new URL("../../release/emulator-gate.ts", import.meta.url), "utf8");
-  const start = source.indexOf("      const beforeBoot = deferred ? await inspect() : await bootObservation();", source.indexOf("  const launcherBeginning ="));
-  const end = source.indexOf("\n    },", start);
-  assert(start >= 0 && end > start, "actual launcher callback boundaries must exist");
-  const body = source.slice(start, end).replace("(rows: typeof items)", "(rows)").replaceAll("windowRef!.", "windowRef.");
   const initial = page(1,native); let serial=1,queries=0,screenshots=0,fullInspections=0,bootReads=0;
   const authority = Object.create(InstallerUi.prototype); authority.observed=new WeakSet(initial.nodes); authority.nodes=initial.nodes;
   const ui = {call:async request=>{validateRequest(request);assert.equal(request.action,"launcher-page-observe");queries++;authority.observed=new WeakSet();const value=receipt(request.requestId,queries,firstPosition);
@@ -46,9 +41,9 @@ async function dispatch(deferred: boolean, firstPosition = 0, mode = "observed",
   const read = async()=>{const next=page(++serial,native);authority.observed=new WeakSet(next.nodes);authority.nodes=next.nodes;return next;};
   const observeBoot = async()=>{bootReads++;authority.observed=new WeakSet();return {...boot(),body:`bootCompleted=1\nbootId=${bootId}\nenforcing=Enforcing\noperation:\n{}\n`};};
   const inspect = async()=>{fullInspections++;authority.observed=new WeakSet();return boot();};
-  const Fn=Object.getPrototypeOf(async function(){}).constructor;
-  const run=new Fn("native","launcherPointerNode","deferred","items","bootObservation","inspect","launcherPage","uniqueNode","focusedApplication","screenshot","launcherCaptureContinuity","launcherAppsBeginningPng","readFileSync","initial","launcherSemanticBoundary","ui","randomBytes","LauncherPageUnavailable","Unavailable",`let launcherCurrentPage=initial;const result=await(async()=>{${body}})();return {result,page:launcherCurrentPage};`);
-  const result=await run(native,launcherPointerNode,deferred,initial.items,observeBoot,inspect,read,uniqueNode,focusedApplication,async()=>{screenshots++;return deferred?null:"png";},(await import("../emulator/launcher-capture.ts")).launcherCaptureContinuity,()=>true,()=>Buffer.alloc(0),initial,launcherSemanticBoundary,ui,()=>Buffer.alloc(32,queries+1),LauncherPageUnavailable,class Unavailable extends Error {});
+  const { first, page: fresh } = await launcherBoundary({ native, deferred, before:initial, items:initial.items, ui,
+    bootObservation:observeBoot, inspect, launcherPage:read, screenshot:async()=>{screenshots++;return new URL("fixtures/launcher132-first-apps-page.png",import.meta.url);} });
+  const result={result:first,page:fresh};
   assert.equal(authority.gestureAuthority(result.page.grid).expectedTarget.resource,initial.grid.resource);
   return {...result,queries,screenshots,fullInspections,bootReads};
 }
@@ -106,13 +101,7 @@ for (const native of [false, true]) test(`${native ? "native" : "legacy"}: valid
 });
 
 test("actual case12 captures stock after source-admitted disable and rejects unavailable preparation",async()=>{
-  const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
-  const helperStart=source.indexOf("  const launcherStockDisabled ="),helperEnd=source.indexOf("  const launcherPage =",helperStart);
-  const caseStart=source.indexOf("      case 12: {")+"      case 12: {".length,caseEnd=source.indexOf("        const installCacheBaseline =",caseStart);
-  assert(helperStart>=0&&helperEnd>helperStart&&caseEnd>caseStart);
-  const helper=stripTypeScriptTypes(source.slice(helperStart,helperEnd));
-  const prefix=stripTypeScriptTypes(source.slice(caseStart,caseEnd));
-  const settings="com.qinggan.app.systemsettings",title="Launcher apps";
+  const settings="com.qinggan.app.setting",title="Launcher apps";
   const settingsNodes=(checked:boolean)=>{
     const original=page().grid,w={...original.windowRef,rootPackage:settings};
     const root={...original,packageName:settings,windowRef:w,parent:null,checkable:false};
@@ -120,19 +109,39 @@ test("actual case12 captures stock after source-admitted disable and rejects una
     const checkbox={...root,parent:0,text:"",checkable:true,checked,bounds:[100,0,200,100]};
     return [root,label,checkbox];
   };
-  const Fn=Object.getPrototypeOf(async function(){}).constructor;
-  for(const mode of ["disabled","enabled","missing","runtime-selected","failed-stop"]){
+  for(const mode of ["disabled","enabled","missing","runtime-selected","failed-stop","present","still-enabled","resident-selected"]) {
     let checked=mode==="enabled"||mode==="failed-stop";
-    const events:string[]=[],ui={records:[{result:{actionId:1}}],call:async request=>{events.push(request.action);return {body:"fixture-absent\n"};}};
+    const events:string[]=[],ui={records:[{result:{actionId:1}}],call:async request=>{events.push(request.action);return {body:mode==="present"?"fixture-present\n":"fixture-absent\n"};}};
     const evidence={fixtureCleanup:{}},unavailable=message=>{throw new (class Unavailable extends Error {})(message);};
-    const current=boot();if(mode==="runtime-selected")current.body=current.body.replace('"injections":[]','"injections":[{"id":"launcher-apps","process":"com.qinggan.app.launcher","state":"active","reason":"","details":{}}]');
-    const run=new Fn("catalog","language","ui","top","seekAgentControl","agentControl","SETTINGS","unavailable","c","evidence","launcherGrid","observations","inspectionResident","toggle","disablePolicy","proof","checkDisable","toggleObservation","checkboxTargets",`${helper}let fixtureOemItems,admittedStopModes;${prefix}return fixtureOemItems;`);
-    const result=run([{id:"launcher-apps",title:{en:title}}],"en",ui,async()=>{events.push("top");},async()=>{if(mode==="missing") unavailable("checkbox missing");return settingsNodes(checked);},agentControl,settings,unavailable,{fixture:"approved"},evidence,async first=>{assert.equal(first,true);events.push("stock-capture");return [{label:"Music"}];},async()=>{events.push("resident");return current;},(await import("../emulator/functional-observations.ts")).inspectionResident,async(id,want)=>{assert.equal(id,"launcher-apps");checked=want;events.push(want?"enable":"disable");},
-      async()=>({modes:{"launcher-apps":"restart"},file:"source-policy"}),()=>{},
-      async(id,stopMode,action,prefix,required)=>{assert.deepEqual([id,stopMode,prefix,required],["launcher-apps","restart","stock-disable",true]);if(mode==="failed-stop")unavailable("required restart unavailable");await action();events.push("restart-confirmed");},
-      async()=>({injections:mode==="runtime-selected"?[{id:"launcher-apps"}]:[],file:"absence"}),()=>["com.qinggan.app.launcher"]);
-    if(mode==="disabled"||mode==="enabled"){assert.deepEqual(await result,["Music"]);assert(events.indexOf("stock-capture")<events.indexOf("enable"));assert(events.indexOf("resident")<events.indexOf("enable"));if(mode==="enabled")assert(events.indexOf("restart-confirmed")<events.indexOf("stock-capture"));}
-    else {await assert.rejects(result,error=>error.constructor.name==="Unavailable");assert(!events.includes("enable"));assert(!events.includes("stock-capture"));}
+    const current=boot();if(mode==="resident-selected")current.body=current.body.replace('"injections":[]','"injections":[{"id":"launcher-apps","process":"com.qinggan.app.launcher","state":"active","reason":"","details":{}}]');
+    const state:any = {language:"en"};
+    const result=prepareStock12({ state, catalog:[{id:"launcher-apps",title:{en:title}}], ui, evidence, c:{fixture:"approved"},
+      top:async()=>events.push("top"), seekAgentControl:async()=>{
+        if(mode==="missing") throw new Unavailable("checkbox missing");
+        return settingsNodes(checked || mode==="still-enabled");
+      },
+      launcherGrid:async first=>{assert.equal(first,true);events.push("stock-capture");return [{label:"Music"}];},
+      observations:async()=>{events.push("resident");return current;},
+      toggle:async(id,want)=>{assert.equal(id,"launcher-apps");checked=want;events.push(want?"enable":"disable");},
+      disablePolicy:async()=>({modes:{"launcher-apps":"restart"},file:"source-policy"}),proof:()=>{},
+      checkDisable:async(id,stopMode,action,prefix,required)=>{
+        assert.deepEqual([id,stopMode,prefix,required],["launcher-apps","restart","stock-disable",true]);
+        if(mode==="failed-stop") throw new Unavailable("required restart unavailable");
+        await action();events.push("restart-confirmed");
+      },
+      toggleObservation:async()=>({injections:mode==="runtime-selected"?[{id:"launcher-apps"}]:[],file:"absence"}),
+      checkboxTargets:()=>["com.qinggan.app.launcher"],
+    });
+    if(mode==="disabled"||mode==="enabled") {
+      await result;
+      assert.deepEqual(state.fixtureOemItems,["Music"]);
+      assert.deepEqual(events,["fixture-state","top",...(mode==="enabled"?["disable","restart-confirmed"]:[]),"top","stock-capture","resident","enable"]);
+    } else {
+      await assert.rejects(result,Unavailable);
+      assert(!events.includes("enable"));
+      assert.equal(events.includes("stock-capture"),mode==="resident-selected");
+      if(mode==="present") assert.deepEqual(events,["fixture-state"]);
+    }
   }
 });
 

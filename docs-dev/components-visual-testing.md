@@ -4,6 +4,8 @@
 
 Keep tests and image fixtures in the owning components repository. BEM component tests stay beside their Java sources; demo tests and screenshots stay in their demo trees. Hardware `_1original.png` files are immutable evidence. Do not regenerate them from the implementation or replace them with host output.
 
+In the [library build](../../voboost-components/build.gradle.kts), `demosVerify` checks Compose screenshots. It does not run the pixel verification below.
+
 After a rendering or visual change, run from `voboost-components`:
 
 ```sh

@@ -1,22 +1,21 @@
-import {tapDrawerSwitch,prepareDrawerHome} from "../../release/emulator-gate.ts";
+import {vehicleNavigation,tapDrawerSwitch,prepareDrawerHome} from "../../release/emulator-gate.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
-import {stripTypeScriptTypes} from "node:module";
-import vm from "node:vm";
+import {warmPowerCycle,dependentDrawerCheck,openPowerDrawer,settleDrawer,armDrawer,coldDrawerOff} from "../../release/emulator-gate.ts";
+import {mkdirSync} from "node:fs";
 import {parseUi,focusedApplication,uniqueNode,vehicleLaunchPending} from "../emulator/installer-ui.ts";
 import {oemFeature} from "../emulator/functional-observations.ts";
-const root=process.env.VEHICLE_FOCUS_SOURCE||resolve(import.meta.dirname,"../..");
-const gate=readFileSync(resolve(root,"release/emulator-gate.ts"),"utf8");
-const xml=readFileSync(resolve(import.meta.dirname,"../../testdata/emulator/vehicle-focus155/actual531.xml"),"utf8");
+const root=resolve(import.meta.dirname,"../..");
+const parent=resolve(root,"build/unit-fixtures");
+const xml=readFileSync(resolve(import.meta.dirname,"./fixtures/emulator/vehicle-focus155/actual531.xml"),"utf8");
 const owner="com.qinggan.app.vehiclesetting", SETTINGS="com.qinggan.app.setting";
 function focusedXml(value=xml) {return value.replace('id="75" type="1" layer="0" active="false" input-focused="false"','id="75" type="1" layer="0" active="true" input-focused="true"');}
 function navigation(snapshots, clock = () => 0) {
  const events=[];let captures=0;
  const ui={call:async request=>events.push(request.action),snapshot:async()=>{events.push('snapshot');assert.ok(captures<snapshots.length,'unexpected extra snapshot');return snapshots[captures++];},tap:async()=>events.push('tap')};
- const begin=gate.indexOf('  const openVehicleMenu = async');const end=gate.indexOf('  const openVehicle =',begin);
- const open=vm.runInNewContext(stripTypeScriptTypes(gate.slice(begin,end))+';openVehicleMenu',{settingsNavigationDeadline:null,vehicleLaunchPending,ui,SETTINGS,focusedApplication,uniqueNode,oemFeature,vehicleNodes:[],ownership:async()=>{},performance:{now:clock},unavailable:message=>{throw Error(message)}});
+ const {openVehicleMenu:open}=vehicleNavigation({ui,ownership:async()=>{},state:{settingsNavigationDeadline:null},now:clock});
  return {open,events};
 }
 test('actual action531 has visible selected FEV menu but no focused default-display window',()=>{
@@ -101,12 +100,10 @@ test("persistent empty OEM viewport expires without gestures or relaunch", async
 });
 
 function warmCycle(observations, powers = [{wakefulness:"Asleep",display_state:"OFF"},{wakefulness:"Awake",display_state:"ON"}]) {
- const begin=gate.indexOf("  const powerCycle = async");const end=gate.indexOf("  const recordVehicleTiming",begin);
  let clock=0;const keys=[];
  const native={can:async()=>{assert.ok(observations.length,"unexpected CAN read");return observations.shift();},system:async()=>({boot_id:"boot",value:{boot_id:"boot",power:{status:"ready",complete:true,display_ready:true,...powers.shift()}}}),call:async(op,r)=>{assert.equal(op,"input.key.press");keys.push(r.key);}};
- const cycle=vm.runInNewContext(stripTypeScriptTypes(gate.slice(begin,end))+";powerCycle",{
- native,bootObservation:async()=>({boot:"boot"}),ui:{call:async r=>keys.push(r.key)},performance:{now:()=>clock++},
- unavailable:m=>{throw Error(m)},setTimeout:f=>{clock+=10000;f();},Set,JSON});
+ const cycle=()=>warmPowerCycle({native,bootObservation:async()=>({boot:"boot"}),ui:{call:async r=>keys.push(r.key)},
+   now:()=>clock++,pause:async()=>{clock+=10000;}});
  return {cycle,keys};
 }
 function canAcc(raw, events=[], extra={}) {
@@ -218,12 +215,10 @@ test("drawer current authority rejects stale PID starttime epoch revision boot a
 });
 
 test("dependent drawer chain stops before the next mutation when a prerequisite is unavailable",async()=>{
- const start=gate.indexOf("    const drawerCheck = async"),end=gate.indexOf("    const drawerState =",start);
  let mutations=0;
  const evidence={cases:[{number:13,subchecks:[]}]};
- const drawerCheck=vm.runInNewContext(stripTypeScriptTypes(gate.slice(start,end))+";drawerCheck",{
- evidence,subcheck:async(id,action)=>{await action();evidence.cases[0].subchecks.push({id,status:"unavailable",reason:"missing current endpoint"});},
- unavailable:message=>{throw Error(message);}});
+ const drawerCheck=(id,action)=>dependentDrawerCheck({evidence,
+   subcheck:async(name,run)=>{await run();evidence.cases[0].subchecks.push({id:name,status:"unavailable",reason:"missing current endpoint"});}},id,action);
  await assert.rejects(async()=>{await drawerCheck("fev-drawer-arm",async()=>{mutations++;});await drawerCheck("fev-drawer-hybrid",async()=>{mutations++;});},/dependent drawer chain stopped/);
  assert.equal(mutations,1);assert.equal(evidence.cases[0].subchecks.length,1);
 });
@@ -234,8 +229,7 @@ function settlementNodes(bounds=[30,0,50,20],id=42):any {
  Object.defineProperty(nodes,"windowRefs",{value:[window]});return nodes;
 }
 function extractedSettlement(context:any) {
- const start=gate.indexOf("    const stableDrawer = async"),end=gate.indexOf("    const tapSwitch =",start);
- return vm.runInNewContext(stripTypeScriptTypes(gate.slice(start,end))+";stableDrawer",context);
+ return ()=>settleDrawer({ui:context.ui,probe:context.probe,state:context,now:context.performance.now,openDrawer:context.openDrawer});
 }
 test("drawer reads fresh stable target geometry before mutation without replay",async()=>{
  let reads=0,clock=0;const epoch={boot_id:drawerBoot,source_instance:"epoch",observer_pid:123};
@@ -299,23 +293,19 @@ test("drawer ON rejects foreign focus and malformed confirmation before clicking
 test("drawer ARM obtains control after boot observation using real InstallerUi node membership",async()=>{
  const {InstallerUi}=await import("../emulator/installer-ui.ts");
  const {mkdtempSync,rmSync}=await import("node:fs");
- const directory=mkdtempSync(resolve(import.meta.dirname,"../../.test-drawer-membership-"));
+ mkdirSync(parent,{recursive:true});const directory=mkdtempSync(resolve(parent,"test-drawer-membership-"));
  try {
   const events:string[]=[];
   const ui=new InstallerUi("/package/voboost-installer","emulator-5574",directory+"/ui",async()=>{throw Error("CLI fallback");},async()=>{},
-   async()=>drawerOnNodes(false),async request=>{if(request.action==="open-primary-launcher"){events.push("launch");return {};}assert.equal(request.action,"tap");events.push("tap");return {};});
+   async()=>events.includes("launch")&&!events.includes("bootSnapshot")?coldDrawerFocusNodes("ready"):drawerOnNodes(events.includes("tap")),async request=>{if(request.action==="open-primary-launcher"){events.push("launch");return {};}assert.equal(request.action,"tap");events.push("tap");return {};});
   // A separately retained node really becomes stale on the next native read.
   const stale=(await ui.snapshot())[0];await ui.snapshot();
   await assert.rejects(()=>ui.tap(stale),/stale or foreign UI node/);
-  const start=gate.indexOf('    await drawerCheck("fev-drawer-arm"'),end=gate.indexOf('    await drawerCheck("fev-drawer-hybrid"',start);
-  const tapStart=gate.indexOf("    const tapSwitch = async"),tapEnd=gate.indexOf("    const drawerCheck =",tapStart);
-  const arm=vm.runInNewContext("(async()=>{"+stripTypeScriptTypes(gate.slice(tapStart,tapEnd)+gate.slice(start,end))+"})",{
-   tapDrawerSwitch,prepareDrawerHome,
-   drawerCheck:async(_id,action)=>action(),toggle:async()=>events.push("toggle"),VEHICLE:{fev:"vehicle-drive-forced-ev"},ui,
+  const arm=()=>armDrawer({state:{nativeInputTree:{source_instance:"drawer-observer",observer_pid:123}},toggle:async()=>events.push("toggle"),ui,
    bootObservation:async()=>{events.push("bootSnapshot");await ui.snapshot();return{boot:drawerBoot};},
    probe:async strict=>{assert.equal(strict,true);events.push("bootProbe");return drawerBoot;},
    stableDrawer:async()=>{events.push("stableSnapshot");return ui.snapshot();},
-   findSwitch:nodes=>nodes[0],performance,awaitDrawerOn:async()=>{},native:{can:async()=>({})},
+   native:{can:async()=>({status:"ready",boot_id:drawerBoot,values:{"vehicle_state.IVI_SOC_MODESET":{raw:5}}})},
    drawerState:async()=>[],openDrawer:async()=>drawerOnNodes(true),observations:async()=>{throw Error("unexpected diagnostics");}
   });
   await arm();
@@ -376,22 +366,17 @@ test("drawer close rejects background strips too narrow for the OEM negative vel
 test("drawer ARM selected precondition performs one real OFF then fresh ON, and never masks OFF failure",async()=>{
  const {InstallerUi}=await import("../emulator/installer-ui.ts");
  const {mkdtempSync,rmSync}=await import("node:fs");
- const directory=mkdtempSync(resolve(import.meta.dirname,"../../.test-drawer-off-precondition-"));
+ mkdirSync(parent,{recursive:true});const directory=mkdtempSync(resolve(parent,"test-drawer-off-precondition-"));
  try {
   for(const mode of ["success","off-state-failure","off-reactivated"]) {
-   let selected=true,onWaits=0,result:any;
+   let home=false,selected=true,onWaits=0,result:any;
    const taps:boolean[]=[],states:string[]=[];
    const ui=new InstallerUi("/package/voboost-installer","emulator-5574",directory+"/"+mode,async()=>{throw Error("CLI fallback");},async()=>{},
-    async()=>drawerOnNodes(selected),async request=>{if(request.action==="open-primary-launcher")return {};assert.equal(request.action,"tap");taps.push(selected);selected=!selected;return {};});
-   const start=gate.indexOf('    await drawerCheck("fev-drawer-arm"'),end=gate.indexOf('    await drawerCheck("fev-drawer-hybrid"',start);
-   const tapStart=gate.indexOf("    const tapSwitch = async"),tapEnd=gate.indexOf("    const drawerCheck =",tapStart);
-  const arm=vm.runInNewContext("(async()=>{"+stripTypeScriptTypes(gate.slice(tapStart,tapEnd)+gate.slice(start,end))+"})",{
-   tapDrawerSwitch,prepareDrawerHome,
-    drawerCheck:async(_id,action)=>{result=await action();},toggle:async()=>{},VEHICLE:{fev:"vehicle-drive-forced-ev"},ui,
+    async()=>{if(home){home=false;return coldDrawerFocusNodes("ready");}return drawerOnNodes(selected); },async request=>{if(request.action==="open-primary-launcher"){home=true;return {};}assert.equal(request.action,"tap");taps.push(selected);selected=!selected;return {};});
+    const arm=()=>armDrawer({state:{nativeInputTree:{source_instance:"drawer-observer",observer_pid:123}},toggle:async()=>{},ui,
     bootObservation:async()=>{await ui.snapshot();return{boot:drawerBoot};},
     probe:async strict=>{assert.equal(strict,true);return drawerBoot;},
-    stableDrawer:()=>ui.snapshot(),findSwitch:nodes=>nodes[0],performance,native:{can:async()=>({})},
-    awaitDrawerOn:async()=>{onWaits++;},
+     stableDrawer:()=>ui.snapshot(),native:{can:async()=>{onWaits++;return {status:"ready",boot_id:drawerBoot,values:{"vehicle_state.IVI_SOC_MODESET":{raw:5}}};}},
     drawerState:async(raw,armed)=>{
      states.push(raw+":"+armed);await ui.snapshot();
      if(raw===2 && mode==="off-state-failure") throw Error("OFF saved intent unavailable");
@@ -401,7 +386,7 @@ test("drawer ARM selected precondition performs one real OFF then fresh ON, and 
     openDrawer:()=>ui.snapshot(),observations:async()=>{throw Error("unexpected diagnostics");}
    });
    if(mode==="success") {
-    await arm();assert.deepEqual(taps,[true,false]);assert.deepEqual(states,["2:false","5:true"]);
+    result=await arm();assert.deepEqual(taps,[true,false]);assert.deepEqual(states,["2:false","5:true"]);
     assert.equal(onWaits,1);assert.deepEqual(Array.from(result),["off-archive","on-archive"]);
    } else {
     await assert.rejects(arm,mode==="off-state-failure"?/OFF saved intent unavailable/:/OFF precondition reactivated/);
@@ -414,7 +399,7 @@ test("drawer ARM selected precondition performs one real OFF then fresh ON, and 
 test("drawer settling uses elapsed OEM animation budget with real InstallerUi fresh membership",async()=>{
  const {InstallerUi}=await import("../emulator/installer-ui.ts");
  const {mkdtempSync,rmSync}=await import("node:fs");
- const directory=mkdtempSync(resolve(import.meta.dirname,"../../.test-drawer-settle-"));
+ mkdirSync(parent,{recursive:true});const directory=mkdtempSync(resolve(parent,"test-drawer-settle-"));
  try {
   for(const scenario of [
    {name:"three-fast-not-ready",times:[0,50,100,300],expected:4},
@@ -428,8 +413,7 @@ test("drawer settling uses elapsed OEM animation budget with real InstallerUi fr
     async()=>{clock=scenario.times[reads++];assert.notEqual(clock,undefined,"unexpected extra read");const nodes=settlementNodes();
      if(scenario.changeAt && reads>=scenario.changeAt) nodes[0].bounds=[460,142,1480,578];
      return nodes;},async request=>{assert.equal(request.action,"tap");taps++;return {};});
-   const start=gate.indexOf("    const stableDrawer = async"),end=gate.indexOf("    const drawerCheck =",start);
-   const stable=vm.runInNewContext(stripTypeScriptTypes(gate.slice(start,end))+";stableDrawer",{
+   const stable=extractedSettlement({
     owner:"com.qinggan.app.launcher",performance:{now:()=>clock},probe:async()=>drawerBoot,nativeInputTree:{boot_id:drawerBoot,source_instance:"epoch",observer_pid:123},ui,openDrawer:()=>ui.snapshot(),unavailable:message=>{throw Error(message);}
    });
    if(scenario.error) {await assert.rejects(stable,/settling deadline|did not settle/);assert.equal(taps,0);}
@@ -457,8 +441,6 @@ function coldDrawerFocusNodes(kind:string):any {
  Object.defineProperty(nodes,"windowRefs",{value:windows});return nodes;
 }
 test("cold OFF launches once and requires fresh unique focused owner before drawer gesture",async()=>{
- const start=gate.indexOf('    await drawerCheck("fev-drawer-cold-off"'),end=gate.indexOf("\n    });",start)+"\n    });".length;
- const program=stripTypeScriptTypes(gate.slice(start,end));
  for(const scenario of [
   {name:"ready-after-chrome",scenes:["none","ready"],pass:true,reads:2},
   {name:"no-owner",scenes:["none"],reads:32},
@@ -471,21 +453,18 @@ test("cold OFF launches once and requires fresh unique focused owner before draw
   {name:"deadline",scenes:["ready"],reads:1,timeout:true},
  ]) {
   let reads=0,clock=0;const events:string[]=[];
-  const run=vm.runInNewContext("(async()=>{"+program+"})",{
+  const run=()=>coldDrawerOff({
    drawerCheck:async(_id,action)=>action(),reboot:async()=>events.push("reboot"),drawerState:async(raw,armed)=>{assert.equal(raw,2);assert.equal(armed,false);events.push("state");return [];},
    ui:{call:async request=>{assert.deepEqual(Object.keys(request),["action"]);assert.equal(request.action,"open-primary-launcher");events.push("launch");},snapshot:async()=>{
     const kind=scenario.scenes[Math.min(reads++,scenario.scenes.length-1)];events.push("read:"+kind);clock=scenario.timeout?5000:reads*10;return coldDrawerFocusNodes(kind);
    }},
-   performance:{now:()=>clock},probe:async()=>drawerBoot,prepareDrawerHome:(ui,probe,deadline)=>prepareDrawerHome(ui,probe,deadline,()=>clock),unavailable:message=>{throw Error(message);},
-   openDrawer:async()=>{events.push("gesture");return[{selected:false}];},findSwitch:nodes=>nodes[0]
+   now:()=>clock,probe:async()=>drawerBoot,
+   openDrawer:async()=>{events.push("gesture");return drawerOnNodes(false);}
   });
   if(scenario.pass) {await run();assert.equal(events.at(-1),"gesture");assert.deepEqual(events.slice(0,5),["reboot","state","launch","read:none","read:ready"]);}
   else {await assert.rejects(run,/focused Home owner not ready/);assert.ok(!events.includes("gesture"));}
   assert.equal(events.filter(e=>e==="launch").length,1);assert.equal(reads,scenario.reads);
  }
- // The new launch is restricted to cold-off, not the other six drawer steps.
- const drawerStart=gate.indexOf("  const drawerProgram = async"),coldStart=gate.indexOf('    await drawerCheck("fev-drawer-cold-off"',drawerStart);
- assert.equal(gate.slice(drawerStart,coldStart).includes('action:"open-primary-launcher"'),false);
 });
 
 import {awaitDrawerPowerCard,drawerClosedHomeSignature} from "../../release/emulator-gate.ts";
@@ -534,7 +513,6 @@ test("drawer199 second no-effect opening terminates within original deadline",as
  assert.equal(opens,1);assert.equal(clock,5600);
 });
 test("drawer199 opening retry uses fresh receiver fence and rejects changed epoch or Home",async()=>{
- const begin=gate.indexOf("    const openDrawer = async"),end=gate.indexOf("    const stableDrawer = async",begin);
  for(const mutation of ["none","epoch","pid","boot","window","receiver","dialog"]) {
   let clock=0,reads=0,opens=0,rootFences=0,extraBootProbes=0;const tree:any={boot_id:drawerBoot,source_instance:"epoch199",observer_pid:5622};
   const ui:any={
@@ -555,11 +533,7 @@ test("drawer199 opening retry uses fresh receiver fence and rejects changed epoc
    call:async request=>{assert.equal(request.action,"gesture");assert.equal(request.fresh,true);opens++;},
   };
   const snapshot=ui.snapshot;ui.snapshot=async()=>{const nodes=await snapshot();ui.latestReceiver=nodes.find(n=>n.resource.endsWith("line_view"));return nodes;};
-  const open=vm.runInNewContext(stripTypeScriptTypes(gate.slice(begin,end))+";openDrawer",{
-   owner:"com.qinggan.app.launcher",probe:async()=>{rootFences++;extraBootProbes++;return drawerBoot;},performance:{now:()=>clock},ui,nativeInputTree:tree,
-   center:n=>[(n.bounds[0]+n.bounds[2])/2,(n.bounds[1]+n.bounds[3])/2],
-   drawerClosedHomeSignature,awaitDrawerPowerCard,unavailable:message=>{throw Error(message);}
-  });
+  const open=()=>openPowerDrawer({probe:async()=>{rootFences++;extraBootProbes++;return drawerBoot;},now:()=>clock,ui,state:{nativeInputTree:tree}});
   if(mutation==="none") {await open();assert.equal(opens,2);}
   else {await assert.rejects(open,/authority changed|crossed boot/);assert.equal(opens,1);}
   assert.equal(extraBootProbes,1,"only initial boot probe; snapshot already supplies its fresh root fence");
@@ -569,12 +543,12 @@ test("drawer199 opening retry uses fresh receiver fence and rejects changed epoc
 
 
 test("drawer observation deadline begins after accepted gesture and retains outer bound", async () => {
- const begin=gate.indexOf("    const openDrawer = async"),end=gate.indexOf("    const stableDrawer =",begin);
- const owner="com.qinggan.app.launcher";let clock=0,dispatches=0,observedDeadline=0;
+ const owner="com.qinggan.app.launcher";let clock=0,dispatches=0,delay=4499;
  const edge={packageName:owner,resource:owner+":id/line_view",className:"android.view.View",visibleToUser:true,enabled:true,parent:0,bounds:[10,290,16,430],windowRef:{type:3,rootPackage:owner,bounds:[0,0,30,720]}};
- const ui={snapshot:async()=>{clock+=4500;return [edge];},gestureAuthority:()=>({}),call:async()=>{dispatches++;clock+=1000;}};
- const run=vm.runInNewContext(stripTypeScriptTypes(gate.slice(begin,end))+";openDrawer",{owner,probe:async()=>"boot",performance:{now:()=>clock},ui,center:()=>[13,360],drawerClosedHomeSignature:()=>null,nativeInputTree:{source_instance:"source",observer_pid:1},awaitDrawerPowerCard:async(_ui,_readBoot,_boot,deadline)=>{observedDeadline=deadline;assert(deadline>clock,"preparation consumed the visibility budget");return [edge];},unavailable:message=>{throw Error(message)}});
- await run(10000);assert.equal(dispatches,1);assert.equal(observedDeadline,10000);assert.equal(observedDeadline-clock,4500);
+ const ui={snapshot:async()=>{if(dispatches){clock+=delay;return settlementNodes();}clock+=4500;return [edge];},gestureAuthority:()=>({}),call:async()=>{dispatches++;clock+=1000;}};
+ const run=(deadline:number)=>openPowerDrawer({probe:async()=>"boot",now:()=>clock,ui,state:{nativeInputTree:{boot_id:"boot",source_instance:"source",observer_pid:1}}},deadline);
+ await run(10000);assert.equal(dispatches,1);assert.equal(clock,9999);
+ clock=0;dispatches=0;delay=4500;await assert.rejects(run(10000),/not visible before deadline/);assert.equal(dispatches,1);
  clock=6000;dispatches=0;await assert.rejects(run(10000),/before gesture/);assert.equal(dispatches,0);
 });
 

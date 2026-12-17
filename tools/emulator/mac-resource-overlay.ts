@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { MAC_LICENSE_NAMES, verifyReadableLicenses } from "../../../voboost-installer/src/build/readable-licenses.ts";
+import { MAC_LICENSE_NAMES, verifyReadableLicenses } from "../../src/installer/src/build/readable-licenses.ts";
 
 /** Admit only the owning packager's exact, byte-verified Mac license overlay. */
 export function macDeviceResourceInventory<T extends { path: string }>(directory: string, rows: T[]): T[] {
@@ -20,8 +20,8 @@ export function macDeviceResourceInventory<T extends { path: string }>(directory
 export function macResourceOverlaySourceIdentity(): string {
   const inputs = [
     fileURLToPath(import.meta.url),
-    resolve(import.meta.dirname, "../../../voboost-installer/src/build/readable-licenses.ts"),
-    ...MAC_LICENSE_NAMES.map(name => resolve(import.meta.dirname, "../../../voboost-installer/src-tauri/resources/licenses", name)),
+    resolve(import.meta.dirname, "../../src/installer/src/build/readable-licenses.ts"),
+    ...MAC_LICENSE_NAMES.map(name => resolve(import.meta.dirname, "../../src/installer/src-tauri/resources/licenses", name)),
   ];
   return createHash("sha256").update(JSON.stringify(inputs.map(file => {
     const st = lstatSync(file);

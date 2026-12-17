@@ -4,12 +4,12 @@
 
 [English](component-radio.md) | **Русский**
 
+Для выбора одного из нескольких видимых вариантов используйте `Radio`. Для независимых настроек добавьте отдельные [флажки](component-checkbox.ru.md).
+
 ## Архитектура
 
-- **[Radio.java](../../voboost-components/src/main/java/ru/voboost/components/radio/Radio.java)** — Java-контейнер (LinearLayout): layout, состояние; делегирует рендеринг на canvas, анимации и обработку касаний package-private [RadioPrimitive.java](../../voboost-components/src/main/java/ru/voboost/components/radio/RadioPrimitive.java)
-- **[Radio.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/radio/Radio.compose.kt)** — Kotlin-обёртка для Compose: лёгкая интеграция через AndroidView
-
-Вся логика — в Java. Kotlin-обёртка только мостит к Compose.
+- **[Radio.java](../../voboost-components/src/main/java/ru/voboost/components/radio/Radio.java)** — контейнер `LinearLayout` отвечает за размещение и состояние. Отрисовку на `Canvas`, анимации и касания обрабатывает внутренний класс [RadioPrimitive.java](../../voboost-components/src/main/java/ru/voboost/components/radio/RadioPrimitive.java)
+- **[Radio.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/radio/Radio.compose.kt)** — Kotlin-обёртка для Compose: связь через `AndroidView`
 
 ## Использование
 
@@ -34,7 +34,7 @@ parentLayout.addView(radio);
 
 ### Kotlin (рекомендуется — DSL)
 
-Расширения с receiver-lambda, определённые в `Section.kt`, оборачивают Java Builder, поэтому Kotlin-вызывающему коду не нужно писать `.create()`/`.build()`. Лямбда выполняется на `Radio.Builder`, поэтому необязательные свойства задаются как вызовы методов Builder (`title(map)`, `margin(l, t, r, b)`, `onValueChange { }`).
+Расширение из `Section.kt` настраивает `Radio.Builder` и само вызывает `create()` и `build()`.
 
 ```kotlin
 section.addRadio(Theme.FREE_LIGHT, Language.EN, buttons, "en") {
@@ -131,17 +131,17 @@ interface OnValueChangeListener {
 
 ### Builder
 
-Текучий (fluent) `create(...)` builder для обязательных полей плюс необязательные текст, отступы, ширина, слушатели. Это точка входа для Java; в Kotlin предпочтительнее DSL-расширение из раздела [Kotlin (рекомендуется — DSL)](#kotlin-рекомендуется--dsl), которое оборачивает этот Builder.
+Укажите обязательные параметры в `Radio.create(...)`, затем добавьте подписи, отступы, ширину и обработчики. В Kotlin используйте [расширение DSL](#kotlin-рекомендуется--dsl).
 
 ```java
 Radio.create(context, theme, language, buttons, selectedValue)
-    .title(Map<String, String>)
-    .descriptionAbove(Map<String, String>)
-    .description(Map<String, String>)
-    .margin(int left, int top, int right, int bottom)   // или marginTop/Bottom/Left/Right
-    .width(int widthPx)
-    .onValueChange(OnValueChangeListener)
-    .on(String value, Consumer<Radio> handler)          // обработчик для отдельного пункта
+    .title(titles)
+    .descriptionAbove(above)
+    .description(below)
+    .margin(0, 10, 0, 10)
+    .width(600)
+    .onValueChange(listener)
+    .on("en", englishHandler)
     .build();
 ```
 
@@ -163,14 +163,14 @@ fun Radio(
 )
 ```
 
-Nullable-параметры — управляемые значения: non-null применяет значение, а последующий `null` скрывает соответствующий текст того же экземпляра `Radio` (`title`, `descriptionAbove`, `descriptionBelow`). `width` фиксирует ширину области элементов в пикселях; `null` сбрасывает её в `0`, тогда ширина подбирается по тексту кнопок. Per-option обработчики `on(value, Consumer<Radio>)` из Java Builder намеренно не экспонируются — `onValueChange` уже покрывает выбор; для побочных UI-эффектов на конкретной опции используйте Java Builder напрямую. `onViewCreated` — одноразовый хук создания, он не вызывается повторно при рекомпозиции.
+Передайте `null` в `title`, `descriptionAbove` или `descriptionBelow`, чтобы скрыть текст, не пересоздавая `Radio`. Параметр `width` задаёт ширину в пикселях. Значение `null` сбрасывает её в `0`, и ширина снова зависит от текста кнопок. В Compose выбор обрабатывает `onValueChange`. Для отдельных действий по вариантам используйте `on(value, Consumer<Radio>)` в Java. `onViewCreated` срабатывает только при создании, не при повторной композиции.
 
 ### RadioButton
 
 ```java
 RadioButton(String value, Map<String, String> label)
 
-String getText(String lang)       // локализованный текст с fallback
+String getText(String lang)       // перевод или запасной текст
 String getValue()
 Map<String, String> getLabel()
 RadioButton copy(String value, Map<String, String> label)
@@ -189,42 +189,42 @@ RadioButton copy(String value, Map<String, String> label)
 
 ## Локализация
 
-Внешняя через `Map<String, String>` — нет общей системы i18n:
+Передайте переводы в `Map<String, String>`:
 
 ```java
-new RadioButton("value", Map.of("en", "English", "ru", "Русский"));
+new RadioButton("en", Map.of("en", "English", "ru", "Английский"));
 ```
 
-Язык задаётся через `setLanguage(Language.EN)` / `language = Language.EN`. Текстовые setters, методы Builder и `RadioButton` сохраняют снимки в порядке вставки. Разрешение использует точный язык, затем первую ненулевую сохранённую метку; изменения исходной или возвращённой Map на неё не влияют.
+Язык задаёт `setLanguage(Language.EN)` или `language = Language.EN`. Компонент, `Builder` и `RadioButton` копируют переводы с сохранением порядка. Если перевода для нужного языка нет, берётся первая подпись, отличная от `null`. Изменения исходного или возвращённого словаря её не меняют.
 
 ## Детали реализации
 
 ### Рендеринг
 
-На базе canvas с 3 слоями:
+На `Canvas` рисуются три слоя:
 1. **Фон** — скруглённый прямоугольник с цветом темы
 2. **Выделение** — отрисовывается по-разному в зависимости от темы:
-   - **Free темы** — NinePatch-слайдер (`RadioPrimitive.png`); откатывается к параметрическому, если битмап недоступен
-   - **Dreamer темы** — параметрический скруглённый прямоугольник, залитый `LinearGradient`
+   - **Free** — ползунок NinePatch (`RadioPrimitive.png`). Если изображение недоступно, ползунок строится по параметрам
+   - **Dreamer** — скруглённый прямоугольник с заливкой `LinearGradient`
 3. **Текст** — по центру, цвет меняется в зависимости от покрытия выделением
 
 ### Анимация
 
-`ValueAnimator` + `OvershootInterpolator`. Анимирует X-позицию и ширину фона выделения (400 мс). Аппаратный слой отключён — `RadioPrimitive` вызывает `setLayerType(LAYER_TYPE_NONE, null)` (для сравнения: Button/Select используют `LAYER_TYPE_HARDWARE`).
+`ValueAnimator` и `OvershootInterpolator` за 400 мс меняют координату X и ширину индикатора. `LAYER_TYPE_NONE` означает, что отдельный слой не запрашивается. Аппаратное ускорение окна не отключается.
 
-При выборе касанием `OnValueChangeListener.onValueChange` срабатывает с задержкой 300 мс (`RadioDimensions.VALUE_CHANGE_DELAY`) во время анимации — не синхронно в момент касания.
+После касания обработчик вызывается с задержкой 300 мс, во время анимации длительностью 400 мс. Поколение и выбранное значение должны остаться прежними. `setSelectedValue(value)` не отправляет событие. Если вторым аргументом передать `true`, новое непустое значение после нормализации вызывает обработчик сразу. В обоих случаях сначала вызывается обработчик конкретного варианта, затем общий.
 
 ### Касание
 
-Значение выбирают только сегменты примитива, использующие локальные координаты дочернего view из обычного dispatch. Заголовок и описания значение не выбирают. Вертикальная прокрутка, отменённый жест и отключённый контрол не выбирают значение; завершённый, отменённый или прерванный отключением активный жест снимает запрет перехвата у родителя. Корректный tap анимирует переход к затронутому пункту и вызывает callback после указанной выше задержки 300 мс.
+Выбирать можно только в пределах сегментов по локальным координатам касания. Заголовок и описания не участвуют в выборе. Вертикальная прокрутка, отменённый жест и касание отключённого элемента не меняют значение. При завершении, отмене или отключении во время жеста родитель снова может перехватывать касания.
 
 ### Состояние выбора
 
-Выбор нормализуется к `""`, если значение равно null, неизвестно, удалено из списка или список пуст. Повторяющиеся значения поддерживаются; геометрией индикатора владеет первый совпадающий сегмент. Пустой список очищает геометрию пунктов и индикатора. Программный выбор или изменение списка отменяет текущую анимацию выбора и делает отложенный callback недействительным, поэтому старый tap не может сообщить значение после более нового обновления состояния.
+При `null`, неизвестном или удалённом значении либо пустом списке результат равен `""`. Если значения повторяются, индикатор относится к первому совпадению. Пустой список сбрасывает размеры и координаты вариантов и индикатора. Смена значения из кода или замена вариантов отменяет прежние анимацию и отложенный вызов. Повтор того же нормализованного значения ничего не меняет и не отменяет ожидающее событие.
 
 ### Размеры
 
-Все размеры — в **пикселях** (требование автомобильной платформы). Константы в `RadioDimensions`.
+Все размеры в `RadioDimensions` заданы в пикселях. Если заголовка нет или он пуст, у описания над переключателем нет отступа от заголовка. При появлении заголовка стандартный отступ возвращается.
 
 ## Структура файлов
 
@@ -243,21 +243,21 @@ radio/
 
 ## Тестирование
 
-- **Unit**: `Radio.test/RadioTestUnit.java` — инициализация, состояние, callback, краевые случаи и касание
+- **Модульные тесты**: `Radio.test/RadioTestUnit.java` — инициализация, состояние, обработчики, граничные случаи и касания
 - **Визуальные**: `Radio.test/RadioTestVisual.java` — все комбинации тема/язык, кадры анимации
 - **Скриншоты**: `Radio.screenshots/` — эталонные изображения для визуальной регрессии
 
+Выполняйте из корня закреплённого репозитория компонентов. Используйте `record` только для намеренного обновления снимков:
+
 ```bash
-./gradlew test --tests "*RadioTest*"   # Все тесты Radio
-./gradlew record                       # Записать новые скриншоты
+./gradlew :testJava --tests "*RadioTest*"
+# ./gradlew :record  # Обновляет эталонные снимки всего репозитория
 ```
 
 ## Демонстрационные приложения
 
-4 демо в [`src/demo-*/`](../../voboost-components/src/demo-java):
+Четыре примера в [исходниках компонентов](../../voboost-components/src/):
 - **demo-java** — Чистый Java
 - **demo-kotlin** — Kotlin + Java Custom View
 - **demo-compose** — Jetpack Compose
 - **demo-pixel** — Пиксельно-точное визуальное тестирование
-
-Описание над переключателем не имеет отступа от заголовка, если заголовок отсутствует или пуст; при появлении заголовка восстанавливается стандартный отступ.

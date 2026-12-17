@@ -1,46 +1,46 @@
-import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { caseFailureFrames } from "../../release/emulator-gate.ts";
+import { finishInstall, runCase, Unavailable } from "../../release/emulator-gate.ts";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { semanticBoot, fullFunctionalCase } from "../emulator/full-semantic.ts";
+import { fullFunctionalCase } from "../emulator/full-semantic.ts";
 
-// Execute the actual install terminal tail, including durable reboot coverage and
-// healthy installed status, followed by the actual case completion bookkeeping.
-// No Android, CLI installation or image capture is performed by this host test.
-const source = readFileSync(new URL("../../release/emulator-gate.ts", import.meta.url), "utf8");
-const terminalStart = source.indexOf('    const final = await bootCheck("installer-terminal", before);');
-const terminalEnd = source.indexOf('    if (initial.health !== "degraded"', terminalStart);
-assert.ok(terminalStart > 0 && terminalEnd > terminalStart);
-const terminal = source.slice(terminalStart, terminalEnd);
-const bookkeepingStart = source.indexOf("        await caseProgram(number);");
-const bookkeepingEnd = source.indexOf("      if (number === 17 &&", bookkeepingStart);
-assert.ok(bookkeepingStart > 0 && bookkeepingEnd > bookkeepingStart);
-// The production break terminates the outer case loop. Use a one-iteration loop.
-const bookkeeping = "for (const number of [1]) { try {\n" + source.slice(bookkeepingStart, bookkeepingEnd) + "}";
-class Unavailable extends Error {}
-const execute = new Function("context", "semanticBoot", "fullFunctionalCase", "Unavailable", "caseFailureFrames", "createHash", "join", "writeFileSync", "return " + stripTypeScriptTypes(`(async function executeCase() {
-  const {fullSemantic, boot, installedStatus, cliFailure} = context;
-  const deferred = true, regression = undefined, evidence = {boots:[],actions:[]};
-  const row = {number:1,status:"not-run",subchecks:[],reason:""};
-  const before = "prior", serial = "emulator-5566", manifest = {releaseIdentity:"1.0.0-beta1"};
-  const c = {output:"/host-fixture"};
-  const caseNumber = 1, seen = new Set([1]);
-  const bootCheck = async () => boot;
-  const bootObservation = async () => ({boot:"current",rebootCount:1});
-  let statusReads = 0;
-  const cli = async () => { statusReads++; if(cliFailure) throw cliFailure; return {stdout:JSON.stringify(installedStatus)}; };
-  const resultOk = () => {}, jsonReceipt = JSON.parse;
-  const proof = (id,status,reason) => row.subchecks.push({id,status,reason,artifacts:[]});
-  const installedSemanticRequired = () => false;
-  const caseProgram = async () => { ${terminal} };
-  ${bookkeeping}
-  return {row, statusReads, semanticPassed:fullFunctionalCase(row)};
-})();`));
-const run = (context: any) => execute(context, semanticBoot, fullFunctionalCase, Unavailable, caseFailureFrames, createHash, join, (_path,bytes,options)=>{assert.equal(options.flag,"wx");assert.ok(Array.isArray(JSON.parse(bytes).frames));});
-
+async function run({fullSemantic, boot, installedStatus, cliFailure, rebootCount = 1}: any) {
+  mkdirSync("build/unit-fixtures", { recursive:true });
+  const output = mkdtempSync(join(realpathSync("build/unit-fixtures"), "terminal-"));
+  try {
+    const row: any = {number:1,status:"not-run",subchecks:[],reason:""};
+    const evidence = {boots:[]};
+    let statusReads = 0;
+    const body = () => finishInstall({ fullSemantic, bootCheck:async()=>boot, evidence,
+      state:{caseNumber:1,serial:"emulator-5566",startup:"interface"} as any, before:"prior", seen:new Set([1]),
+      bootObservation:async()=>({boot:"current",bootCompleted:true,rebootCount,actionId:1,finishedMonotonicNs:"1"}),
+      manifest:{releaseIdentity:"1.0.0-beta1"}, ownership:async()=>{}, c:{closure:output},
+      cli:async args=>{
+        statusReads++; assert.deepEqual(args,["--status"]);
+        if(cliFailure) throw cliFailure;
+        return {exitCode:0,stderr:"",stdout:JSON.stringify(installedStatus)};
+      },
+    });
+    const decision = await runCase(row, { fullSemantic, deferred:true }, body,
+      (id,status,reason,artifacts=[])=>row.subchecks.push({id,status,reason,artifacts}), output);
+    assert.equal(decision, row.status === "failed" ? "stop" : "continue");
+    if (row.status === "failed" || cliFailure) {
+      const [file] = row.subchecks.at(-1).artifacts;
+      const bytes = readFileSync(file);
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      assert.equal(file, join(output, `case-1-stack-${digest}.json`));
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      const stack = JSON.parse(bytes.toString());
+      assert.deepEqual(Object.keys(stack), ["caseNumber", "frames"]);
+      assert.equal(stack.caseNumber, 1);
+      assert.ok(Array.isArray(stack.frames));
+      assert.ok(!bytes.toString().includes(output));
+    }
+    return { row, evidence, statusReads, semanticPassed: fullFunctionalCase(row) };
+  } finally { rmSync(output, {recursive:true}); }
+}
 const healthy = {deviceSerial:"emulator-5566",installedVersion:"1.0.0-beta1",contentRelation:"same",health:"healthy"};
 const deferredBoot = {status:"unavailable",semanticStatus:"passed",screenshot:null,reason:"Readiness, Enforcing, boot identity and fresh UI hierarchy passed; image capture deferred"};
 test("full27 installed case reaches completed bookkeeping with verified deferred images", async () => {
@@ -79,4 +79,9 @@ for(const [name,context] of [
 test("ordinary visual-passed boot retains existing non-full27 case behavior",async()=>{
   const result=await run({fullSemantic:false,boot:{status:"passed"},installedStatus:healthy});
   assert.equal(result.row.status,"passed");assert.equal(result.statusReads,1);
+});
+
+test("missing intermediate reboot is independently retained as unavailable", async () => {
+  const { evidence } = await run({fullSemantic:true,boot:deferredBoot,installedStatus:healthy,rebootCount:2});
+  assert.deepEqual(evidence.boots.map(b=>[b.kind,b.status]), [["installer-2","unavailable"]]);
 });

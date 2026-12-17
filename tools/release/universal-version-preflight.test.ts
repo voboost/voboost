@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, readFileSy
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { resolveReleaseIdentity } from "./release-identity.ts";
+import { readReleaseIdentity } from "./release-identity.ts";
 import { buildInstallerVersionInputs } from "./installer-version.ts";
 
 test("packaging validates definition-derived version before build tools", () => {
@@ -12,10 +12,9 @@ test("packaging validates definition-derived version before build tools", () => 
     mkdirSync(join(root, "scripts"));
     mkdirSync(join(root, "src-tauri"));
     mkdirSync(join(root, "bin"));
-    copyFileSync(join(import.meta.dirname, "../../../voboost-installer/scripts/build-macos-universal-app.sh"), join(root, "scripts/build.sh"));
-    const definition = join(root, "version.toml");
-    writeFileSync(definition, readFileSync(join(import.meta.dirname, "../../release/version.toml")));
-    const version = buildInstallerVersionInputs(resolveReleaseIdentity(definition, join(root, "inputs"))).productVersion;
+    copyFileSync(join(import.meta.dirname, "../../src/installer/scripts/build-macos-universal-app.sh"), join(root, "scripts/build.sh"));
+    const definition = join(import.meta.dirname, "../../release/version.toml");
+    const version = buildInstallerVersionInputs(readReleaseIdentity(definition, join(root, "inputs"))).productVersion;
     writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
     writeFileSync(join(root, "src-tauri/tauri.conf.json"), JSON.stringify({ version }));
     writeFileSync(join(root, "src-tauri/Cargo.toml"), `[package]\nversion = "${version}"\n`);

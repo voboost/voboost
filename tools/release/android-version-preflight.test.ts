@@ -55,11 +55,11 @@ test("current product definition snapshots agree with the app owner", () => {
     new URL("../../release/1.0.0-beta1.toml", import.meta.url),
     "utf8",
   );
-  strictEqual(current, snapshot);
+  strictEqual(current, snapshot.replace("schema = 1", "schema = 2").replace(/\[repositories\][^]*?(?=\[android\])/, ""));
   const code = /^\[android\]\nversionCode = ([0-9]+)$/mu.exec(current);
   strictEqual(code !== null, true);
   const app = readFileSync(
-    new URL("../../../voboost-app/build.gradle.kts", import.meta.url),
+    new URL("../../src/app/build.gradle.kts", import.meta.url),
     "utf8",
   );
   requireAndroidVersionCodeAgreement(app, Number(code![1]));

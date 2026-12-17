@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { launcherLifetime } from './launcher-lifetime.ts';
-const fixture=JSON.parse(readFileSync(new URL('../../testdata/emulator/cycle124-launcher-lifetime.json', import.meta.url),'utf8'));
+const fixture=JSON.parse(readFileSync(new URL('../tests/fixtures/emulator/cycle124-launcher-lifetime.json', import.meta.url),'utf8'));
 test('actual attempt4 native proof authenticates current launcher without queued logs',()=>{
  const got=launcherLifetime(fixture.proof,fixture.observed,fixture.proof);
  assert.equal(got.targetPid,'2144');assert.equal(got.targetStarttime,'727');

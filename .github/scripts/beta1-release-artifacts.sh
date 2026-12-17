@@ -77,10 +77,11 @@ check_publication_roots() {
 check_build_receipt() {
     local receipt=$1 product_sha=$2 definition_sha=$3 certificate=$4
     jq -e --arg product "$product_sha" --arg definition "$definition_sha" --arg cert "$certificate" '
-        .schemaVersion == 1 and .kind == "source-build" and .profile == "machine"
+        .schemaVersion == 2 and .kind == "source-build" and .profile == "machine"
         and .sourceMode == "exact-source" and .agentSet == "release" and .release == "1.0.0-beta1"
         and .definitionSha256 == $definition and .androidCertificateSha256 == $cert
-        and ([.sources[] | select(.name == "product")] | map({head, clean})) == [{head: $product, clean: true}]
+        and (.sources | type == "array" and length == 1)
+        and .sources[0].name == "product" and .sources[0].head == $product and .sources[0].clean == true
     ' "$receipt" >/dev/null || {
         echo 'Expected an exact-source machine/release build receipt for this product commit' >&2
         return 1
@@ -116,11 +117,11 @@ NODE
 }
 
 verify_final_closure() {
-    local closure=$1 work=$2 certificate=$3 role file
+    local closure=$1 work=$2 certificate=$3 definition=$4 role file
     verify_release_closure "$closure" "$work/product.pub"
     release_cli verify-file "$work/agent-catalog.pub" "$closure/agents.json" "$closure/agents.json.sig"
-    release_cli verify-restore release/1.0.0-beta1.toml "$closure/voboost.json" "$closure" "$work/restore.pub"
-    release_cli inspect-apk release/1.0.0-beta1.toml "$closure" "$ANDROID_SDK_ROOT" "$work/apk-evidence.json"
+    release_cli verify-restore "$definition" "$closure/voboost.json" "$closure" "$work/restore.pub"
+    release_cli inspect-apk "$definition" "$closure" "$ANDROID_SDK_ROOT" "$work/apk-evidence.json"
     test "$(jq -r .certificateSha256 "$work/apk-evidence.json")" = "$certificate"
     release_cli verify-apk-product-root "$closure/voboost-app.apk" "$work/product.pub"
     for role in daemon inject install restore uninstall selinux; do
@@ -143,4 +144,14 @@ verify_final_closure() {
         release_cli verify-embedded-root "$work/restore.pub" "$closure/$file"
     done
     release_cli verify-uninstall-signer "$closure/voboost-uninstall" "$closure/voboost-app.apk"
+}
+
+# Use fresh runner storage, never an authored historical v1 snapshot.
+resolve_product_definition() {
+    node tools/release/release-identity.ts release/version.toml "$RUNNER_TEMP/inputs" > "$RUNNER_TEMP/resolved.json"
+    jq -e --arg commit "$GITHUB_SHA" --arg tree "$(git rev-parse HEAD^{tree})" '
+        .release == "1.0.0-beta1" and .source.commit == $commit and .source.tree == $tree
+    ' "$RUNNER_TEMP/resolved.json" >/dev/null
+    source_definition_sha=$(jq -er .sha256 "$RUNNER_TEMP/resolved.json")
+    product_tree=$(jq -er .source.tree "$RUNNER_TEMP/resolved.json")
 }

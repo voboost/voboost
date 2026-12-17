@@ -20,7 +20,9 @@ class OwnedSessionTest {
         final List<String> ops = new ArrayList<>();
         final Path machine;
         boolean unknownStart, unknownReboot, failUi, wrongMachine, foreignLookup, wrongObserved, omitObserved, wrongOwner, ready = true;
-        boolean restored, rejectUiOnce;
+        boolean restored, rejectUiOnce, cluster;
+        String qnxSession = SESSION;
+        int qnxRevision = 1;
         JsonObject startupFailure;
         String blockedEvidence, predicate = "android.ready", expectedRebootMode="warm";
         Path work;
@@ -49,7 +51,7 @@ class OwnedSessionTest {
                 case "session.status": assertEquals(session(), request.getAsJsonObject("session")); result.addProperty("session_id", SESSION);
                     result.addProperty("machine_seed", machine.toString()); result.addProperty("stopped", false); break;
                 case "session.start":
-                    assertFalse(request.get("with_cluster").getAsBoolean()); assertTrue(request.get("background").getAsBoolean());
+                    assertEquals(cluster, request.get("with_cluster").getAsBoolean()); assertTrue(request.get("background").getAsBoolean());
                     assertEquals("resume", request.get("scenario").getAsString());
                     original = request;
                     if (unknownStart) return new VoyemuClient.ProcessResult(null, true, "", "timeout");
@@ -84,6 +86,16 @@ class OwnedSessionTest {
                     if ("cold".equals(expectedRebootMode)) restored = false;
                     result = rebooted(); break;
                 case "session.wait":
+                    if ("qnx.delivery".equals(request.get("predicate").getAsString())) {
+                        assertEquals(1, request.get("revision").getAsInt());
+                        assertEquals(session(), request.get("session"));
+                        result = json("""
+                                {"predicate":"qnx.delivery","ready":true,"last_observation":{
+                                "session_id":"%s","stopped":false,"deliveries":{"qnx":{"vehicle":{
+                                "status":"guest_acknowledged","source_sequence":%d}}}}}
+                                """.formatted(qnxSession, qnxRevision));
+                        break;
+                    }
                     assertEquals("android.ready", request.get("predicate").getAsString());
                     result.addProperty("predicate", predicate); result.addProperty("ready", ready);
                     var status = json("{\"session_id\":\"" + SESSION + "\",\"stopped\":false}");
@@ -120,7 +132,7 @@ class OwnedSessionTest {
         }
         OwnedSession start() throws Exception {
             work = Files.createDirectory(directory.resolve("work"));
-            return OwnedSession.start(new VoyemuClient(this), PROFILE, machine, work, false);
+            return OwnedSession.start(new VoyemuClient(this), PROFILE, machine, work, false, cluster);
         }
     }
 
@@ -133,6 +145,47 @@ class OwnedSessionTest {
         response.addProperty("operation_id", "c".repeat(32)); response.addProperty("ok", true); response.addProperty("elapsed_ms", 0);
         response.add("result", result); return response;
     }
+    @Test void checkUsesTheCanonicalMachineAndRejectsUnpublishedBeforeApiDispatch() throws Exception {
+        var fixture = new Fixture();
+        Path binary = directory.resolve("fixture check");
+        Files.writeString(binary, """
+                #!/bin/sh
+                printf '%s\\n' "$@" >> "$0.calls"
+                printf 'ASSET_UNPUBLISHED: not portable\\n' >&2
+                exit 3
+                """);
+        assertTrue(binary.toFile().setExecutable(true));
+        var client = VoyemuClient.process(binary, directory);
+        var failure = assertThrows(IOException.class, () -> OwnedSession.start(client, PROFILE,
+                fixture.machine.resolve("../machine"), directory, false));
+        assertTrue(failure.getMessage().contains("ASSET_UNPUBLISHED"));
+        assertEquals(List.of("check", fixture.machine.toRealPath().toString()), Files.readAllLines(Path.of(binary + ".calls")));
+        Files.writeString(binary, "#!/bin/sh\nexit 0\n");
+        assertThrows(IOException.class, () -> client.checkMachine(fixture.machine));
+        Files.writeString(binary, "#!/bin/sh\necho 'machine checked'\n");
+        client.checkMachine(fixture.machine);
+        Files.writeString(fixture.machine.resolve("runtime.json"),
+                "{\"kind\":\"portable-guest-runtime\",\"profile\":\"profile\",\"unpublished_assets\":[\"local\"]}");
+        assertThrows(IOException.class, fixture::start);
+        assertTrue(fixture.ops.isEmpty());
+    }
+
+    @Test void clusterRequiresBothGuestsAndCurrentQnxAcknowledgement() throws Exception {
+        var fixture = new Fixture();
+        fixture.cluster = true;
+        Files.writeString(fixture.machine.resolve("runtime.json"),
+                "{\"kind\":\"portable-guest-runtime\",\"profile\":\"profile\",\"qnx\":{}}");
+        try (var owned = fixture.start()) {
+            EmulatorPreparation.verifyInfrastructure(owned, true);
+            assertEquals(2, fixture.ops.stream().filter("session.wait"::equals).count());
+            fixture.qnxSession = "d".repeat(32);
+            assertThrows(IOException.class, owned::verifyQnxDelivery);
+            fixture.qnxSession = SESSION;
+            fixture.qnxRevision = 0;
+            assertThrows(IOException.class, owned::verifyQnxDelivery);
+        }
+    }
+
     @Test void terminalSdkBootstrapFailureAllowsOnlyAReplacementSessionAfterStop() throws Exception {
         Fixture fixture = new Fixture();
         fixture.ready = false;

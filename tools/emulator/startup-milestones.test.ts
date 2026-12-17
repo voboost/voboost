@@ -39,33 +39,85 @@ test("same batch priority rank enforced but independent batches have no barrier"
 test("long latency is numeric with no fabricated SLA",()=>{const v:any=fixture();v.startupMilestones.members[0].application.receivedMs=10000000;assert.equal(evidence(v).status,"passed");});
 test("byte budget bounded without increasing resident wire limit",()=>{const v:any=fixture().startupMilestones;for(let i=0;i<4096;i++)v.targets.push({...v.targets[0],process:`${i}`.padEnd(255,"x"),dispatchRank:i+1});assert.ok(Buffer.byteLength(JSON.stringify(v))>STARTUP_MILESTONE_BYTES);assert.throws(()=>startupMilestonesShape(v),/byte budget/);});
 
-test("case27 actual callback binds first-dispatch preparation and independent CAN after fresh reboot", async()=>{
- const {readFileSync}=await import("node:fs"),{stripTypeScriptTypes}=await import("node:module");
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const marker='await subcheck("vehicle-startup-current-receipts", ',start=source.indexOf(marker)+marker.length;
- assert.ok(start>=marker.length);
- const code=source.slice(start,source.indexOf('\n        proof("host-passive-acc-listener-contract"',start)).trim().replace(/\);$/,"");
- const events:string[]=[],writes:any[]=[];let booted=false;
- const current:any=fixture();current.releaseIdentity="beta1";
- const oldBoot=boot.replace(/1$/,"2");
- let now=0;let preparationAvailable=true;
- const deps={performance:{now:()=>now++},bootReadinessBudgetMs:()=>1,toggle:async(id:string,want:boolean)=>{assert.equal(want,true);events.push(`toggle:${id}`);},VEHICLE:{fev:"fev",pw:"pw"},observations:async()=>({boot:booted?boot:oldBoot,body:JSON.stringify(current),archive:"archive",logData:{records:[]}}),selectOem:async(vehicle:string,want:boolean)=>{events.push(`select:${vehicle}:${want}`);},currentVehicle:async()=>{events.push("confirmed");},inspectionResident:JSON.parse,residentStatusShape:()=>{},enabled:new Map([[catalog[0].id,true]]),reboot:async()=>{events.push("reboot");booted=true;},manifest:{releaseIdentity:"beta1"},digest:()=>hash,readFileSync:()=>Buffer.from("closure"),join:(...p:string[])=>p.join("/"),c:{closure:"closure",output:"output"},catalog,native:{can:async(request:any)=>{assert.deepEqual(request,{states:["IVI_SOC_MODESET","HUM_VSP_FUNCTION_SW"],timeout_ms:5000});events.push("can");return {sample:"native"};}},runtime:{sessionId:"a".repeat(32)},evidence:{actions:[{id:"can-action"}]},frozen:{package:"kit"},serial:"emulator-5574",language:"en",startupVehicleCanEvidence:(sample:any,authority:any)=>{assert.deepEqual(sample,{sample:"native"});assert.deepEqual(authority,{bootId:boot,sessionId:"a".repeat(32),afterBootMs:1000});return{status:"passed",coverage:"sampled-current-getters"};},startupMilestoneEvidence,startupPreparationEvidence:(records:any,receivedAuthority:any,targets:any)=>{assert.deepEqual(records,[]);assert.deepEqual(receivedAuthority,identity);assert.deepEqual(targets,current.startupMilestones.targets);return preparationAvailable?{status:"passed",intervals:[]}:{status:"unavailable",reason:"current preparation missing"};},unavailable:(reason:string)=>{throw new Error(reason);},writeFileSync:(...a:any[])=>{writes.push(a);}};
- const fn=Function(...Object.keys(deps),`return (${stripTypeScriptTypes(code,{mode:"strip"})});`)(...Object.values(deps));
- const artifacts=await fn();
- assert.deepEqual(events,["toggle:fev","select:fev:true","confirmed","toggle:pw","select:pw:false","confirmed","reboot","can"]);
- assert.equal(writes.length,1);const evidence=JSON.parse(writes[0][1]);assert.equal(evidence.measurement,"daemon-receipt-intervals");assert.equal(evidence.latencySla,null);assert.equal(evidence.backendExecutionLatency,"not measured");assert.equal(evidence.status,"passed");assert.deepEqual(evidence.ownerBootAnchor,current.startupMilestones.clockAnchor);assert.equal(evidence.authority.daemonStarttime,identity.daemonStarttime);assert.equal(artifacts.length,3);
- assert.deepEqual(evidence.preparation,{status:"passed",intervals:[]});
- assert.equal(evidence.canActionId,"can-action");assert.equal(evidence.independentCan.coverage,"sampled-current-getters");
- booted=false;preparationAvailable=false;await assert.rejects(fn(),/current preparation missing/);
- preparationAvailable=true;booted=false;delete current.startupMilestones;
- await assert.rejects(fn(),/optional startup diagnostics absent/);
+import { collectVehicleStartup } from "../../release/emulator-gate.ts";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+test("case27 binds first dispatch and independent CAN to the fresh boot", async t => {
+  mkdirSync("build/unit-fixtures", {recursive:true});
+  const output = mkdtempSync(join(realpathSync("build/unit-fixtures"), "startup-"));
+  t.after(()=>rmSync(output,{recursive:true}));
+  const retain = (name:string, value:any) => {
+    const bytes = JSON.stringify(value);
+    writeFileSync(join(output,name),bytes);
+    return createHash("sha256").update(bytes).digest("hex");
+  };
+  const current:any = { ...fixture(), schemaVersion:1, releaseIdentity:"beta1", startupMode:"interface", executors:[],
+    manifestSha256:retain("voboost.json",{releaseIdentity:"beta1"}), catalogSha256:retain("agents.json",{agents:catalog}) };
+  const owner = current.startupMilestones.identity;
+  Object.assign(owner,{manifestSha256:current.manifestSha256,catalogSha256:current.catalogSha256});
+  Object.assign(current.injections[0],{reason:"ready",details:{}});
+  current.injections[0].currentEndpoint.catalogSha256=current.catalogSha256;
+  const preparation = { source:{kind:"daemon"},component:"startup",message:"startup.preparation",fields:{
+    schemaVersion:"1",clockDomain:"daemon.monotonicSinceOwnerStart",...owner,daemonPid:String(owner.daemonPid),
+    process:"backend",targetPid:"234",targetStarttime:"9007199254740994",attempt:"1",observedScanBeginMs:"1",observedScanEndMs:"2",
+    preflightBeginMs:"3",preflightEndMs:"10",outcome:"dispatched",stage:"dispatch",dispatchMs:"12",dispatchAcceptedMs:"13" }};
+  const session="a".repeat(32), events:string[]=[], evidence:any={actions:[]};
+  const sample = {schema:2,source:"android:qg.canbus",status:"ready",boot_id:boot,guest_boot_id:boot,session_id:session,source_instance:"service:1",pid:333,revision:"2",clock:{domain:"android.elapsedRealtimeNanos",sampled_ns:"1000000001"},service_started_elapsed_ns:"1",transport:{registration:"registered",binder_alive:true},atomic_guest_state:false,values:{"vehicle_state.IVI_SOC_MODESET":{status:"observed",raw:5},"vehicle_state.HUM_VSP_FUNCTION_SW":{status:"observed",raw:1}}};
+  let now=0, booted=false, preparationAvailable=true, reads=0;
+  let canRows: Record<string,unknown>[] = [{}];
+  const observations = async () => {
+    const body=`\nresident-status:\n/data/voboost/status.json\n${JSON.stringify(current)}\n`;
+    const logData={records:preparationAvailable?[preparation]:[]};
+    const name=`observed-${++reads}.json`, observedBoot=booted?boot:"prior";
+    retain(name,{boot:observedBoot,body,logData});
+    return {boot:observedBoot,body,logData,archive:join(output,name)};
+  };
+  const run = () => collectVehicleStartup({ now:()=>now++,bootReadinessBudgetMs:()=>1,
+    toggle:async(id:string,want:boolean)=>{assert.equal(want,true);events.push(`toggle:${id}`);},
+    observations,
+    selectOem:async(vehicle:string,want:boolean)=>events.push(`select:${vehicle}:${want}`),
+    currentVehicle:async()=>events.push("confirmed"),enabled:new Map([[catalog[0].id,true]]),
+    reboot:async()=>{events.push("reboot");booted=true;},manifest:{releaseIdentity:"beta1"},c:{closure:output,output},catalog,
+    native:{can:async(request:any)=>{
+      assert.deepEqual(request,{states:["IVI_SOC_MODESET","HUM_VSP_FUNCTION_SW"],timeout_ms:5000});
+      events.push("can");
+      for(const row of canRows) evidence.actions.push({id:evidence.actions.length+1,nativeOperation:"vehicle.can.get",exitCode:0,...row});
+      return sample;
+    }},state:{runtime:{sessionId:session},serial:"emulator-5574",language:"en"},evidence,frozen:{package:"kit"},
+  });
+  const artifacts=await run();
+  assert.deepEqual(events,["toggle:vehicle-drive-forced-ev","select:fev:true","confirmed","toggle:vehicle-drive-pedestrian-warning","select:pw:false","confirmed","reboot","can"]);
+  assert.equal(artifacts.length,3);
+  const result=JSON.parse(readFileSync(artifacts[2],"utf8"));
+  assert.equal(result.measurement,"daemon-receipt-intervals");assert.equal(result.latencySla,null);
+  assert.equal(result.backendExecutionLatency,"not measured");assert.equal(result.status,"passed");
+  assert.deepEqual(result.ownerBootAnchor,current.startupMilestones.clockAnchor);
+  assert.equal(result.authority.daemonStarttime,identity.daemonStarttime);
+  assert.equal(result.preparation.intervals[0].preflightMs,7);
+  assert.equal(result.canActionId,1);assert.equal(result.independentCan.coverage,"sampled-current-getters");
+  assert.equal(evidence.actions[0].context.bootId,boot);
+  assert.equal(result.archiveSha256,createHash('sha256').update(readFileSync(artifacts[1])).digest('hex'));
+  assert.deepEqual(artifacts.slice(0,2).map(path=>JSON.parse(readFileSync(path,'utf8')).boot),['prior',boot]);
+  for(const rows of [[], [{},{}], [{id:1}], [{nativeOperation:"session.ui"}], [{exitCode:1}], [{signal:"SIGTERM"}], [{timedOut:true}], [{overflow:true}]]) {
+    booted=false;canRows=rows;
+    const first=evidence.actions.length;
+    await assert.rejects(run(),/CAN action correlation missing/);
+    assert.equal(evidence.actions.length,first+rows.length);
+    for(const action of evidence.actions.slice(first)) assert.equal(action.context,undefined);
+  }
+  canRows=[{}];
+  booted=false;preparationAvailable=false;await assert.rejects(run(),/preparation absent/);
+  preparationAvailable=true;booted=false;delete current.startupMilestones;
+  await assert.rejects(run(),/optional startup diagnostics absent/);
 });
 
 test("actual maximal beta1 resident fixture plus bounded startup diagnostics stays within unchanged 1MiB", async()=>{
  const {readFileSync}=await import("node:fs");
  const {inspectionResident,residentStatusShape}=await import("./functional-observations.ts");
  const {RESIDENT_STATUS_BYTES}=await import("./current-endpoint.ts");
- const root=process.env.VOBOOST_INJECT_CONTRACT_ROOT || new URL("../../../voboost-inject/",import.meta.url).pathname;
+ const root=new URL("../../src/inject/",import.meta.url).pathname;
  const status=inspectionResident(`\nresident-status:\n/data/voboost/status.json\n${readFileSync(`${root}/daemon/tests/fixtures/current-endpoint146-beta1-max-status.json`,"utf8")}\n`);
  const v:any=fixture().startupMilestones;v.identity.manifestSha256=status.manifestSha256;v.identity.generationId=status.generationId;v.identity.catalogSha256=status.catalogSha256;
  // Fill near diagnostic cap with legal unique target records; this checks total
@@ -93,7 +145,7 @@ test("owning native startup maximum serializer bytes roundtrip through unchanged
  const {readFileSync}=await import("node:fs");
  const {inspectionResident,residentStatusShape}=await import("./functional-observations.ts");
  const {RESIDENT_STATUS_BYTES}=await import("./current-endpoint.ts");
- const root=process.env.VOBOOST_INJECT_CONTRACT_ROOT || new URL("../../../voboost-inject/",import.meta.url).pathname;
+ const root=new URL("../../src/inject/",import.meta.url).pathname;
  const bytes=readFileSync(`${root}/daemon/tests/fixtures/startup-milestones-beta1-max-status.json`);
  const status=inspectionResident(`\nresident-status:\n/data/voboost/status.json\n${bytes.toString("utf8")}\n`);
  residentStatusShape(status);startupMilestonesShape(status.startupMilestones);

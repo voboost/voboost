@@ -1,18 +1,18 @@
-# Cross-repository release contract
+# Component release contract
 
 **English** | [Русский](installer-cross-repository-release-contract.ru.md)
 
 ## Ownership
 
-`voboost` owns the product version, source definition, protected signing, product composition, installer-package coordination, evidence, and publication. `voboost-app`, `voboost-agents`, `voboost-inject`, and `voboost-installer` verify and build their own source but do not publish independent component releases.
+`voboost` owns the product version, source definition, protected signing, product composition, installer-package coordination, evidence, and publication. `src/app`, `src/agents`, `src/inject`, and `src/installer` verify and build their own source but do not publish independent component releases.
 
-The source definition records the exact full commit of every component repository. A branch, short commit, floating tag, local path, or latest artifact cannot identify a release input.
+The v2 snapshot binds one product commit and four component trees. A branch, short SHA, path or latest artifact cannot substitute for it.
 
 ## Component outputs
 
 Each component exposes a non-interactive verification command and a product-neutral unsigned build adapter. The adapter returns only its exact named bytes and does not receive a private key, author product metadata, create a tag or release, upload an artifact, publish a channel, or emit a cross-repository event.
 
-For beta1, `voboost-inject/tools/prepare-beta1-unsigned.sh` exports the ten flat native inputs. `voboost-app` exports one unsigned APK. `voboost-agents` exports `agents.json`, `agent-common.dex`, and every target-specific `agent-*.dex`. `voboost-installer` supplies the tested platform packaging implementation.
+For beta1, `src/inject/tools/prepare-beta1-unsigned.sh` exports nine flat Android inputs. `src/app` exports one unsigned APK. `src/agents` exports `agents.json`, `agent-common.dex`, and one `agent-*.dex` per logical Android module. `src/installer` supplies the tested platform packaging implementation.
 
 ## Product composition and trust
 
@@ -20,11 +20,11 @@ Product release tooling signs the exact Android APK, agent catalog, native execu
 
 The long-lived product roots are the Android certificate, product manifest, agent catalog, native executable, and restore roots. Native OTA consumes `voboost.json` directly; there is no second native manifest or native-manifest trust root. The desktop installer embeds only the three roots it directly consumes: product manifest, restore and native executable. Agent-catalog authority remains embedded in the device binaries that verify the catalog.
 
-Private keys exist only in the local ephemeral test build or the protected product signing job. Component repositories, ordinary CI, installer frontend, device storage, and packaged public-root fixtures contain no private key.
+`make build` uses local test keys retained outside its output directory. Release signing keys belong only in the protected signing job. Keep private product-signing keys out of source code, ordinary CI, the installer frontend, device storage and public-key packages. Per-device [pairing keys](installer-cluster-pairing.md) do not replace release keys.
 
 ## Installer packages
 
-The product pipeline packages the same signed closure into:
+The same signed bundle, including the five [QNX files](contracts.md), goes into four packages:
 
 ```text
 voboost-installer-<release>.exe
@@ -37,15 +37,15 @@ The installer does not rebuild, download, select, or replace product bytes. Wind
 
 ## Evidence and publication
 
-For macOS, the corresponding-source delivery accompanies the DMG as a separate artifact. The package constructor verifies that source delivery against the same signed product manifest before packaging, but the image and application bundle contain no `corresponding-source.tar.gz`, `corresponding-source.json`, or `BUILD-MODIFIED.md`.
+The builder uses the product tree directly. No source archive is included in the application or exported next to the DMG.
 
 Host checks prove source, schemas, deterministic composition, signatures, and package structure. Emulator, device, vehicle, protected CI, and publication remain separate evidence levels.
 
-Beta1 follows this fixed order: local build with ephemeral keys, physical-vehicle verification, clean uninstall proof, approved commits and push, CI build, verification of the exact CI packages on the vehicle, and a separate publication decision. No GitHub Release, release asset, or OTA channel pointer is published before that decision.
+For beta1, run a local test build, verify it on the vehicle and prove clean removal. Only then proceed with approved commits and push, a CI build, verification of the exact CI packages on the vehicle and a second clean removal. Do not publish a GitHub Release, release assets or an OTA channel pointer before a separate publication decision.
 
 ## Secretless CI packaging adapter
 
-After product composition, the central product workflow calls `node src/build/ci-package.ts <macos|windows|linux> <bundle-root> <public-inputs> <output>` in the exact installer checkout. The bundle contains `closure/` and `inputs/observation/` from the verified product build. `VOBOOST_PRODUCT_VERSION` must match both the closure and installer source.
+After product composition, the central product workflow calls `node src/build/ci-package.ts <macos|windows|linux> <bundle-root> <public-inputs> <output>` from `src/installer` at the exact product commit. The bundle contains `closure/` and `inputs/observation/` from the verified product build. `VOBOOST_PRODUCT_VERSION` must match both the closure and installer source.
 
 The public-input directory contains exactly `product.pem`, `restore.pem`, `native-executable.pem`, `product.fixture.sig`, `restore.fixture.sig`, and `native-executable.fixture.sig`. Product signing creates the fixture signatures; packaging receives no private key. The signed UTF-8 fixture messages are `voboost-role-trust-fixture-v1:release-catalog`, `voboost-role-trust-fixture-v1:restore`, and `voboost-role-trust-fixture-v1:native-executable`, each followed by one LF.
 

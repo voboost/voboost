@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { inspectionResident, persistentVehicleArmed, residentStatusShape } from "../emulator/functional-observations.ts";
 
 test("persistent and inspection readers share exact producer endpoint revisions", () => {
-  const injectRoot = process.env.VOBOOST_INJECT_CONTRACT_ROOT || fileURLToPath(new URL("../../../voboost-inject/", import.meta.url));
+  const injectRoot = fileURLToPath(new URL("../../src/inject/", import.meta.url));
   const endpoint = JSON.parse(readFileSync(resolve(injectRoot, "daemon/tests/fixtures/current-endpoint146.json"), "utf8")).accepted;
   const authority = { boot: endpoint.acceptedStatus.receipt.bootId, generationId: endpoint.generationId, catalogSha256: endpoint.catalogSha256 };
   const status = { schemaVersion: 1, releaseIdentity: "1.0.0-beta1", manifestSha256: "c".repeat(64), generationId: authority.generationId, catalogSha256: authority.catalogSha256, startupMode: "interface", state: "ready", killed: false, panic: false,
@@ -24,7 +24,7 @@ test("persistent and inspection readers share exact producer endpoint revisions"
 });
 
 test("actual persistent chain entrypoint accepts exact numeric producer revision", () => {
-  const injectRoot = process.env.VOBOOST_INJECT_CONTRACT_ROOT || fileURLToPath(new URL("../../../voboost-inject/", import.meta.url));
+  const injectRoot = fileURLToPath(new URL("../../src/inject/", import.meta.url));
   const endpoint = JSON.parse(readFileSync(resolve(injectRoot, "daemon/tests/fixtures/current-endpoint146.json"), "utf8")).accepted;
   endpoint.generationId = "11".repeat(32); endpoint.catalogSha256 = "22".repeat(32);
   const status = { schemaVersion: 1, releaseIdentity: "1.0.0-beta1", manifestSha256: "c".repeat(64), generationId: endpoint.generationId, catalogSha256: endpoint.catalogSha256, startupMode: "interface", state: "ready", killed: false, panic: false,
@@ -34,4 +34,13 @@ test("actual persistent chain entrypoint accepts exact numeric producer revision
   const run = (input: string) => spawnSync(process.execPath, [fileURLToPath(new URL("../emulator/persistent-vehicle-chain.ts", import.meta.url))], { input, encoding: "utf8" });
   const result = run(text); assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /production consumer PASS/);
   assert.notEqual(run(text + " trailing").status, 0);
+  const logContext = { schemaVersion: 1, manifestSha256: status.manifestSha256, releaseIdentity: status.releaseIdentity,
+    logSource: "root-owned-segments", appPrivateBatchesRead: false,
+    vehicleDiagnostics: { availability: "unavailable", reason: "publisher-unavailable" } };
+  const withContext = (patch: object) => text.replace(/}$/, `,"logContext":${JSON.stringify({ ...logContext, ...patch })}}`);
+  assert.equal(run(withContext({})).status, 0);
+  for (const patch of [{ appPrivateBatchesRead: true }, { manifestSha256: "d".repeat(64) }, { schemaVersion: 2 },
+    { unknown: 1 }, { processTrace: {} }, { vehicleDiagnostics: { availability: "unavailable", reason: "publisher-unavailable", forcedEv: true } }]) {
+    assert.throws(() => residentStatusShape(inspectionResident("\nresident-status:\n/data/voboost/status.json\n" + withContext(patch) + "\n")));
+  }
 });

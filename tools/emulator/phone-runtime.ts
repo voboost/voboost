@@ -82,11 +82,12 @@ export async function runPhone(io:Io, expected:Expected) {
  return result;
 }
 /** Transport follows outing-runtime: an owner supplies the already running session. */
+export function phoneCaptureStage(root:string){return fs.mkdtempSync(path.join(root,'.local/build/tmp/voboost-phone-'));}
 export async function main(configPath:string){
  const c=JSON.parse(fs.readFileSync(configPath,'utf8'));
  if(![c.evidence,c.cli,c.installer,c.voyemuRoot].every((p:any)=>typeof p==='string'&&path.isAbsolute(p))||!c.boot||!c.generation||typeof c.serial!=='string'||!c.serial||!(/^[a-z0-9][a-z0-9._-]{0,63}$/).test(c.profile)||![c.session?.id,c.session?.ownership_id].every(v=>typeof v==='string'&&/^[0-9a-f]{32}$/.test(v)))throw Error('explicit owned session, boot, generation and absolute paths required');
  fs.mkdirSync(c.evidence,{recursive:true,mode:0o700});fs.mkdirSync(path.join(c.evidence,'captures'),{mode:0o700});
- const captureRoot=fs.mkdtempSync(path.join(c.voyemuRoot,'.local/build/tmp/voboost-phone-'));let sequence=0;
+ const captureRoot=phoneCaptureStage(c.voyemuRoot);let sequence=0;
  const api=async(op:string,args:any={})=>{
   const tag=String(++sequence).padStart(3,'0')+'-'+op,input=path.join(c.evidence,tag+'-request.json');
   fs.writeFileSync(input,JSON.stringify({...args,schema:2,request_id:'phone-'+Date.now()+'-'+sequence,op,profile:c.profile,session:c.session})+'\n',{flag:'wx'});

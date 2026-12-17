@@ -1,16 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes, createRequire } from "node:module";
-import vm from "node:vm";
-import { regressionOptions as options, regressionSummary as summary, installedSemanticRequired, partialBootFailure, keyboardDiagnosticRequest } from "../../release/emulator-gate.ts";
+import {createRequire} from "node:module";
+import {regressionDecision} from "../../release/emulator-regression.ts";
+import {requestScreenshot} from "../../release/emulator-gate.ts";
+import { regressionOptions as options, regressionSummary as summary, createRecorder, functionalEvidence as validate } from "../../release/emulator-gate.ts";
 const base = new URL("../../release/", import.meta.url);
-const gate = readFileSync(new URL("emulator-gate.ts", base), "utf8");
-function extract(start, end, extra = {}) {
-  const source = gate.slice(gate.indexOf(start), gate.indexOf(end, gate.indexOf(start))).replaceAll("export ", "");
-  return vm.runInNewContext(stripTypeScriptTypes(source + "\n;({ regressionOptions: typeof regressionOptions==='function'?regressionOptions:null, regressionSummary:typeof regressionSummary==='function'?regressionSummary:null, functionalEvidence:typeof functionalEvidence==='function'?functionalEvidence:null })"), { visualChecks: () => [], ...extra });
-}
-const validate = extract("export function functionalEvidence", "function absenceReceipt", { installedSemanticRequired, partialBootFailure }).functionalEvidence;
 function evidence(deferred = true) {
  return { imageCapture: deferred?"deferred":undefined, regressionScenario:deferred?"vehicle":undefined, schemaVersion:3, passed:false, invocationId:"test", actions:[], cases:[13,14].map((number,index)=>({number,status:deferred?"unavailable":"passed",actions:[],subchecks:[...["cold-baseline","warm-baseline","armed-current","cold-restore","warm-restore"].map(id=>({id:(index?"pw":"fev")+"-"+id,status:"passed",artifacts:[]})),...(index?[]:["arm","hybrid","save","electric-restore","explicit-off-hold","off-circle","cold-off"].map(id=>({id:"fev-drawer-"+id,status:"passed",artifacts:[]}))),...(deferred?[{id:"vehicle-image-pending",status:"unavailable",artifacts:[]}]:[])]})),boots:[{status:deferred?"unavailable":"passed",semanticStatus:deferred?"passed":undefined,screenshot:deferred?null:"real.png"}] };
 }
@@ -29,42 +24,36 @@ test("visual pending and semantic boot are mandatory",()=>{for(const mutate of [
 test("default regression acceptance unchanged",()=>{const result=summary(evidence(false),"vehicle");assert.equal(result.passed,true);assert.equal(result.semanticPassed,undefined);});
 test("validator refuses full pass, foreign case and native image dispatch",()=>{for(const mutate of [e=>e.passed=true,e=>e.cases[0].status="passed",e=>e.cases[0].number=12,e=>e.actions.push({nativeOperation:"session.screenshot",args:[],artifacts:[]}),e=>e.actions.push({args:[],artifacts:[{kind:"png",path:"/real.png"}]})]){const e=evidence();mutate(e);assert.throws(()=>validate(e));}});
 test("semantic boot needs independently validated readiness proof",()=>{assert.throws(()=>validate(evidence()),/independent observation/);});
-test("screenshot helper returns before native and installer transport",()=>{const begin=gate.indexOf("const screenshot = async");const end=gate.indexOf("const ",begin+30);assert.match(gate.slice(begin,end),/if \(deferred\) return null/);assert.match(gate,/image dispatch prohibited in deferred mode/);});
-const require=createRequire(new URL("../../package.json", import.meta.url));
+test("screenshot helper returns before native and installer transport",async()=>{
+ let calls=0; const capture=async()=>{calls++;return "path";};
+ assert.equal(await requestScreenshot(true,capture),null);assert.equal(calls,0);
+ assert.equal(await requestScreenshot(false,capture),"path");assert.equal(calls,1);
+});
+const require=createRequire(new URL("../package.json", import.meta.url));
 const Ajv=require("ajv/dist/2020.js").default;
 test("schema compiles with strict deferred mode and semantic boot",()=>{const schema=JSON.parse(readFileSync(new URL("emulator-runtime-evidence.schema.json",base),"utf8"));new Ajv({strict:true, strictTypes:false, strictTuples:false}).compile(schema);assert.deepEqual(schema.properties.imageCapture,{const:"deferred"});});
 
-const reporterSource = readFileSync(new URL("emulator-regression.ts",base),"utf8");
-const reporterCode = reporterSource.slice(reporterSource.indexOf("export async function runRegressionReport"),reporterSource.indexOf("if (process.argv[1]")).replace("export ","");
-const reporter = vm.runInNewContext(stripTypeScriptTypes(reporterCode+";runRegressionReport"), {regressionOptions:options,join:(...p)=>p.join("/"),gateReport:()=> "validated report"});
-test("reporter requires explicit deferred mode and emits truthful semantic-only text",async()=>{
- const e=evidence(),s=summary(e,"vehicle");const output=[];
- const io={read:path=>JSON.stringify(path.endsWith("regression-summary.json")?s:e),write:(path,text)=>output.push(text),error:()=>{}};
- assert.equal(await reporter("/e","vehicle",async()=>{},io,{imageCapture:"deferred"}),0);
- assert.match(output[0],/semantic checks passed; visual acceptance pending/);
- assert.equal(await reporter("/e","vehicle",async()=>{},io),2);
- s.semanticPassed=false;assert.equal(await reporter("/e","vehicle",async()=>{},io,{imageCapture:"deferred"}),1);
- s.passed=true;assert.equal(await reporter("/e","vehicle",async()=>{},io,{imageCapture:"deferred"}),2);
+test("reporter requires explicit deferred mode and emits truthful semantic-only text",()=>{
+ const e=evidence(),s=summary(e,"vehicle");
+ const decide=()=>regressionDecision("vehicle",{imageCapture:"deferred"},e,s);
+ assert.equal(decide().passed,true);assert.match(decide().heading,/semantic checks passed; visual acceptance pending/);
+ assert.throws(()=>regressionDecision("vehicle",{},e,s),/explicit deferred/);
+ s.semanticPassed=false;assert.equal(decide().passed,false);
+ s.passed=true;assert.throws(decide,/deferred semantic/);
 });
 
 test("actual NativeSession.capture reaches production record guard before adapter", async()=>{
  const fs=await import("node:fs"),path=await import("node:path"),crypto=await import("node:crypto");
  const {NativeSession}=await import(new URL("../emulator/native-session.ts",import.meta.url).href);
- const root=path.resolve("vehicle-deferred-test-"+process.pid+"-"+Date.now());fs.mkdirSync(root,{mode:0o700});
+  const parent=path.resolve("build/unit-fixtures");fs.mkdirSync(parent,{recursive:true});
+  const root=fs.mkdtempSync(path.join(parent,"vehicle-deferred-"));
  try {
   const executable=path.join(root,"voyemu");fs.writeFileSync(executable,"fixture native executable");
   const config={root,executable,profile:"fixture",session:{id:"a".repeat(32),ownership_id:"b".repeat(32)}};
   let calls=0;
-  const code=gate.slice(gate.indexOf("  const record = async"),gate.indexOf("  const immutable =",gate.indexOf("  const record = async")));
-  const record=vm.runInNewContext(stripTypeScriptTypes(code+";record"),{
-   // Production record closes over the diagnostic predicate and a null scope outside keyboard routing.
-   keyboardDiagnosticRequest,keyboardCaptureScope:null,
-   deferred:true,firstBootCaptureDeadline:null,snapshotReadbackDeadline:null,settingsNavigationDeadline:null,evidence:{actions:[],cases:[]},caseNumber:23,
-   process,Buffer,nativeConfig:config,regular:()=>{},readFileSync:fs.readFileSync,join:path.join,
-   adapter:async()=>{calls++;throw new Error("adapter must not receive capture");},
-   c:{output:root},writeFileSync:fs.writeFileSync,digest:bytes=>crypto.createHash("sha256").update(bytes).digest("hex"),
-   persist:()=>{},regression:"settings-radio",assertRegressionInvocation:()=>{},MAX_CAPTURE:1048576,serial:"emulator-5554"
-  });
+  const record=createRecorder({ deferred:true, state:{keyboardCaptureScope:null, firstBootCaptureDeadline:null,snapshotReadbackDeadline:null,
+    settingsNavigationDeadline:null,caseNumber:23,serial:"emulator-5554",bootBudgetPhase:"capture"}, evidence:{actions:[],cases:[]}, nativeConfig:config,
+    adapter:async()=>{calls++;throw new Error("adapter must not receive capture");}, c:{output:root},persist:()=>{},regression:"settings-radio" });
   const client=new NativeSession(config,path.join(root,"requests"),record,()=>({width:1920,height:720}));
   // Capture's independent status is already admitted; exercise its real capture dispatch.
   client.status=async()=>({pid:123,sessionId:config.session.id,serial:"emulator-5554"});
@@ -83,8 +72,9 @@ test("settings-radio summary retains canonical required IDs and pending visual a
  assert.throws(()=>summary(e,"unknown"));assert.throws(()=>options("unknown",{imageCapture:"deferred"}));
 });
 test("settings-radio reporter refuses visual claims",async()=>{
- const e=settingsEvidence(),s=summary(e,"settings-radio");const io={read:path=>JSON.stringify(path.endsWith("regression-summary.json")?s:e),write:()=>{},error:()=>{}};
- assert.equal(await reporter("/e","settings-radio",async()=>{},io,{imageCapture:"deferred"}),0);s.pendingAcceptance=[];assert.equal(await reporter("/e","settings-radio",async()=>{},io,{imageCapture:"deferred"}),2);
+ const e=settingsEvidence(),s=summary(e,"settings-radio");
+ const decide=()=>regressionDecision("settings-radio",{imageCapture:"deferred"},e,s);
+ assert.equal(decide().passed,true);s.pendingAcceptance=[];assert.throws(decide,/pending acceptance/);
 });
 
  test("postboot schema requires deferred Settings mode and rejects mixed vehicle scope",()=>{

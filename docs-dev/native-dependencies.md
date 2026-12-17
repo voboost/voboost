@@ -2,16 +2,19 @@
 
 **English** | [Русский](native-dependencies.ru.md)
 
-Run commands from `voboost-inject` with NDK r29, CMake and Ninja. Android native code targets API 28; LSPlant and implant use `c++_static`. Keep scratch in the project before running source-contract checks:
+Run [`make init`](build.md) from the product root first. Run commands from `src/inject` with NDK r29, CMake and Ninja. Android native code targets API 28; LSPlant and implant use `c++_static`. Keep scratch in the project before running source-contract checks:
 
 ```sh
 mkdir -p build/tmp
 export TMPDIR="$PWD/build/tmp"
+node ../../tools/release/native-submodules.ts
 ```
+
+The [registry](../.gitmodules) is at product root. Before fetching each level, the tool checks URLs, mode and gitlinks against HEAD and the index. Only LSPlant’s test dependencies `lsparself` and `lsprism` remain empty. The command above repeats the check without fetching.
 
 ## Native payload outputs and the armv7 Dobby exception
 
-`voboost-inject/prebuilt/<abi>/` receives native outputs from the repository-integrated Dobby and LSPlant builds. `libdobby.a`, `liblsplant_static.a`, and `libdex_builder_static.a` link into `libimplant.so` with one static C++ runtime. The implant calls LSPlant directly after attaching to ART; no separate LSPlant shared library is loaded.
+`src/inject/prebuilt/<abi>/` receives native outputs from the repository-integrated Dobby and LSPlant builds. `libdobby.a`, `liblsplant_static.a`, and `libdex_builder_static.a` link into `libimplant.so` with one static C++ runtime. The implant calls LSPlant directly after attaching to ART; no separate LSPlant shared library is loaded.
 
 ### Source contract
 
@@ -26,7 +29,7 @@ by:
 make test-third-party-source-contract
 ```
 
-The source build validates the live pinned checkouts, applies only the repository-owned patches to Git-identified copies under `build/third-party-source/`, and produces:
+The [source preparation tool](../src/inject/tools/prepare-native-third-party-source.ts) validates the live pinned checkouts, applies only the repository-owned patches to Git-identified copies under `build/third-party-source/`, and produces:
 
 | File | `arm64-v8a` | `armeabi-v7a` | Consumer |
 |---|---|---|---|
@@ -47,7 +50,7 @@ The archive is the exact `prefab/modules/dobby/libs/android.armeabi-v7a/libdobby
 
 The source commit used to create this archive is unknown. The repository does
 not claim that its bytes can be rebuilt from the pinned Dobby source or from a
-known source revision. `libdobby.provenance.json` records that limitation and
+known source revision. [The provenance record](../src/inject/prebuilt/armeabi-v7a/libdobby.provenance.json) records that limitation and
 pins the published origin above and the archive identity:
 
 - SHA-256 `fbaeb9cfe18f6953ad4d24cad34ed4fdd04964fcea0f74ce09285e5dbd11e2fd`;
@@ -81,13 +84,13 @@ The parent repository pins `third_party/libsepol` to Android commit
 `c4882b81f186bc131f79ad0b28808bbeef6fc678` from
 `https://android.googlesource.com/platform/external/libsepol`.
 
-`0001-android-xperms-layout.patch` has SHA-256
+[The project patch](../src/inject/patches/libsepol/0001-android-xperms-layout.patch) has SHA-256
 `d12b749a57b7eee47eae4b7b52aaac986ae516145bf161101dca0ae1370d04d9`.
 It adds the final Android ioctl xperms layout, keeps xperms kinds and drivers
 separate during expansion, and includes the focused expander regression.
 
 The authoritative source input is the pinned gitlink plus this parent-owned
-patch. `node tools/prepare-libsepol-source.ts --apply` accepts only two tracked
+patch. The [source tool](../src/inject/tools/prepare-libsepol-source.ts) accepts only two tracked
 states:
 
 1. the clean pinned checkout, when the exact patch applies without conflict;
@@ -102,6 +105,7 @@ Run the complete third-party contract, including the disposable clean-checkout
 patch test, with:
 
 ```sh
+node tools/prepare-libsepol-source.ts --apply
 make test-third-party-source-contract
 ```
 
@@ -109,4 +113,4 @@ The gate validates the exact `.gitmodules` mapping and gitlink before exercising
 the libsepol preparation tool. A fresh checkout can therefore reproduce the
 patched source state without relying on changes inside the submodule worktree.
 
-The preparation tools create Git-identified build inputs without changing the live upstream checkout. [Third-party terms](../../voboost-inject/THIRD_PARTY.md), original licenses, patches and provenance records stay beside their source owners. These dependency identities establish source provenance; they do not select compatible firmware. Host checks do not establish ART injection or vehicle readiness. See [native runtime](native.md) and [QNX link inputs](cluster-link-inputs.md).
+The preparation tools create Git-identified build inputs without changing the live upstream checkout. [Third-party terms](../src/inject/THIRD_PARTY.md), original licenses, patches and provenance records stay beside their source owners. These dependency identities establish source provenance; they do not select compatible firmware. Host checks do not establish ART injection or vehicle readiness. See [native runtime](native.md) and [QNX link inputs](cluster-link-inputs.md).

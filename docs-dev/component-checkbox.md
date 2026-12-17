@@ -4,6 +4,8 @@
 
 **English** | [Русский](component-checkbox.ru.md)
 
+`Checkbox` displays one independent choice. Use [Radio](component-radio.md) for mutually exclusive options. A checked control does not establish that a preference was saved.
+
 ## Architecture
 
 - **[Checkbox.java](../../voboost-components/src/main/java/ru/voboost/components/checkbox/Checkbox.java)** — Java container (LinearLayout): layout, state; delegates canvas rendering, animations, and touch to package-private [CheckboxPrimitive.java](../../voboost-components/src/main/java/ru/voboost/components/checkbox/CheckboxPrimitive.java)
@@ -37,10 +39,7 @@ Checkbox(
 
 ### Kotlin (recommended — DSL)
 
-The receiver-lambda extensions defined in `Section.kt` wrap the Java Builder so Kotlin callers
-never write `.create()`/`.build()`. The lambda runs against `Checkbox.Builder`, so optional
-properties are set as Builder method calls (`label(map)`, `margin(l, t, r, b)`,
-`onCheckedChange { }`).
+The `Section.kt` extension runs the lambda on `Checkbox.Builder` and handles `create()` and `build()`.
 
 ```kotlin
 section.addCheckbox(Theme.FREE_DARK, Language.EN, true) {
@@ -94,8 +93,8 @@ point; in Kotlin prefer the DSL extension shown in
 
 ```java
 Checkbox.create(context, theme, language, checked)
-    .label(Map<String, String>)            // optional localized label
-    .description(Map<String, String>)      // optional localized description
+    .label(labels)                      // localized label map
+    .description(descriptions)          // localized description map
     .margin(left, top, right, bottom)      // or marginTop/Bottom/Left/Right
     .onCheckedChange(listener)             // optional checked-change callback
     .build();
@@ -127,8 +126,6 @@ hide those text views; `language = null` calls `resetLanguage()` (localized text
 bold title-checkbox style. `onViewCreated` is an at-most-once creation hook — it is never replayed
 on recomposition.
 
-## Rendering
-
 ## Input
 
 The whole checkbox row is a native hit target and delegates through `performClick()` to toggle
@@ -136,9 +133,11 @@ exactly once. A cancelled gesture, a disabled checkbox, or an `UP` without a tra
 not change the value or invoke the listener. An `UP` outside the row clears the gesture without a
 toggle; a programmatic `performClick()` also clears a tracked row gesture.
 
-`CheckboxPrimitive.onDraw` paints 3 layers (bitmap-based, not vector):
+## Rendering
+
+`CheckboxPrimitive.onDraw` paints three layers:
 1. **Track background** — bitmap from `CheckboxPrimitiveBackground.getBackground(isDark)`, centered on the 83x42 track, drawn with `disabledAlpha` when disabled (OFF color baked into the asset)
-2. **Mask** — solid rounded rect filled with `trackOnEnd` color; alpha is modulated by animation progress (`animationProgress`, clamped 0..1), only drawn when progress > 0. Drawn inside a 82x40 inset rect (1px inset), corner radius = `MASK_HEIGHT_PX / 2`
+2. **Mask** — an 82 × 40 px rounded rectangle in `trackOnEnd`, flush left with a 1 px inset on the other three sides. The radius is 20 px. Opacity follows the animation progress clamped to 0–1, multiplied by `disabledAlpha` when disabled.
 3. **Knob** — bitmap from `CheckboxPrimitiveKnob.getBitmap(isDark)`, centered on a computed anchor whose X interpolates from `KNOB_PADDING_PX` to `width - padding - diameter - 1` by `animationProgress`; X is driven by an `OvershootInterpolator` (tension 1.0). Knob alpha multiplied by `disabledAlpha` (and `testMaskAlpha` when frozen for tests)
 
 ## Dimensions
@@ -148,7 +147,7 @@ toggle; a programmatic `performClick()` also clears a tracked row gesture.
 | Width | 83px (TRACK_WIDTH_PX) |
 | Height | 42px (TRACK_HEIGHT_PX) |
 | Corner radius | 21px |
-| Knob size | 34px (light) / 40px (dark) |
+| Knob | 34 px positioning diameter in both themes; bitmap 34 × 34 px in light themes, 40 × 40 px in dark themes |
 | Knob padding | 5px |
 | Mask height | 40px (MASK_HEIGHT_PX) |
 | Animation duration | 400ms |

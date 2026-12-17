@@ -2,7 +2,7 @@
 
 **English** | [Русский](logs.ru.md)
 
-Voboost uses one persistent diagnostic stream. Only voboost-daemon writes shared logs in /data/voboost/logs. Inject authenticates application and agent producers and forwards their records over the private owner protocol; it does not write the log files.
+Only `voboost-daemon` writes the shared event log under `/data/voboost/logs`. Inject checks the origin of agent messages and application batches, then forwards them over `/data/voboost/run/owner.sock`. Neither the app nor the agents open the shared files.
 
 ## Levels
 
@@ -12,24 +12,24 @@ Exactly three levels are allowed:
 - `info` — successful state changes and completed stages
 - `error` — an action was not performed, failed, or requires recovery
 
-There is no `warning` level. The record producer must select one of the three levels before sending it.
+There is no `warning` level. Turning on debug collection admits debug messages; it does not turn `info` into `debug`.
 
 ## Sources
 
-The daemon derives `source` from the authenticated transport instead of accepting it as a trusted producer field:
+The receiver determines `source` from the connection and its own registration data:
 
 | Source | Transport | How it is determined |
 | --- | --- | --- |
-| `daemon` | internal process queue | the component is known inside the daemon |
-| `agent` | pipe for a specific process runtime | the connection is bound to PID/starttime, generation, and agent ID |
+| `daemon` | internal writer or private owner protocol | includes Inject diagnostics and messages from the implant without a recognized resident agent |
+| `agent` | process-specific pipe | Inject checks the declared ID against the agents resident on that endpoint |
 | `app` | framed log batches over `/data/voboost/run/daemon.sock` | peer credentials and package process bind the connection to `ru.voboost` |
 | `qnx` | paired Android–QNX channel | the authenticated peer and its source session bind the records to the instrument cluster |
 
-An agent cannot write a message on behalf of another agent, the application, or the daemon. `ru.voboost` cannot supply an arbitrary `source`. App connections are served serially with bounded two-second reads and responses; a stalled producer cannot block later batches indefinitely.
+The pipe authenticates a process, not each class in it. An unknown agent ID becomes `declaredSource` on a `daemon` record with component `implant`, not a verified agent identity. The app cannot choose `source`. Inject handles app connections serially, with a two-second frame read deadline and a two-second write timeout. These are not a single end-to-end deadline.
 
 ## Record format
 
-After accepting a message, the daemon creates a canonical record:
+Example of a stored event, expanded for readability. Additional endpoint fields depend on the registration:
 
 ```json
 {
@@ -38,72 +38,84 @@ After accepting a message, the daemon creates a canonical record:
     "writerId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "sequence": 1042,
     "timestamp": "2026-09-01T08:15:30.123Z",
+    "level": "debug",
     "source": {
         "kind": "agent",
         "id": "vehicle-drive-forced-ev"
     },
-    "level": "debug",
-    "component": "contract",
+    "component": "agent",
     "message": "provider read matched",
     "fields": {
-        "predicate": "forced-ev-state",
-        "result": "MATCH"
+        "producerClock": "unix",
+        "producerTimestampMs": "1788250530100"
     }
 }
 ```
 
-`sequence` increases within one writer incarnation. The record identity is `(writerId, sequence)`; `bootId` binds it to an Android boot. A daemon restart creates a new writer ID and starts its sequence again. `timestamp` is acceptance time and does not establish event order. `source.id` is required for an authenticated agent.
+`sequence` starts at one for each writer and may have gaps. Use `(bootId, writerId, sequence)` to merge tier copies; a restart or recovery creates a new writer. `timestamp` is the UTC time assigned on receipt, not the original event time. An agent ID or QNX session belongs in `source.id`; `app` and `daemon` omit it.
 
 Installer and fallback stderr records use producer-local sequences. QNX batches carry a source session and sequence before the Android daemon assigns its canonical record identity. Their numbers cannot establish an order across processes or writer sessions. Installer CLI diagnostics use JSONL on stderr, leaving stdout for command results and protocols. `VOBOOST_LOG=debug` enables transport detail; the default threshold is `info`.
 
 Owners using change-based diagnostics emit repeated wait observations at `debug` when their diagnostic context changes. Duplicate suppression affects diagnostic output only; checks, retries, and state publication continue. A changed identity, reason, or lifecycle opens a new episode. Independent failures retain separate `error` records.
 
-One record must not exceed 16 KiB after canonicalization. Field count and key and string lengths have closed bounds. Unknown fields, control characters, invalid UTF-8, and a level outside the closed list are rejected.
+A stored JSONL line including its newline fits in 16 KiB. The producer record protocol allows up to 64 UTF-8 bytes for the component, 8 KiB for the message and 32 string fields (keys up to 64 bytes, values up to 1024). The message may contain tabs and newlines; field values may not. Escaping and metadata count towards the final limit.
+
+## What the event proves
+
+`runtime` logs `desired-snapshot-queued` after admitting `D` or the atomic `D+A` group. Compare the exact decimal `documentGeneration` and `snapshotSha256` of the original UTF-8 document, not a reserialized object, frame prefix or final newline. `D+A` also carries the request ID. Look for `targetPid`, `targetStarttime` and `endpointEpoch` together only on a matching registration. Do not infer the language from this event or treat it as an acknowledgement.
+
+For a routed `L` message, `desiredDocumentGeneration` describes the request. Check `currentEndpoint.acceptedStatus` separately for a matching `S` and root receipt. A missing receipt is not proof of failure: a functional acknowledgement may lack that evidence. A new endpoint epoch needs its own acknowledgement even if the PID is unchanged.
+
+`startup.preparation` records the first scan interval for the process, PID and kernel start ticks, then the preparation stage and outcome. Up to eight attempts share that observation; a replacement starts over. Only accepted dispatches or rebinds have `dispatchMs` and `dispatchAcceptedMs`. A missing observation need not block dispatch. Never subtract Android elapsed time from owner-relative milliseconds. The optional boot-clock sample brackets owner initialization to 10 ms precision, not process creation.
 
 ## Application logs before daemon startup
 
-`ru.voboost` may start before the daemon, so it keeps a private spool at `/data/user/0/ru.voboost/logs`. The application groups records briefly in memory, then atomically creates a `batch-<128-bit-id>.json` file and syncs it to disk.
+The app uses a bounded in-memory queue (256 entries by default). A process exit can lose records still in memory. The worker groups records and atomically saves each batch as `batch-<id>.json` under the app data directory, typically `/data/user/0/ru.voboost/logs`. The 128-bit ID uses 32 lowercase hexadecimal digits.
 
 A batch closes when the first condition is met:
 
 - an `error` record is added
-- 250 ms have elapsed since the first record
+- the worker reaches its 250 ms collection window (not a delivery deadline)
 - 64 records have accumulated
-- canonical size has reached 256 KiB
+- the encoded batch reaches 256 KiB; a record that would exceed the limit starts another batch
 
-Before sending the batch at the head of the queue, the app marks it for retry on disk. It configures a three-second timeout for the write and ACK exchange. The daemon persists the records and the accepted ID before returning the ACK. The app deletes the batch on an exact match. A timeout or dropped connection leaves the marked batch at the head of the queue with the same ID and bytes. If the daemon already accepted that ID, it returns the same ACK without duplicating records.
+The worker marks the first batch with `.retry` and syncs the directory before sending. It connects before setting the socket read timeout and checks for a root peer before sending bytes. The length-prefixed write and ACK exchange has a separate three-second deadline. Only an exact ACK removes the file. A timeout, disconnect or malformed ACK leaves the same ID and bytes first, even after restart. The worker retries without waiting for new events.
+
+The owner persists the receipt and publishes the batch before acknowledging it. A replay matching the stored, normalized batch reuses its event identities. Different contents under the same ID fail validation. Invalid local batch data goes to quarantine rather than blocking valid batches.
 
 A well-formed ACK for a different ID moves the batch to `batch-<id>.json.quarantined` in the same private directory. The file leaves the retry queue and delivery proceeds to the next batch. The quarantine keeps the eight newest entries by modification time and removes older entries after validating them. The app records at most one quarantine error per episode until a later batch receives a matching ACK. If validation finds an unsafe quarantine entry, trimming fails and preserves that entry. The batch already moved into quarantine stays out of the retry queue.
 
 Enumeration, reading, renaming and removal use a retained directory descriptor. Only application-owned, single-link, mode-`0600` regular files qualify. A symlink, hard link or replaced inode fails validation without reading or deleting its target.
 
-The pending application queue is limited to 2 MiB. On overflow it discards whole unmarked batches, starting with the oldest batches whose highest level is `debug`, then `info`, then `error`. If an error batch is lost, the queue retains one bounded loss notice when space permits.
+Pending data is limited to 2 MiB and 1015 batches. The app can discard a new batch or evict whole queued batches, lowest maximum severity first (`debug`, `info`, `error`), oldest first on ties. A marked retry and a pending loss notice are protected. Losing an error batch can add one loss notice if it fits; the notice cannot trigger another.
 
 ## Daemon storage
 
-The shared log consists of three independent streams, each limited to 128 MiB: the canonical all-levels stream (`all/debug`), the combined `info`+`error` stream, and the `error`-only stream. Each stream holds sixteen completed or active JSONL segments of up to 8 MiB each, so the worst case for the three streams together is 384 MiB. The daemon writes only to the active segment of each stream, performs `fsync` according to a bounded flush policy, and closes a segment before rotation.
+An `error` goes to `error`, then `info`, then `debug`. An `info` goes to the last two; a `debug` goes only to `debug`. Each ordinary writer segment holds up to 8 MiB. A failed write can leave only some copies. Never reuse a sequence to fill a gap.
 
-When the limit is reached, the oldest completed segment is deleted. An active segment or a file with an invalid owner, mode, type, or link count is not deleted as ordinary rotation and puts logging into a constrained error state without affecting agent operation.
+Deferred cleanup targets 128 MiB per tier. When the QNX batch directory exists, 16 MiB of each tier is reserved for QNX and 112 MiB is shared by ordinary segments and committed app batches. These are cleanup targets, not a hard bound of sixteen files or 384 MiB on the whole directory. Receipts are separate: the app inventory allows 4096 batch directories and 32 MiB of receipt data. At capacity a new ID may fail even though an existing one can be retried.
+
+Cleanup validates the inventory, protects active segments and pending QNX data, and checks identity again before removing old files. A retirement marker prevents a retry from restoring an expired tier. Do not delete receipts to free space.
 
 After an append or synchronization failure, the daemon closes that writer's files. A later record retries recovery with a delay starting at 250 ms and capped at five seconds. Recovery creates a new writer ID and starts its sequence at one; it never appends to the potentially torn old tail. The daemon, application batches and QNX batches can all trigger this recovery. Existing immutable batch receipts retain their original record identities when retried.
 
-Logs are not part of `state/`, `operation.json`, or the system-operation journal. Log overflow or corruption does not block agent startup, install, update, or restore.
+Logs are separate from `state/`, `operation.json` and the system operation journal. Do not reconstruct the outcome of an interrupted operation from the last visible event.
 
-## Log queries
+## Reading stored events
 
-The storage owner does not expose live query/follow operations. Use the bounded export endpoint. Consumers must scope their cursor to an authenticated writer session rather than treating a sequence as global.
+The owner does not offer live query or follow. The `logs-query`, `logs-follow` and `logs-stop` fixtures exercise a different store; a passing fixture is not a working subscription. The separate `voboost-daemon --logs` mode streams retained records and context (`VBOOSTLOG1`, up to 400 MiB of payload). It attempts independent reads, not an atomic snapshot. The [role check](../src/inject/daemon/src/owner/main.rs) permits `ReadLogSession` for the daemon but not `ReadConfig` or `ReadStartupSession`. Do not rely on this path to supply either configuration. Missing or changing owner identity makes the current session unavailable, not the entire history.
 
 ## Export through voboost-installer
 
-For an installed product, **Download logs** is available on Management; an unrecognized installation offers it on its diagnostic screen. The Rust backend owns the native folder picker. The CLI uses:
+For an installed product, **Download logs** is available on Management; an unrecognized installation offers it on its diagnostic screen. The Rust backend owns the native folder picker. In the CLI, specify an absolute path without control characters:
 
 ```text
-voboost-installer --logs <directory>
+voboost-installer --logs <absolute-directory>
 ```
 
 The CLI and GUI use the same reader for trusted files at fixed paths. It reads existing product files, including retained segments under `/data/voboost/logs` and available installation progress, directly over ADB. Collection works even when the daemon executable is missing. The reader bounds and validates data on the host, including complete JSONL records and their identities. It requires a rooted shell for private sources and checks file metadata. It leaves unacknowledged batches in the application's private directory.
 
-The collector reads available passive Android diagnostics before requesting `adb root` if needed. It binds the root request and reconnect to the selected device, verifies the resulting shell UID and retries unfinished reads with bounded waits. It keeps observations from different Android boots distinguishable by boot ID. A missing file, an empty file and a failed read have distinct outcomes.
+The collector reads available passive Android diagnostics before requesting `adb root` if needed. It binds the root request and reconnect to the selected device, verifies the resulting shell UID and retries unfinished reads with bounded waits. It keeps observations from different Android boots distinguishable by boot ID. A missing file, an empty file and a failed read have distinct outcomes. For schema 2 the reader merges identical redacted records for the same boot, writer and sequence. Different content under that identity is an error. Legacy top-level schema 1 records use sequence and timestamp instead.
 
 The installer writes one archive on the computer.
 
@@ -114,9 +126,9 @@ voboost-logs-<UTC-date>-<UTC-time>-<32-hex-random-token>.tar.xz
 └── context.json
 ```
 
-The UTC timestamp uses `YYYY-MM-DD-HHMMSS`. The manifest keeps `schemaVersion: 1` and `format: "VBOOSTLOG1"`. It records the sizes of the two payload files and binds the collection to the selected device when known. `context.diagnosticBundle.sources` records per-source outcomes, reasons, time, boot ID and volume. The installer includes its current session in the archive. It creates no archive or temporary directory on the vehicle and does not acquire `operation.lock`.
+The UTC timestamp uses `YYYY-MM-DD-HHMMSS`. The manifest keeps `schemaVersion: 1` and `format: "VBOOSTLOG1"`. It records the sizes of the two payload files and binds the collection to the selected device when known. `context.diagnosticBundle.sources` records per-source outcomes, reasons, time, boot ID and volume. The installer includes its current session in the archive. It creates no archive or temporary directory on the vehicle and does not acquire `operation.lock`. The [archive writer](../src/installer/src-tauri/src/log_core.rs) caps the manifest at 64 KiB. It requests POSIX modes 0700 for the private directory and 0600 for files. Creating the tar archive with XZ compression level 9 has a total deadline of 120 seconds. Verify completed data sync before publication, no replacement of foreign files and cleanup on failure. Check Windows permissions separately.
 
-If some vehicle data was captured and a source failed, the collector saves what it read and reports `partial`. If it captured no usable vehicle data, it reports `failed` and includes the local installer log in the archive. The installer also tries to save a separate local log in that case. Both outcomes return a nonzero CLI exit code. The GUI reports the collection result and archive path. Confirmed absence of product files on a clean system is an expected source result.
+With no completed device reads and no retained records, collection is `failed`; with evidence but outstanding issues it is `partial`. Otherwise it is `complete`. A confirmed missing product file on a clean system is not a read failure. The archive includes the installer session even on `failed`, when the installer also tries to save a separate local log. Both `partial` and `failed` give a nonzero CLI exit code. The GUI reports the result and archive path.
 
 ## Instrument cluster events
 
@@ -124,13 +136,13 @@ The Android `voboost-daemon` is the only persistent writer of Voboost events, in
 
 Within one QNX daemon process, retries return identical batch bytes until an exact acknowledgement arrives. Drained slots remain reserved in shared RAM until that acknowledgement. After a daemon process restart, those unconfirmed slots become loss markers and contribute to `dropped` in the next source session; the markers and overflow watermark remain in RAM until acknowledged. This count can include a batch already persisted on Android when QNX had not finished processing its acknowledgement. It is explicit accounting of discarded unconfirmed events, not exactly-once delivery across process restarts. A QNX reboot or power loss clears this RAM state. QNX creates no filesystem log.
 
-The collector reads these events from Android and records the available delivery state. It distinguishes a connected cluster with no delivered records from unavailable delivery or a profile without a supported cluster.
+Android pulls logs independently of the pedestrian warning worker. A new source session starts at batch one; a sequence gap is rejected. The collector reports `delivered` only for a connected session with records matching its boot and source session. A connection without a session is `awaiting-records`; a known connected session with no matching record is `records-unavailable`. Neither means `unsupported`.
 
-`qnx-delivery.json` retains the durable source position, a static `failureCategory` (`configuration`, `transport`, `timeout`, `protocol` or `storage`) while delivery is unavailable, and `lastSuccessAt` when a successful pull has been observed. Categories contain no peer-provided text or credentials. Repeated failures with the same category do not rewrite the health file or add repeated wait messages. A successful pull clears the failure category; its time is kept in memory while connected and persisted on a status change or batch publication. After an abrupt Android daemon exit, the persisted time can predate later successful idle polls.
+`qnx-delivery.json` retains the durable source position, a static `failureCategory` (`configuration`, `transport`, `timeout`, `protocol` or `storage`) while delivery is unavailable, and `lastSuccessAt` when a successful pull has been observed. Categories contain no peer-provided text or credentials. An unchanged failure category does not force a health file rewrite. The debug message is repeated only after the stage or category changes or a new failure episode begins. A successful pull clears the failure category; its time is kept in memory while connected and persisted on a status change or batch publication. After an abrupt Android daemon exit, the persisted time can predate later successful idle polls.
 
 ## Privacy
 
-The log does not contain:
+Keep the following out of producer messages and fields:
 
 - private or one-time keys
 - authorization tokens
@@ -139,21 +151,22 @@ The log does not contain:
 - VIN or account identifiers
 - arbitrary memory dumps
 
-Before persistence, the daemon redacts known token forms and bounds every field. The archive belongs to the user and is never sent anywhere automatically.
+The app masks known authorization, cookie, password, token and secret forms. The owner’s message and field-value filter looks for `token=`, `password=` and `secret=`. Neither filter guarantees anonymization. The archive may include device identity, Android diagnostics and installer context. It is not uploaded automatically. Inspect it before sharing.
 
 ## Removal
 
-Uninstall removes the application queue, shared log, completed subscriptions, and all temporary export files. An archive previously saved on the computer does not belong to the vehicle and is not deleted automatically.
+Collect diagnostics before uninstalling. Removing the app data and shared log removes the local queue and event history, not an archive already saved on the computer. Collection creates no device-side archive to clean up.
 
 ## Implementation sources
 
-- `voboost-app/src` — application queue, batch schema, and ACK client
-- `voboost-agents/src` — stable agent diagnostics
-- `voboost-inject/daemon` — canonical records, storage, queries, and export
-- `voboost-installer/src-tauri/src/diagnostic_collection.rs` and `diagnostic-read.sh` — shared ADB collection and archive results
-- OpenSpec capabilities `app-logging`, `runtime-observability`, and `operation-adb-execution`
+- The [app queue](../src/app/src/main/java/ru/voboost/AppLogBatch.kt) stores batches and checks the ID in the acknowledgement
+- [Agents](../src/agents/src/main/java/ru/voboost/agents/AgentLog.java) send messages through JNI without opening the log file
+- The daemon checks the [event format](../src/inject/contract/runtime_log.rs). Separate modules handle [writes](../src/inject/daemon/src/owner/log.rs) and [on-demand export](../src/inject/daemon/src/owner/logs.rs)
+- The [installer](../src/installer/src-tauri/src/diagnostic_collection.rs) collects data over ADB, running [each read](../src/installer/src-tauri/src/diagnostic-read.sh) in a separate shell session. [Archive tests](../src/installer/src-tauri/src/log_core.rs) check the `tar.xz` contents and refusal to overwrite an existing file
 
 ## Required checks
+
+In the [app queue contract](../src/app/src/test/java/ru/voboost/AppLogBatch.contract.md), losing an acknowledgement differs from receiving the wrong ID. Retain identical bytes and ID at the head for retry in the first case; check quarantine in the second. Under pressure, verify that new debug entries do not displace the in-flight batch or protected errors. Separately check packaged exports on Windows and Linux: transport failure is not an empty log.
 
 - source spoofing and peer mismatch
 - repeated batch ID without duplicates
@@ -161,7 +174,7 @@ Uninstall removes the application queue, shared log, completed subscriptions, an
 - limits of 64 records, 256 KiB, and 250 ms
 - application queue overflow and nonrecursive loss record
 - segment rotation and malformed filesystem objects
-- query bounds, filters, cursors, stale request, and stop
+- writer replacement, gaps, duplicate tier copies, conflicting identities and receipt exhaustion
 - absence of the `warning` level
 - bounded ADB reads, fixed paths and file metadata validation
 - passive evidence retained across root failure or interrupted USB reads
@@ -173,9 +186,13 @@ Uninstall removes the application queue, shared log, completed subscriptions, an
 
 Host tests do not prove the vehicle Settings UI, real SELinux behavior, or diagnostics on a physical device. Emulator and device gates perform those checks.
 
+## When admission is on hold
+
+With a signed kit under SELinux Enforcing, compare the resident status, diagnostics and packaged management CLI. Without a fault, expect `state=paused`, `injectionAdmission=paused`, `health=paused`, managed recovery and startup control. Active and waiting targets are allowed. Existing work may finish but no new injection should start. A fault must remain visible and outrank the hold. After release, require fresh evidence from the same owner. Neither an archive nor a serializer test proves this transition.
+
 ## Next
 
-- [settings agent](agent-settings.md)
+- [Settings agent](agent-settings.md)
 - [Contracts](contracts.md)
 - [Application](application.md)
 - [Native runtime](native.md)

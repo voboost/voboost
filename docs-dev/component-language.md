@@ -4,7 +4,7 @@
 
 **English** | [Русский](component-language.ru.md)
 
-Shared language enum for all Voboost components.
+The `Language` enum applies to the component library, not the stock vehicle system. See [system language and localization settings](agent-settings.md).
 
 ## File
 
@@ -42,7 +42,7 @@ The `fromCode` method uses **case-insensitive** matching via `equalsIgnoreCase`:
 Language lang = Language.fromCode(configValue);
 
 // Direct constant when value is known
-Language lang = Language.RU;
+Language known = Language.RU;
 ```
 
 ## I18nUtils
@@ -76,8 +76,8 @@ public interface ILocalizable {
 ```
 
 **Implementation patterns:**
-- **Container components** (Screen, Panel, Section, Tabs): snapshot immediate `ILocalizable` children and call each `setLanguage()` once; child setters own deeper propagation
-- **Leaf components** (Button, Checkbox, Text, Radio, Select): Implement `propagateLanguage()` as empty (Text) or delegate to primitive via `primitive.setLanguage()` (Button, Checkbox, Radio, Select); Hint forwards to its own `setLanguage`
+- `Screen` passes the language to `Tabs` and its panels. `Panel` and `Section` call `setLanguage()` on immediate `ILocalizable` children. Each child handles any deeper propagation.
+- `Tabs` draws its own tabs and has no children. Both `Tabs` and `Text` have an empty `propagateLanguage()`. `Button`, `Checkbox`, `Radio` and `Select` call `primitive.setLanguage()`; `Hint` forwards to its own `setLanguage()`.
 
 **Null handling:**
 - Public `setLanguage(null)` follows each implementer's validated contract; Text, Hint, Section,

@@ -4,15 +4,15 @@
 
 ## Source of truth
 
-The canonical application configuration is `src-tauri/tauri.conf.json`, permissions are in `src-tauri/permissions/app.toml`, and capabilities are in `src-tauri/capabilities/default.json`. Do not edit generated schemas manually. Permission changes must be minimal and accompanied by a test of the command that uses them.
+Within `src/installer`, the application configuration is `src-tauri/tauri.conf.json`, permissions are in `src-tauri/permissions/app.toml`, and capabilities are in `src-tauri/capabilities/default.json`. Do not edit generated schemas manually. Permission changes must be minimal and accompanied by a test of the command that uses them.
 
 ## GUI window lifecycle
 
-The installer uses one main window with a fixed screen sequence. Closing the window during an operation initiates controlled cancellation but is not a terminal device result. A restart must reconstruct trusted state instead of resuming a UI phase from memory.
+The installer uses one main window. Closing it does not prove cancellation of an operation already accepted by the device. On restart [inspect the device](installer-error-handling.md) rather than resuming a UI phase from memory.
 
 ## Bundled resources
 
-The bundle includes only resources named by the build pipeline: platform ADB, localized content, and verified release inputs. Staging verifies existence, type, size, and digest; unrelated working-tree files must not enter the package.
+The bundle includes only resources named by the build pipeline: platform-specific [ADB resources](installer-adb-resources.md), localized content, and verified release inputs. Staging verifies existence, type, size, and digest; unrelated working-tree files must not enter the package.
 
 ## TypeScript build tools
 
@@ -24,4 +24,4 @@ Local development uses only explicitly permitted development roots. Release keys
 
 ## Rust toolchain
 
-Rust dependencies are pinned by `Cargo.lock`; `cargo fmt`, clippy with warnings denied, and tests are mandatory. Platform-specific code must have honest tests or an `Unverified` entry and must not promise unsupported subprocess-tree semantics.
+Rust dependencies are pinned by `Cargo.lock`; `cargo fmt`, clippy with warnings denied, and tests are mandatory. For each OS, name the test that exercises child process behavior and note what still needs checking on that platform. A single process exiting does not prove that all its descendants stopped.

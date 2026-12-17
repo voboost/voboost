@@ -4,13 +4,13 @@
 
 [English](component-section.md) | **Русский**
 
+`Section` объединяет связанные элементы под одним заголовком. Например, поместите [Radio](component-radio.ru.md) в секцию, а секцию — в [Panel](component-panel.ru.md).
+
 ## Архитектура
 
-- **[Section.java](../../voboost-components/src/main/java/ru/voboost/components/section/Section.java)** — Java ViewGroup: контейнер с заголовком и градиентной шапкой
+- **[Section.java](../../voboost-components/src/main/java/ru/voboost/components/section/Section.java)** — контейнер `ViewGroup` с градиентным фоном заголовка
 - **[Section.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/section/Section.compose.kt)** — Kotlin-обёртка для Compose
 - **[Section.kt](../../voboost-components/src/main/java/ru/voboost/components/section/Section.kt)** — Kotlin DSL-расширения (`addRadio`, `addButton`, ...)
-
-Контейнер с заголовком и скруглёнными углами для группировки связанных элементов (например, Radio внутри Section внутри Panel).
 
 ## Использование
 
@@ -28,14 +28,14 @@ section.addView(radioComponent);
 
 ### Kotlin (рекомендуется — DSL)
 
-Расширения с receiver-lambda, определённые в `Section.kt` (для дочерних компонентов) и `Panel.kt` (для секций), оборачивают Java Builder, поэтому Kotlin-вызывающему коду не нужно писать `.create()`/`.build()`. Внутри receiver-секции дочерние компоненты добавляются их собственными DSL-перегрузками (`addButton(...) { }`, `addRadio(...) { }`, ...).
+Если первым аргументом `Panel.addSection` указана тема, лямбда настраивает `Section.Builder`. Добавляйте элементы в возвращённую `Section`, а не в `Builder`. Обязательно передайте непустой словарь заголовка. Без него DSL передаёт в `setTitle` пустой словарь, и метод отклоняет его.
 
 ```kotlin
-panel.addSection(Theme.FREE_DARK, Language.EN, mapOf("en" to "Settings", "ru" to "Настройки")) {
+val settings = panel.addSection(Theme.FREE_DARK, Language.EN, mapOf("en" to "Settings", "ru" to "Настройки")) {
     titleCheckbox(true)
-    addRadio(Theme.FREE_DARK, Language.EN, buttons, "en") {
-        title(mapOf("en" to "Language Selection", "ru" to "Выбор языка"))
-    }
+}
+settings.addRadio(Theme.FREE_DARK, Language.EN, buttons, "en") {
+    title(mapOf("en" to "Language Selection", "ru" to "Выбор языка"))
 }
 ```
 
@@ -73,12 +73,14 @@ Section(
 
 ## Использование Section в Compose
 
-Компонент Section можно использовать в Jetpack Compose через composable-функцию `Section` или через функции-расширения.
+`content` получает объект `Section` один раз при создании через `AndroidView`. Повторная композиция обновляет заголовок, язык, тему, флажок заголовка и всплывающее окно, но не вызывает `content` заново. Для меняющегося списка элементов используйте [экран с ключами](component-screen.ru.md).
 
 ### Вариант 1: использование composable-обёртки Section
 
 ```kotlin
 import ru.voboost.components.section.Section
+import ru.voboost.components.section.addRadio
+import ru.voboost.components.radio.RadioButton
 import ru.voboost.components.i18n.Language
 import ru.voboost.components.theme.Theme
 
@@ -107,39 +109,32 @@ fun MyScreen() {
 }
 ```
 
-### Вариант 2: через функцию-расширение Panel.addSection() (рекомендуется)
+### Вариант 2: подключение панели через AndroidView
 
 ```kotlin
 import ru.voboost.components.panel.Panel
+import androidx.compose.ui.viewinterop.AndroidView
+import ru.voboost.components.radio.RadioButton
 import ru.voboost.components.panel.addSection
 import ru.voboost.components.section.addRadio
 
 @Composable
 fun MyPanel() {
-    val theme = Theme.FREE_LIGHT
-    val language = Language.EN
-    val context = LocalContext.current
-
-    val panel = Panel(context).apply {
-        setTheme(theme)
-        setLanguage(language)
-    }
-
-    panel.addSection(
-        title = mapOf("en" to "Settings"),
-        theme = theme,
-        language = language
-    ) { section ->
-        section.addRadio(
-            buttons = listOf(
-                RadioButton("en", mapOf("en" to "English")),
-                RadioButton("ru", mapOf("en" to "Russian"))
-            ),
-            selectedValue = "en",
-            theme = theme,
-            language = language
-        )
-    }
+    AndroidView(factory = { context ->
+        val theme = Theme.FREE_LIGHT
+        val language = Language.EN
+        Panel(context).apply {
+            setTheme(theme)
+            setLanguage(language)
+            addSection(mapOf("en" to "Settings"), theme, language) {
+                val options = listOf(
+                    RadioButton("en", mapOf("en" to "English")),
+                    RadioButton("ru", mapOf("en" to "Russian"))
+                )
+                addRadio(theme, language, options, "en") {}
+            }
+        }
+    })
 }
 ```
 
@@ -158,7 +153,7 @@ val section = ru.voboost.components.section.Section(context).apply {
 val radio = ru.voboost.components.radio.Radio(context).apply {
     setTheme(Theme.FREE_LIGHT)
     setLanguage(Language.EN)
-    setButtons(listOf(...))
+    setButtons(listOf(RadioButton("en", mapOf("en" to "English"))))
 }
 section.addView(radio)
 ```
@@ -175,14 +170,14 @@ val panel = Panel(context).apply {
 }
 
 // Секции, добавленные в panel, прокручиваются окружающим ScreenView
-panel.addSection(title = mapOf("en" to "Section 1", "ru" to "Раздел 1"), theme = theme, language = language) { ... }
-panel.addSection(title = mapOf("en" to "Section 2", "ru" to "Раздел 2"), theme = theme, language = language) { ... }
-panel.addSection(title = mapOf("en" to "Section 3", "ru" to "Раздел 3"), theme = theme, language = language) { ... }
+panel.addSection(theme, language, mapOf("en" to "Section 1", "ru" to "Раздел 1")) {}
+panel.addSection(theme, language, mapOf("en" to "Section 2", "ru" to "Раздел 2")) {}
+panel.addSection(theme, language, mapOf("en" to "Section 3", "ru" to "Раздел 3")) {}
 ```
 
 ### Справочник функций-расширений
 
-Section предоставляет функции-расширения для типичных дочерних компонентов. У каждой есть две Kotlin-формы: перегрузка с параметрами (каждая опция — именованный аргумент) и **DSL-перегрузка** (обязательные параметры сначала, затем receiver-lambda над Builder компонента для остальных — рекомендуется для Kotlin):
+У каждого расширения две формы. Можно передать всё именованными аргументами или сначала указать обязательные параметры и затем в лямбде настроить `Builder` компонента:
 
 - `addRadio(...)` — добавить компонент Radio
 - `addButton(...)` — добавить компонент Button
@@ -200,7 +195,7 @@ Section(
 ) { section ->
     // Добавить Radio
     section.addRadio(
-        buttons = listOf(...),
+        buttons = listOf(RadioButton("option1", mapOf("en" to "First"))),
         selectedValue = "option1",
         theme = Theme.FREE_LIGHT,
         language = Language.EN
@@ -228,7 +223,7 @@ Section(
 
 Section автоматически распространяет тему и язык на дочерние компоненты:
 
-Каждый setter один раз применяется к snapshot непосредственных interface-детей. Их setter сам отвечает за более глубокое распространение, а обычный `ViewGroup` останавливает обход. Поздно добавленный контент и checkbox заголовка получают каждое текущее ненулевое состояние ровно один раз и без вызова value-callback.
+Секция один раз передаёт тему и язык непосредственным дочерним элементам, которые поддерживают эти свойства. Дальнейшую передачу выполняют они сами. Обычный `ViewGroup` останавливает обход. Новые элементы и флажок заголовка получают каждое заданное значение один раз без вызова обработчиков изменения выбора.
 
 ```kotlin
 Section(
@@ -239,7 +234,7 @@ Section(
     // Radio автоматически получит тему и язык от Section,
     // но их можно задать и явно:
     section.addRadio(
-        buttons = listOf(...),
+        buttons = listOf(RadioButton("en", mapOf("en" to "English"))),
         selectedValue = "en",
         theme = Theme.FREE_LIGHT,
         language = Language.EN
@@ -247,13 +242,13 @@ Section(
 }
 ```
 
-### Чекбокс в заголовке (сворачиваемая секция)
+### Флажок заголовка и сворачивание секции
 
 Если включено, в полосе заголовка показывается `Checkbox`, меткой которого служит заголовок секции. Нажатие пользователя за 200 мс анимирует переход между точной развёрнутой высотой и высотой одной полосы заголовка. Более новое переключение отменяет незавершённый переход. Дочерние элементы, которые уже были `GONE`, остаются `GONE` и не входят в развёрнутую высоту; остальные значения видимости восстанавливаются после разворачивания.
 
 `clearTitleCheckbox()`, унаследованный `removeView(titleCheckbox)` и `removeAllViews()` одинаково очищают состояние и слушатели чекбокса заголовка. Отсоединение Section отменяет активный аниматор высоты, поэтому устаревшее завершение не может позднее изменить отсоединённый View.
 
-Повторная программная установка текущего checked-состояния не перезапускает совпадающий активный переход. Программная установка противоположного состояния отменяет переход и сразу применяет новую авторитетную геометрию. Compose всегда вызывает последний non-null `onTitleCheckedChange`, а рекомпозиция в `null` и release очищают native callback.
+Повторная установка текущего значения не перезапускает переход. Противоположное значение из кода отменяет анимацию и сразу задаёт новый размер. Compose вызывает последнюю переданную функцию `onTitleCheckedChange`. При передаче `null` или освобождении секции обработчик снимается.
 
 ```java
 section.setTitle(Map.of("en", "Schedule charging"));
@@ -282,11 +277,11 @@ section.setPopupText(Map.of("en", "Generally, the range extender is not started.
 
 // Несколько блоков с заголовками
 section.setPopupText(List.of(
-    new PopupBlock(
+    new Section.PopupBlock(
         Map.of("en", "Pure EV"),
         Map.of("en", "Description of pure EV mode...")
     ),
-    new PopupBlock(
+    new Section.PopupBlock(
         Map.of("en", "HEV"),
         Map.of("en", "Description of HEV mode...")
     )
@@ -384,7 +379,7 @@ boolean isIncludeBottomMargin()
 void setCompactWidth(boolean compactWidth)      // true = COMPACT_SECTION_WIDTH (705px)
 boolean isCompactWidth()
 
-// Оверлей всплывающего окна (для визуальных тестов: композитит popup поверх экрана)
+// Слой всплывающего окна для визуальной проверки поверх экрана
 @Nullable View getPopupOverlayView()
 ```
 
@@ -411,7 +406,7 @@ fun Section(
 
 ## Builder API
 
-Текучий (fluent) builder для построения полностью настроенной `Section` одним вызовом. Это точка входа для Java; в Kotlin предпочтительнее DSL-расширение `Panel.addSection(theme, language, title) { }`, определённое в `Panel.kt`, которое оборачивает этот Builder.
+В Java используйте `Section.create`, в Kotlin — `Panel.addSection(theme, language, title) { }` из `Panel.kt`.
 
 Точка входа:
 
@@ -430,26 +425,26 @@ Section section = Section.create(context, Theme.FREE_DARK, Language.EN, titleMap
         .build();
 ```
 
-Методы builder (все возвращают `Builder`):
+Методы настройки возвращают `Builder`, а `build()` — секцию.
 
 | Метод | Описание |
 |--------|-------------|
 | `paddingTop(Integer)` / `paddingBottom(Integer)` | Верхний/нижний отступ на уровне секции в px |
 | `paddingLeft(Integer)` / `paddingRight(Integer)` | Левый/правый отступ контента в px; null возвращает значение темы |
-| `titleCheckbox(boolean)` | Чекбокс-в-заголовке с начальным состоянием |
-| `titleCheckbox(boolean, OnTitleCheckedChangeListener)` | Чекбокс-в-заголовке с состоянием и слушателем |
+| `titleCheckbox(boolean)` | Флажок заголовка с начальным значением |
+| `titleCheckbox(boolean, OnTitleCheckedChangeListener)` | Флажок заголовка с начальным значением и обработчиком |
 | `infoText(Map<String,String>)` | Один блок информации (без заголовка) |
 | `infoText(List<PopupBlock>)` | Несколько блоков; применяется последний вызов builder для информационного содержимого |
 | `infoBlock(@Nullable Map<String,String> title, Map<String,String> text)` | Добавить один блок во всплывающее окно |
 | `build()` | Возвращает настроенную `Section` |
 
-Применяется последний вызов источника информации. Последовательные вызовы `infoBlock` добавляют блоки в текущий список; `infoBlock` после `infoText(Map)` заменяет источник с одиночным текстом.
+Действует последний источник `infoText`. Последовательные вызовы `infoBlock` добавляют блоки, а первый после `infoText(Map)` заменяет одиночный текст. До вызова `build()` сохраняется ссылка на список из `infoText(List)`. Попытка добавить блок после `List.of(...)` приведёт к изменению неизменяемого списка и ошибке. Передайте собственную изменяемую копию или используйте последовательные вызовы `infoBlock`.
 
-Section сохраняет защитные снимки title, map каждого popup-блока и списка блоков с исходным порядком итерации. Заголовок и каждая строка popup разрешаются по точному языку, затем по первому non-null сохранённому значению, затем в `""`; внутренние ID не отображаются. Обязательный API заголовка Section по-прежнему отклоняет null/пустую map, а новая Section без заголовка возвращает `""`; заголовок, заданный до языка, разрешается в первое non-null значение. Null-элементы списка блоков и null-текст PopupBlock отклоняются с `IllegalArgumentException` до изменения текущего содержимого. Изменение темы, языка, заголовка или блоков видимого popup немедленно перестраивает содержимое и не оставляет старый локализованный текст.
+Готовая секция копирует заголовок, переводы и список блоков с сохранением порядка. Сначала выбирается точный язык, затем первое значение, отличное от `null`, затем пустая строка. Внутренние идентификаторы не показываются. Новая секция без заголовка возвращает пустую строку. `setTitle` отклоняет `null` и пустой словарь. До задания языка берётся первое значение, отличное от `null`. Пустая ссылка на блок или его текст вызывает `IllegalArgumentException` до замены содержимого. Изменение темы, языка, заголовка или блоков сразу обновляет открытое окно.
 
 ## Детали реализации
 
-Рендеринг на canvas: полоса заголовка с градиентом, скруглёнными только сверху углами и заливкой фона. `BORDER_WIDTH = 0` (SectionTheme.java:84), поэтому рамка не рисуется. Без сохранения состояния (состояние управляется внешне). Распространяет тему и язык на дочерние элементы.
+Секция рисует фон и градиент заголовка на `Canvas`. Скруглены только верхние углы. При `BORDER_WIDTH = 0` рамки нет. Состояние хранит вызывающий код. Секция передаёт тему и язык дочерним элементам.
 
 ## Структура файлов
 

@@ -1,38 +1,40 @@
-# Репозитории и исходники
+# Репозиторий и исходники
 
 [English](repository.md) | **Русский**
 
-Voboost использует отдельные репозитории с одним владельцем каждой границы исходников. Product release definition в `voboost/release` фиксирует полные commits; компоненты не импортируют production source соседнего репозитория по относительному пути.
+Один репозиторий `voboost` содержит все четыре компонента. Путь и Git-дерево каждого берутся из одного коммита продукта.
 
-| Репозиторий | Владеет исходниками |
+| Каталог или внешний проект | Ответственность |
 | --- | --- |
-| [`voboost`](..) | Product SemVer, `voboost.json`, `channel.json`, сборкой выпуска, `docs-user`, `docs-dev`, планами |
-| [`voboost-app`](../../voboost-app) | Headless Android OTA courier и self-update APK |
-| [`voboost-agents`](../../voboost-agents) | Java runtime агентов, генерацией DEX/каталога, OEM-заглушками |
-| [`voboost-inject`](../../voboost-inject) | Root-демоном, injector, implant, install/restore/uninstall, SELinux, общим contract crate |
-| [`voboost-installer`](../../voboost-installer) | Offline Windows/macOS/Linux UX и ADB-транспортом |
-| `voboost-site` | четырьмя targets документации из одного tagged product checkout |
-| `voboost-license` | архивом исторических лицензий; не входит в сборку выпуска |
-| `voboost-logo` | исходниками брендинга |
-| `voboost-codestyle` | общими правилами текста и исходного кода |
+| [`voboost`](..) | Версия продукта, `voboost.json`, `channel.json`, сборка выпуска и документация |
+| [`src/app`](../src/app) | Фоновая доставка обновлений Android и замена APK |
+| [`src/agents`](../src/agents) | Среда агентов на Java, генерация DEX и каталога, заглушки штатных приложений |
+| [`src/inject`](../src/inject) | Демон с правами root, внедрение кода, системные операции, SELinux и общие контракты |
+| [`src/installer`](../src/installer) | Установщик для Windows, macOS и Linux и связь по ADB |
+| `voboost-site` | Четыре варианта сайта: две аудитории и два языка |
+| `voboost-license` | Архив прежних лицензий; не входит в сборку выпуска |
+| [`src/installer/branding`](../src/installer/branding) | Три оригинала SVG под лицензией продукта |
+| [`config`](../config) | Общие правила `config-*` |
 
 ## Целевая структура
 
-В `voboost-app` находятся корневой `src/` и одно Android-приложение. В нём нет `app/`, agent project и Node package.
+В `src/app` находятся корневой `src/` и одно Android-приложение. В нём нет `app/`, agent project и Node package.
 
-В `voboost-agents` находятся корневые `src/main/java/ru/voboost/agents` и `ru/voboost/reflect`, а Android fixture subprojects — в `stubs/`. В нём нет верхнеуровневых `agents/`, `reflect/`, `ui/`, `ui-res/`, Node package и production pipeline resource APK.
+В `src/agents` находятся корневые `src/main/java/ru/voboost/agents` и `ru/voboost/reflect`, а Android fixture subprojects — в `stubs/`. В нём нет верхнеуровневых `agents/`, `reflect/`, `ui/`, `ui-res/` и Node package.
 
-`voboost-inject` сохраняет `daemon/`, `injector/`, `implant/`, каталоги системных программ, `selinux/` и `shared/`. Межбинарные контракты находятся в плоских модулях [`contract`](../../voboost-inject/contract); package и binary демона называются `voboost-daemon`.
+`src/inject` сохраняет `daemon/`, `injector/`, `implant/`, каталоги системных программ, `selinux/` и `shared/`. Межбинарные контракты находятся в плоских модулях [`contract`](../src/inject/contract); package и binary демона называются `voboost-daemon`.
 
-В `voboost` находятся product documentation, release definitions и tooling, глобальные схемы, product OpenSpec и планы. Android-, agent-, installer- и native production source остаются в репозиториях-владельцах.
+Проект Gradle в [`tests`](../tests/build.gradle.kts) координирует проверки. В `release/` находится отдельный пакет Rust. Сборки компонентов, их обёртки и lock-файлы остаются раздельными.
 
 ## Правила ссылок на исходники
 
-Developer-страницы ссылаются на конкретный файл или существующий source directory в соседнем checkout. Для ссылки на каталог не требуется искусственный `index.md`. При публикации site заменяет repository-relative source links на immutable repository URLs из точного product tag и не копирует исходники в документацию.
+Ссылки на код ведут в `../src/` относительно документа. Исключение — внешний тестовый вход `../voboost-components` относительно корня продукта. [Проверка](../tools/check-components.ts) требует точного URL, коммита, дерева и чистого checkout. Для проверки документации по другому абсолютному пути задайте `VOBOOST_DOCS_COMPONENTS_ROOT`. Этот вход не участвует в выпуске.
+
+Обе проверки используют [одну ревизию](../tools/component-pin.ts). Для модульных тестов `make init` сохраняет два шрифта, два снимка экрана и данные о дереве. Отдельной команде `npm --prefix tools run docs:check` нужен полный чистый внешний репозиторий.
 
 ## Граница сборки
 
-Каждый production repository предоставляет собственный `check` и аналог `build-release`. Product release tooling вызывает документированные entry points на точных commits, получает только финальные артефакты и evidence и не повторяет внутренние шаги Gradle, D8, NDK, Cargo или installer.
+Оркестратор вызывает штатные команды компонентов на одной ревизии. См. [сборку](build.ru.md).
 
 ## Связанные страницы
 

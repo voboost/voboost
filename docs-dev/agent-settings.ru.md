@@ -1,36 +1,34 @@
-# Агент `settings` и OEM surface
+# Агент `settings` и вкладка Voboost
 
 [English](agent-settings.md) | **Русский**
 
-Агент `settings` — единственный host вкладки Voboost в `com.qinggan.app.setting`. Исходники находятся в [`voboost-agents`](../../voboost-agents/src/main/java/ru/voboost/agents/settings); отдельного модуля `ui` и pipeline resource APK `ui-res` нет.
+Агент [settings](../src/agents/src/main/java/ru/voboost/agents/settings/SettingsAgent.ru.md) описывает панель для `com.qinggan.app.setting`. [Исполнитель Qinggan](../src/agents/src/main/java/ru/voboost/ui/qinggan/QingganExecutor.ru.md) подключает её к штатному меню, создаёт элементы управления и обрабатывает диалоги. Отдельное приложение настроек для этого не нужно.
 
 ## Владение
 
-Только host agent находит OEM fragment factory, parent container, constructors, theme и symbolic resources. Feature agents регистрируют semantic contributions через `AgentSettingsTabRegistry`; они не устанавливают собственные menu hooks и не строят параллельную иерархию Settings.
+Показывайте панель только после получения подтверждённого состояния от демона. Пустой ответ не означает, что пользователь выключил все функции. Вкладка не читает файлы `/data/voboost`, DEX и манифесты напрямую. При неоднозначном совпадении штатных ресурсов или незавершённой привязке уберите созданные элементы и сообщите причину отказа.
 
-Host публикует contributions транзакционно. Route становится видимым только после полного создания и привязки surface. Отсутствующий, частичный или неоднозначный capability запускает очистку и возвращает точную unsupported reason без fallback View.
+## Выбор, сохранение и применение
 
-## OEM adapter
+1. Покажите последний выбор сразу. До ответа не допускайте повторной отправки того же изменения. Если доставка не удалась, сохраните положение галочки для повтора и покажите ошибку
+2. Сопоставьте ответ с запросом и ревизией `userRevision`. Поздний ответ не должен отменить новый выбор. При потере ответа запросите состояние у владельца, не создавая новый ввод
+3. Различайте подтверждение записи и запуск функции. Переключатель заголовка отправляет одно изменение `group` для `groups/<group-id>`. Его состояние не вычисляется по галочкам в строках. При выключении раздела сохраняйте выбор дочерних функций. Повторное включение не означает «выбрать всё»
 
-Production adapter находит один полный target-specific factory contract по живым OEM objects и symbolic resources. Он создаёт вкладки Voboost и Logs только после успешной привязки constructor, container, theme, resources и contribution registry.
-
-Positive, partial, ambiguous, recreation, cleanup, theme, resource и mutation-acknowledgement fixtures проверяют границу host. Физическая геометрия остаётся отдельным vehicle-gate.
-
-## Contributions и состояние
-
-Contribution содержит стабильные semantic tag и order. Labels, options, desired state, availability и target statuses приходят по типизированному транспорту демона. Изменение остаётся pending до коррелированного подтверждения сохранения от владельца. При ошибке checkbox сохраняет последний выбор пользователя для повтора; runtime-применение подтверждается отдельно. Успешное включение каталожной альтернативы освобождает только более старый конфликтующий выбор и запрашивает состояние соседа у владельца. Более новый ввод защищён request token, а старые ответы — границей принятой `userRevision`.
-
-Surface не читает `/data/voboost`, agent DEX и manifests напрямую. `UninstallActivity` в `voboost-app` остаётся отдельной Android-границей подтверждения удаления.
+При включении одной клавиатуры вторая исключается по связи `disables` из каталога. Сверьте состояние обеих после записи и не сбрасывайте более новый ввод. На сами агенты перевода это ограничение не распространяется.
 
 ## Системный язык
 
-После версии и режима запуска первой идёт секция «Локализация», над «Автомобиль». Она содержит зарегистрированные в каталоге `i18n-ru` и `i18n-en`; категория `interface` и checkbox-контракт сохраняются. Оба агента можно включить одновременно. Отключение одного сохраняет второй. Переключатели включают агентов, а язык выбирается отдельно на штатной странице Display; отдельного языкового значения в canonical intent и проекции Settings нет. Изменения Android Configuration и locale broadcast обновляют подписи по фактическому системному языку. Базовый resolver поддерживает упрощённый китайский и английский fallback; русский системный выбор станет доступен после допуска полного runtime перевода.
+[Панель](../src/agents/src/main/java/ru/voboost/agents/settings/SettingsPanelSpec.java) начинается с версии и режима запуска. Далее идут «Английская локализация» (`i18n-en`, `keyboard-en`) и «Русская локализация» (`i18n-ru`, `keyboard-ru`, `font-cyrillic`). За ними следуют непустые разделы автомобиля, интерфейса, приборки, медиа и системы. Между приборкой и медиа предусмотрен раздел «Нестабильные», но в сборке `release` для него нет строк и он не отображается. Последняя секция — [удаление](uninstall.ru.md).
 
-Адаптер точной Free A9 Settings направляет неизвестную locale через штатные английские setter и signal branches. Оригинальный presenter согласованно устанавливает английское radio, QGSettings и SP. Ручной выбор EN/ZH сохраняется. Этот адаптер не означает допуск штатного RU на A11, resource APK или QNX-перевода.
+Обе группы управляют функциями независимо друг от друга и не переключают язык системы. [SettingsLocalizationSectionsTestUnit](../src/agents/src/main/java/ru/voboost/agents/settings/SettingsPanelSpec.test/SettingsLocalizationSectionsTestUnit.java) проверяет состав и порядок групп, заголовки на трёх языках и то, что выбор отдельной функции не включает весь раздел.
+
+Группировка не меняет категории каталога. Язык выбирают в штатных настройках. После изменения конфигурации Android или `ACTION_LOCALE_CHANGED` перечитайте его. Без доступного поставщика переводов русские подписи заменяются английскими. Смена языка самой системы — другой механизм. Для неизвестного языка [общий обработчик](../src/agents/src/main/java/ru/voboost/agents/i18n/I18nSettingsLocale.java) может запросить английский через `LocalePicker`, сверить весь системный список и сам обновить переключатель и настройки. Вызовы ручного выбора EN/ZH пропускаются без изменений. Проверка только штатной ветви отображения не охватывает этот путь.
 
 ## Проверка
 
-Settings gate проверяет complete, partial и ambiguous discovery; publication и cleanup; recreation; theme и resource lookup; mutation acknowledgement и физическую геометрию на указанной прошивке. При ошибке structural check host возвращает точную unsupported reason и не публикует частичный surface.
+Сверьте [порядок и уникальность строк](../src/agents/src/main/java/ru/voboost/agents/settings/SettingsPanelSpec.test/SettingsSectionsTestUnit.java), [конфликты клавиатур](../src/agents/src/main/java/ru/voboost/agents/settings/SettingsMutations.test/SettingsKeyboardChoiceTestUnit.java) и [обработку подтверждений](../src/agents/src/main/java/ru/voboost/agents/settings/SettingsMutations.test/SettingsMutationsSavedTestUnit.java). На целевой системе отдельно проверьте смену темы и языка, геометрию, повторное открытие вкладки, отказ записи, перезапуск и исчезновение элементов после удаления. Отрисовка сама по себе не доказывает сохранение.
+
+Для совместной проверки возьмите комплект, в котором английские подписи, метаданные и ресурсы собраны из одной согласованной ревизии. За один прогон оставьте оба перевода включёнными, смените клавиатуру в обоих направлениях, выключите и снова включите секцию. Сверьте дочерние настройки у владельца и во вкладке. Подтверждение записи не доказывает запуск обеих локализаций в штатных процессах.
 
 ## Связанные страницы
 

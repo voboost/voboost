@@ -27,17 +27,17 @@ class TargetOwnerContractTest {
                 new AcceptancePlan.Key("agent/steering-media-session", "android:com.qinggan.keymanager.service"), "com.qinggan.keymanager.service").entrySet()) {
             var owner = TargetOwnerContract.owner(pair.getKey());
             assertEquals(pair.getValue(), owner.packageName());
-            String source = Files.readString(Path.of("..").resolve(owner.source()));
+            String source = Files.readString(Path.of(owner.source()));
             assertTrue(source.contains("HOST_PACKAGE = \"" + owner.packageName() + "\""));
             assertTrue(source.contains("getPackageName()"));
         }
         for (String path : java.util.List.of("mediaappswitcher/SteeringMediaAppSwitcherAgent.java", "mediasession/SteeringMediaSessionAgent.java")) {
-            String source = Files.readString(Path.of("../voboost-agents/src/main/java/ru/voboost/agents/steering").resolve(path));
+            String source = Files.readString(Path.of("src/agents/src/main/java/ru/voboost/agents/steering").resolve(path));
             assertTrue(source.contains("SteeringKeyManagerProfile.require("));
         }
     }
     @Test void outingMappingsRequireExactProcessAndContextPackage() throws Exception {
-        Path directory=Path.of("../voboost-agents/src/main/java/ru/voboost/agents/vehicle/drive/outing");
+        Path directory=Path.of("src/agents/src/main/java/ru/voboost/agents/vehicle/drive/outing");
         String probe=Files.readString(directory.resolve("VehicleDriveOutingRuntimeProbe.java"));
         assertTrue(probe.contains("expectedProcess.equals(observedProcess)"));assertTrue(probe.contains("expectedProcess.equals(observedPackage)"));
         for(String[] row:new String[][]{{"com.qinggan.app.vehicle","VehicleDriveOutingPolicyProfile.java","VehicleDriveOutingPolicyRuntime.java"},{"com.qinggan.app.vehiclesetting","VehicleDriveOutingPolicySettingsProfile.java","VehicleDriveOutingSettingsRuntime.java"}}) {
@@ -47,7 +47,7 @@ class TargetOwnerContractTest {
         }
     }
     @Test void loginMappingRequiresExactProcessAndHostPackage() throws Exception {
-        Path directory=Path.of("../voboost-agents/src/main/java/ru/voboost/agents/login/activationskip");
+        Path directory=Path.of("src/agents/src/main/java/ru/voboost/agents/login/activationskip");
         String policy=Files.readString(directory.resolve("LoginActivationSkipProfilePolicy.java"));String agent=Files.readString(directory.resolve("LoginActivationSkipAgent.java"));
         var key=new AcceptancePlan.Key("agent/login-activation-skip","android:com.qinggan.app.login");
         assertEquals("com.qinggan.app.login",TargetOwnerContract.owner(key).packageName());
@@ -55,7 +55,7 @@ class TargetOwnerContractTest {
         assertTrue(agent.contains("isSupportedProcess(process)"));assertTrue(agent.contains("isSupportedProcess(hostPackage)"));
     }
     @Test void mediaMappingsFollowRuntimeSelectionAndHostGuard() throws Exception {
-        Path directory=Path.of("../voboost-agents/src/main/java/ru/voboost/agents/media/apps");
+        Path directory=Path.of("src/agents/src/main/java/ru/voboost/agents/media/apps");
         String agent=Files.readString(directory.resolve("MediaAppsAgent.java"));
         String base=Files.readString(directory.resolve("MediaAppsRuntimeBase.java"));
         assertTrue(base.contains("expectedHostPackage.equals(actualPackage)"));
@@ -66,8 +66,8 @@ class TargetOwnerContractTest {
         }
     }
     @Test void i18nMappingsFollowAdmissionAndHostPackageGuard() throws Exception {
-        String source=Files.readString(Path.of("../voboost-agents/src/main/java/ru/voboost/agents/i18n/ru/I18nRuAdmission.java"));
-        String agent=Files.readString(Path.of("../voboost-agents/src/main/java/ru/voboost/agents/i18n/ru/I18nRuAgent.java"));
+        String source=Files.readString(Path.of("src/agents/src/main/java/ru/voboost/agents/i18n/ru/I18nRuAdmission.java"));
+        String agent=Files.readString(Path.of("src/agents/src/main/java/ru/voboost/agents/i18n/ru/I18nRuAgent.java"));
         assertTrue(source.contains("targetPackage.equals(actualPackage)"));
         assertTrue(agent.contains("verifyTargetProcess(context.androidContext().getPackageName())"));
         for(String owner:java.util.List.of("com.qinggan.app.setting","com.qinggan.app.launcher","com.qinggan.app.vehiclesetting","com.qinggan.app.settingnewwork","com.qinggan.systemui","com.qinggan.bluetoothphone","com.qinggan.media")) {

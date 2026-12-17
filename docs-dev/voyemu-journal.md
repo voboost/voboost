@@ -1,5 +1,9 @@
 # Voyemu dispatch reservation journal
 
+**English** | [Русский](voyemu-journal.ru.md)
+
+Never resend after an ambiguous outcome. The [restart scenario](../tests/unit/installer-cli/FullRestart.md) checks the journal, not execution on the machine. See [candidate testing](testing.md) for run order.
+
 The host-side journal is an isolated, fail-closed building block. `VoyemuClient.lookupReserved` can construct a read-only lookup after matching the reservation against the exact original request bytes, request ID, derived scope, and the caller-supplied identity label. Mutation dispatch remains blocked. The journal cannot establish machine identity, scope, or their relationship to request bytes; its caller must establish these independently before any future integration.
 
 A trusted local directory must be dedicated to the entire mutation domain. Every cooperating process must use the same directory and lock inode, and permissions must prevent replacement, deletion, symlinks, or external writes. The journal's protection does not cover other directories, hosts, noncooperating processes, or unreliable filesystems. Request bytes may contain sensitive data; restrict directory access.

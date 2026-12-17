@@ -4,12 +4,12 @@
 
 **English** | [Русский](component-button.ru.md)
 
+Use `Button` for one action. For a row of buttons that share a selected value, see [Buttons](component-buttons.md).
+
 ## Architecture
 
 - **[Button.java](../../voboost-components/src/main/java/ru/voboost/components/button/Button.java)** — Java container (LinearLayout): layout, state; delegates canvas rendering and touch to package-private [ButtonPrimitive.java](../../voboost-components/src/main/java/ru/voboost/components/button/ButtonPrimitive.java)
 - **[Button.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/button/Button.compose.kt)** — Kotlin Compose wrapper: lightweight AndroidView integration
-
-Java handles all logic. Kotlin wrapper only bridges to Compose.
 
 ## Usage
 
@@ -32,10 +32,7 @@ parentLayout.addView(button);
 
 ### Kotlin (recommended — DSL)
 
-The receiver-lambda extensions defined in `Section.kt` wrap the Java Builder so Kotlin callers
-never write `.create()`/`.build()`. The lambda runs against `Button.Builder`, so optional
-properties are set as Builder method calls (`description(map)`, `margin(l, t, r, b)`,
-`onClick { }`).
+The `Section.kt` extension calls `create()` and `build()` for you. Its lambda configures `Button.Builder` directly.
 
 ```kotlin
 section.addButton(Theme.FREE_DARK, Language.EN, "Confirm", ButtonStyle.PRIMARY) {
@@ -143,20 +140,11 @@ fun Button(
 )
 ```
 
-Nullable props are controlled values: a non-null value applies it and a later `null` clears or
-resets the corresponding native state on the same `Button` instance. `title = null` and
-`descriptionAbove = null` hide those texts; `description = null` hides the description; `language =
-null` calls `resetLanguage()` (localized text falls back to "en"); when all four padding props are
-`null` the wrapper calls `resetPadding()` so each side falls back to its default (`38px`
-horizontal, `0` vertical) instead of writing zeros. `boldText` is applied unconditionally (`false`
-is the default). `onViewCreated` is an at-most-once creation hook — it is never replayed on
-recomposition.
+On the same view, passing `null` for a label hides it and `language = null` restores the default language (`en`). When all four padding values are `null`, `resetPadding()` restores 38 px on each horizontal side and zero vertically. Specifying even one side sets **all other unspecified sides to zero**. For example, `paddingTop = 10` alone also removes the horizontal padding. `boldText` is applied on each update and defaults to `false`. The listener uses the latest `onClick`. `onViewCreated` runs at most once per new view, not on recomposition.
 
 ## Builder API
 
-Fluent builder for constructing a fully-configured `Button` in one call
-(Button.java:340-480). This is the Java entry point; in Kotlin prefer the
-[DSL extension](#kotlin-recommended--dsl) above, which wraps this Builder.
+In Java, chain the options and finish with `build()`. The [Kotlin DSL](#kotlin-recommended--dsl) wraps the same builder.
 
 Entry point:
 
@@ -178,7 +166,7 @@ Button button = Button.create(context, Theme.FREE_DARK, Language.EN, "Confirm", 
         .build();
 ```
 
-Builder methods (all return `Builder`):
+Configuration methods return the builder. `build()` returns the view.
 
 | Method | Description |
 |--------|-------------|
@@ -231,7 +219,7 @@ All sizes in **pixels** (automotive requirement). Constants in `ButtonDimensions
 |----------|-------|
 | Height | 70px |
 | Corner radius | 35px (pill shape) |
-| Text size | 28px |
+| Text size | 28 px regular; 27 px synthetic bold, drawn 2 px lower |
 | Horizontal padding | 38px |
 
 Width is computed from text + padding (`onMeasure`); there is no minimum width.

@@ -23,18 +23,20 @@ class CandidateRouteTest {
         previous = Files.createFile(root.resolve("previous build.dmg"));
         for (String file : List.of("product.pem", "cargo", "rustc")) Files.createFile(root.resolve(file));
         Files.copy(Path.of("check-candidate"), root.resolve("check-candidate"));
-        Files.createDirectories(root.resolve("build"));
-        Files.writeString(root.resolve("build/candidate-runner.classpath"),
+        Files.createDirectories(root.resolve("tests/build"));
+        Files.writeString(root.resolve("tests/build/candidate-runner.classpath"),
                 location(CandidateRoute.class) + File.pathSeparator + location(JsonObject.class));
         Files.createDirectories(root.resolve("release"));
         Files.writeString(root.resolve("release/beta1-functional-plan.json"), """
                 {"schemaVersion":2,"cases":[{"number":1,"id":"install","required":true,"observable":"Installed"}],
                  "integrationCases":[],"guiCases":[],"agentCases":[]}
                 """);
-        Path gradle = root.resolve("gradlew");
+        Path gradle = root.resolve("tests/gradlew");
+        Files.createDirectories(gradle.getParent());
         Files.writeString(gradle, """
                 #!/usr/bin/env bash
                 set -euo pipefail
+                [[ "$1" == "-p" && "$2" == tests ]] && shift 2
                 task=$1
                 shift
                 printf '%s\\n' "$task" >> calls
@@ -55,13 +57,13 @@ class CandidateRouteTest {
                     prepareCandidateCheck) ;;
                     unitTest|integrationTest)
                         if [[ "$task" == "$FAIL_STAGE" ]]; then exit 91; fi
-                        mkdir -p "build/test-results/$task"
-                        echo '<testsuite tests="1" failures="0" errors="0" skipped="0"/>' > "build/test-results/$task/TEST-route.xml"
+                        mkdir -p "tests/build/test-results/$task"
+                        echo '<testsuite tests="1" failures="0" errors="0" skipped="0"/>' > "tests/build/test-results/$task/TEST-route.xml"
                         if [[ "$task" == unitTest ]]; then
-                            mkdir -p build/reports/unit-components
+                            mkdir -p tests/build/reports/unit-components
                             for suite in unitComponents unitAgents unitApp unitInject unitInjectNative unitInstaller \\
                                     unitInstallerNode unitInstallerRust unitRelease unitProductTools; do
-                                printf '{"runId":"%s","status":"PASS"}\\n' "$run" > "build/reports/unit-components/$suite.json"
+                                printf '{"runId":"%s","status":"PASS"}\\n' "$run" > "tests/build/reports/unit-components/$suite.json"
                             done
                         else
                             echo '{"schemaVersion":2,"agents":[]}' > "$work/candidate-agents.json"

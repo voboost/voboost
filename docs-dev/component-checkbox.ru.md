@@ -4,10 +4,12 @@
 
 [English](component-checkbox.md) | **Русский**
 
+`Checkbox` показывает один независимый выбор. Для нескольких взаимоисключающих вариантов используйте [Radio](component-radio.ru.md). Отрисовка флажка сама по себе не подтверждает запись настройки.
+
 ## Архитектура
 
-- **[Checkbox.java](../../voboost-components/src/main/java/ru/voboost/components/checkbox/Checkbox.java)** — Java-контейнер (LinearLayout): layout, состояние; делегирует рендеринг на canvas, анимации и обработку касаний package-private [CheckboxPrimitive.java](../../voboost-components/src/main/java/ru/voboost/components/checkbox/CheckboxPrimitive.java)
-- **[Checkbox.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/checkbox/Checkbox.compose.kt)** — Kotlin-обёртка для Compose: лёгкая интеграция через AndroidView
+- **[Checkbox.java](../../voboost-components/src/main/java/ru/voboost/components/checkbox/Checkbox.java)** — контейнер `LinearLayout` отвечает за размещение и состояние. Отрисовку на `Canvas`, анимации и касания обрабатывает внутренний класс [CheckboxPrimitive.java](../../voboost-components/src/main/java/ru/voboost/components/checkbox/CheckboxPrimitive.java)
+- **[Checkbox.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/checkbox/Checkbox.compose.kt)** — Kotlin-обёртка для Compose: связь через `AndroidView`
 
 ## Использование
 
@@ -37,7 +39,7 @@ Checkbox(
 
 ### Kotlin (рекомендуется — DSL)
 
-Расширения с receiver-lambda, определённые в `Section.kt`, оборачивают Java Builder, поэтому Kotlin-вызывающему коду не нужно писать `.create()`/`.build()`. Лямбда выполняется на `Checkbox.Builder`, поэтому необязательные свойства задаются как вызовы методов Builder (`label(map)`, `margin(l, t, r, b)`, `onCheckedChange { }`).
+Расширение из `Section.kt` выполняет лямбду на `Checkbox.Builder` и само вызывает `create()` и `build()`.
 
 ```kotlin
 section.addCheckbox(Theme.FREE_DARK, Language.EN, true) {
@@ -47,7 +49,7 @@ section.addCheckbox(Theme.FREE_DARK, Language.EN, true) {
 }
 ```
 
-Публичный Checkbox предоставляет один accessibility-узел переключения с локализованной подписью и текущими значениями checkable, checked и enabled. Приватный примитив отрисовки и дублирующая подпись исключены из обхода. Accessibility click использует существующий путь нажатия на всю строку и его callback; отключённый Checkbox не переключается. Это позволяет независимому UI-наблюдателю читать состояние без изменения layout, отрисовки или касаний.
+Средства доступности видят один переключатель с локализованной подписью и признаками `checkable`, `checked` и `enabled`. Рисующий элемент и копия подписи исключены из обхода. Нажатие через службу доступности обрабатывается так же, как нажатие на строку. Отключённый переключатель не меняет значения. Для независимого чтения состояния не нужно менять разметку, отрисовку или обработку касаний.
 
 ## API
 
@@ -66,7 +68,7 @@ boolean isEnabled()
 
 void setLabel(Map<String, String> label)         // локализованный текст метки
 void setDescription(Map<String, String> desc)    // локализованное описание ниже
-void setLabelBold(boolean bold)                   // жирная метка заголовок-checkbox
+void setLabelBold(boolean bold)                   // полужирный заголовок
 
 void setMargin(int left, int top, int right, int bottom)  // управляется родительским Section
 int getMarginLeft() / getMarginTop() / getMarginRight() / getMarginBottom()
@@ -79,18 +81,18 @@ interface OnCheckedChangeListener {
 }
 ```
 
-Setters и методы Builder для `label`/`description` сохраняют неизменяемые снимки в порядке вставки. Разрешение использует точный язык, затем первое ненулевое сохранённое значение, затем `""`; последующее изменение исходной Map не меняет метку.
+Методы компонента и `Builder` копируют `label` и `description` с сохранением порядка. Если перевода на выбранный язык нет, берётся первое значение, отличное от `null`, либо пустая строка. Последующие изменения исходного словаря не влияют на подпись.
 
 ### Builder API
 
-`Checkbox.create(...)` возвращает `Builder` для текучего (fluent) построения. Это точка входа для Java; в Kotlin предпочтительнее DSL-расширение из раздела [Kotlin (рекомендуется — DSL)](#kotlin-рекомендуется--dsl), которое оборачивает этот Builder.
+`Checkbox.create(...)` возвращает `Builder`. Для Kotlin есть [расширение DSL](#kotlin-рекомендуется--dsl).
 
 ```java
 Checkbox.create(context, theme, language, checked)
-    .label(Map<String, String>)            // необязательная локализованная метка
-    .description(Map<String, String>)      // необязательное локализованное описание
+    .label(labels)                      // словарь подписей
+    .description(descriptions)          // словарь описаний
     .margin(left, top, right, bottom)      // или marginTop/Bottom/Left/Right
-    .onCheckedChange(listener)             // необязательный callback изменения состояния
+    .onCheckedChange(listener)          // обработчик изменения
     .build();
 ```
 
@@ -113,18 +115,18 @@ fun Checkbox(
 )
 ```
 
-Nullable-параметры — управляемые значения: non-null применяет значение, а последующий `null` сбрасывает соответствующее нативное состояние того же экземпляра `Checkbox`. `label`/`description = null` скрывают эти тексты; `language = null` вызывает `resetLanguage()` (текст приводится к языку «en»). `labelBold` применяется безусловно (по умолчанию `false`) и переключает метку в жирный стиль «title-checkbox». `onViewCreated` — одноразовый хук создания, он не вызывается повторно при рекомпозиции.
-
-## Рендеринг
+Чтобы скрыть подпись или описание, передайте `null` в `label` или `description`. При `language = null` метод `resetLanguage()` возвращает язык по умолчанию (`en`). `labelBold` задаёт полужирное начертание заголовка и применяется при каждом обновлении, по умолчанию это `false`. `onViewCreated` вызывается не более одного раза при создании, но не при повторной композиции.
 
 ## Ввод
 
-Вся строка checkbox является нативной областью нажатия и через `performClick()` переключает значение ровно один раз. Отменённый жест, отключённый checkbox или `UP` без отслеженного `DOWN` не меняют значение и не вызывают слушатель. `UP` за пределами строки очищает жест без переключения; программный `performClick()` также очищает отслеживаемый жест строки.
+Нажатие в любом месте строки меняет значение один раз через `performClick()`. При отмене жеста, отключённом флажке, `UP` за границами строки или без предшествующего `DOWN` значение не меняется и обработчик не вызывается. Программный `performClick()` сбрасывает начатый жест.
 
-`CheckboxPrimitive.onDraw` отрисовывает 3 слоя (на основе bitmap, не вектор):
-1. **Фон дорожки** — bitmap из `CheckboxPrimitiveBackground.getBackground(isDark)`, отцентрированный на дорожке 83x42, рисуется с `disabledAlpha` при отключении (цвет OFF встроен в ассет)
-2. **Маска** — сплошной скруглённый прямоугольник, залитый цветом `trackOnEnd`; alpha модулируется прогрессом анимации (`animationProgress`, ограничен 0..1), рисуется только когда progress > 0. Рисуется внутри прямоугольника-вставки 82x40 (вставка 1px), радиус скругления = `MASK_HEIGHT_PX / 2`
-3. **Ручка** — bitmap из `CheckboxPrimitiveKnob.getBitmap(isDark)`, отцентрированный на вычисляемом якоре, чья X-координата интерполируется от `KNOB_PADDING_PX` до `width - padding - diameter - 1` по `animationProgress`; X управляется `OvershootInterpolator` (tension 1.0). Alpha ручки умножается на `disabledAlpha` (и на `testMaskAlpha`, когда зафиксировано для тестов)
+## Отрисовка
+
+`CheckboxPrimitive.onDraw` рисует три слоя:
+1. **Фон дорожки** — изображение из `CheckboxPrimitiveBackground.getBackground(isDark)` по центру дорожки 83 × 42 пикселя. Цвет выключенного состояния уже есть на изображении. При блокировке применяется `disabledAlpha`
+2. **Маска** — прямоугольник 82 × 40 пикселей цвета `trackOnEnd` с радиусом 20 пикселей. Он примыкает к левому краю, а с остальных трёх сторон оставляет по пикселю. Непрозрачность следует за ходом анимации в пределах от 0 до 1 и при блокировке умножается на `disabledAlpha`
+3. **Бегунок** — изображение из `CheckboxPrimitiveKnob.getBitmap(isDark)`. Левая граница расчётного круга смещается от `KNOB_PADDING_PX` до `width - padding - diameter - 1`. Анимация использует `OvershootInterpolator` с коэффициентом 1. Непрозрачность умножается на `disabledAlpha`, а в зафиксированном тестовом кадре ещё и на `testMaskAlpha`
 
 ## Размеры
 
@@ -133,8 +135,8 @@ Nullable-параметры — управляемые значения: non-nul
 | Ширина | 83px (TRACK_WIDTH_PX) |
 | Высота | 42px (TRACK_HEIGHT_PX) |
 | Радиус скругления | 21px |
-| Размер ручки | 34px (светлая) / 40px (тёмная) |
-| Padding ручки | 5px |
+| Бегунок | Расчётный диаметр всегда 34 пикселя. Изображение в светлой теме — 34 × 34, в тёмной — 40 × 40 пикселей |
+| Отступ бегунка | 5 пикселей |
 | Высота маски | 40px (MASK_HEIGHT_PX) |
 | Длительность анимации | 400ms |
 

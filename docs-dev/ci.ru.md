@@ -2,37 +2,43 @@
 
 [English](ci.md) | **Русский**
 
-Component CI проверяет exact source без private keys продукта. Product CI владеет cross-repository composition; source push, CI, решение о публикации, GitHub Release и channel update остаются разными шагами.
+CI использует одну ревизию продукта. Для обычных проверок не нужны ключи выпуска. Сборка не может опубликовать выпуск или изменить канал OTA.
 
-## Обязательные source inputs
+## Обязательные входные данные
 
-Один source definition фиксирует полные commits `voboost-app`, `voboost-agents`, `voboost-inject`, `voboost-installer` и `voboost-logo`. Tagged revision `voboost` предоставляет product schemas, docs, release tooling и сам definition.
+`verify.yml` требует успеха заданий `verify`, `inject`, `installer` и `app`. Только для проверок нужен внешний `voboost-components` закреплённой ревизии. Перед загрузкой нативных подмодулей `native-submodules.ts --init` сверяет адреса и ссылки Git на каждом уровне. Пустыми остаются только `lsparself` и `lsprism` из тестов LSPlant.
 
-Каждый компонент предоставляет non-interactive host check и final release-build entry point. Jobs с ключами получают только проверенные request-bound inputs и protected-main tooling; source pull request не исполняется после допуска secrets.
+Закрепляйте внешние действия полными хешами коммитов и отключайте сохранение учётных данных при получении исходников. Не запускайте код запроса на слияние с секретами выпуска. У продукта единая версия. Компонент не публикует отдельный тег, пакет или событие завершения выпуска. Из пяти файлов процессов прежний `beta1-ci.yml` отклоняет запуск.
 
-## Product DAG
+## Обязательный порядок для beta1
 
-1. Собрать один local ephemeral beta1 set
-2. Выполнить local vehicle-gate над этими exact bytes
-3. Провести verifiable uninstall и записать clean state
-4. Спланировать repository commits относительно проверенных local bytes
-5. Выполнить commit/push source, не называя это product release
-6. Запустить beta1 CI из exact pushed SHAs и trusted local delivery evidence: secretless preparation, protected signing и secretless final verification
-7. Скачать exact CI artifact IDs и проверить hashes
-8. Выполнить clean vehicle-gate над CI bytes, затем verifiable uninstall и clean-state verification
-9. Отдельно решить вопрос публикации; при положительном решении опубликовать те же CI bytes без rebuild/re-sign
+1. Собрать один локальный комплект beta1 с отдельными тестовыми ключами. Не включать закрытые ключи в результат
+2. Проверить этот комплект на автомобиле
+3. Удалить Voboost и подтвердить чистое состояние
+4. Сопоставить подготовленные изменения с проверенными локальными файлами
+5. Зафиксировать и отправить согласованные исходники. Это не выпуск продукта
+6. Запустить `beta1-build.yml` для точного коммита main после допуска локальных доказательств
+7. Скачать файлы CI по точным идентификаторам и сверить хеши
+8. Испытать файлы CI на чистом автомобиле, снова удалить Voboost и подтвердить чистое состояние
+9. Отдельно решить вопрос о публикации. При положительном решении использовать те же файлы CI без пересборки и повторной подписи
 
-Source push запрещён до прохождения шага 3. Stable promotion переиспользует проверенные байты и не пересобирает их. Пропущенный gate остаётся отсутствующим evidence; source push и успешный component CI не означают готовность product publication.
+Это правила допуска, а не автоматическая цепочка. На первом шаге [локальная сборка](build-modified.ru.md) проверяет снимок рабочего дерева (`local-working-tree`) и локальные ключи. Эта проверка не заменяет сборку CI из точного коммита (`exact-source`). До успеха третьего шага и сверки дерева предлагаемого коммита с испытанным снимком отправлять исходники нельзя. При запуске сборки CI локальные квитанции испытания в автомобиле не запрашиваются и не проверяются. Успех сборки не доказывает допуск.
 
 ## Доказательства и публикация
 
-`beta1-evidence-ingest.yml` — trusted producer local и CI-vehicle evidence. Его public root закреплён в reviewed product source. Он проверяет canonical user-machine payload и raw Ed25519 signature, полный sorted artifact inventory, deterministic aggregate, chained receipts и собственную immutable producer identity. CI admission сравнивает exact product/component commit trees со снимками local gates; для CI evidence ingestion заново строит inventory из скачанных final artifacts.
+При ручном запуске `beta1-evidence-ingest.yml` сверяются ветка `main` и совпадение коммитов процесса и продукта. Требуются [ключи проверки публикации](../release/1.0.0-beta1-trust.json) в состоянии `provisioned`. Сейчас состояние — `unprovisioned`. Ключи сборки не заменяют их. До добавления сведений об источнике сверяются хеш, канонические байты и подпись Ed25519. Фиксируются репозиторий, путь к сценарию, коммит и объект Git с его содержимым, ссылка Git, запуск и попытка, задание и имя артефакта.
 
-Каждый workflow, проверяющий generated agent documentation (`beta1-ci.yml`, `verify.yml` и `sign-dev-vithar.yml`), получает `agents` из exact full commit в source definition, делает checkout в isolated path без credentials и проверяет clean HEAD до явной передачи release-mode root/commit. Генератор читает только metadata, paired documentation и OpenSpec; candidate agent code не запускается. Sibling-directory default разрешён только для local development и не может проверять либо создавать release evidence.
+`verify.yml` читает метаданные из `src/agents` на чистом `GITHUB_SHA`. Генератор не запускает код агента. До сборки Android в inject задача `generateNativeRegistry` создаёт реестр release для `VOBOOST_NATIVE_REGISTRY`.
 
-`beta1-ci.yml` собирает exact pushed SHAs. Read-only jobs создают immutable unsigned inputs. Protected jobs исполняют pinned product release tooling и требуют совпадения каждой derived signing identity с source-pinned role-separated trust document. Затем secretless job повторно скачивает final closure и независимо проверяет APK certificate, agent catalog, role-bound native executables, restore authority, product signatures, consumer-embedded roots, manifest и подписанную product/workflow/definition/trust identity.
+Ручной запуск `beta1-build.yml` допускает первую попытку для точного коммита `main` в `voboost/voboost`, а не набор ревизий компонентов. `sources` сверяет дерево и хеш итогового снимка v2. Запуски группируются по коммиту без отмены текущей сборки. Одно задание `closure` проверяет интерфейсы QNX, затем вместе получает ключи Android и четырёх ролей Ed25519 и собирает продукт из исходников. Шаг очистки назначен и на случай ошибки. Здесь нет ни изоляции ролей по разным заданиям, ни подписи исключительно готовых файлов.
 
-После trusted clean-vehicle evidence publication повторно скачивает admitted bytes вне clean checkout и заново вычисляет archive и payload hashes и closed inventory непосредственно перед mutation. Workflow продолжает только совпадающий draft, никогда не перезаписывает несовпадающий asset и последним публикует подписанный channel pointer.
+`verify-final` повторно открывает исходный комплект по идентификатору. Проверяются квитанция, сертификат APK, подписи каталога, программ, восстановления и продукта, встроенные ключи и состав комплекта. Три задания упаковки получают те же проверенные входные файлы по тому же идентификатору без секретов. Для `beta1-final-signed-closure` и `beta1-installer-packages` сохраните два разных итоговых идентификатора, хеши архивов и хеши распакованного содержимого.
+
+На самом сервисе проверьте согласующих, защиту веток и тегов, права токенов, имена секретов, одновременные запуски, изоляцию машин сборки и сети. Локальная проверка сценариев этого не подтверждает.
+
+[Проверка свидетельств](../tools/beta1-evidence.ts) сопоставляет коммит и дерево продукта, объект сценария в Git, хеши описания выпуска и документа доверия, а также четыре поддерева компонентов. В отсортированной описи указаны компонент, имя файла, размер и SHA-256. Каждая успешная квитанция связана с той же описью, номером, неповторяющимся значением, меткой времени и хешем предыдущей квитанции. Время не должно убывать. Локальная цепочка начинается со сборки, затем идут испытание в машине, удаление и подтверждение чистого состояния. Цепочка для файлов CI начинается с испытания в машине, привязана к конкретной попытке сборки и обоим итоговым артефактам. Опись должна совпасть с заново составленной по скачанным файлам.
+
+В [процессе публикации](../.github/workflows/beta1-publication.yml) только `publish-release` получает `contents: write`. Нужны допуск, `confirm_publication` и включённая переменная публикации. Задание `update-channel` разрешается отдельно и лишь проверяет уже опубликованный подписанный указатель. Создать или заменить его это задание не может.
 
 ## Связанные страницы
 
@@ -41,4 +47,4 @@ Source push запрещён до прохождения шага 3. Stable prom
 - [Тестирование](testing.ru.md)
 - [Безопасность](security.ru.md)
 
-Источник действующей лицензии кода — voboost/LICENSE. Прежний license pin сохранён только как исторические metadata; архив не является входом сборки или CI. Лицензирование логотипа рассматривается отдельно.
+Исходники и три SVG установщика используют лицензию продукта. Архив лицензий не требуется.

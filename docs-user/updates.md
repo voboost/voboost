@@ -2,27 +2,36 @@
 
 **English** | [Русский](updates.ru.md)
 
-Voboost is updated as one product. A new release can change the Android app, one or more agents, the native runtime, the installer, documentation, or only release metadata. The version identifies the complete set, not one component.
+Choose **Update** to keep your settings. A clean installation with `--install` erases them. If you updated the vehicle's stock firmware, first read [how to restore Voboost](restore.md).
+
+## Updating from a computer
+
+1. Connect the vehicle, open the installer for the version you want and wait for the check.
+2. Compare the installed version with the installer version. Choose **Update** if available. The installer uses the bundle already on your computer.
+3. Wait for confirmation. Check the version, startup mode and [selected features](usage.md).
+
+The equivalent command is:
+
+```text
+voboost-installer --update
+```
+
+If **Reinstall** is available, it reapplies the bundle without erasing settings. The equivalent command is `voboost-installer --install --force`. Do not omit `--force`: that changes what the command does. If the action is unavailable, check the vehicle's state rather than forcing a retry.
+
+If an update was interrupted, check its status first. On Windows and macOS the installer can resume monitoring an update with the same bundle. On Linux `--install --force` is unavailable while an operation is running or after it fails. Do not substitute a clean installation.
 
 ## Automatic updates
 
-The Android app checks a small signed `channel.json`, then verifies one complete signed `voboost.json`. It downloads only files whose exact identity changed. Agents are separate files and are not embedded in `voboost-app.apk`; changing one agent does not require downloading or reinstalling the APK when the APK bytes are unchanged.
-
-The app only downloads and prepares files. `voboost-daemon` checks the complete set again, decides which agents apply to the vehicle, and performs any root-owned activation.
-
-The app schedules checks through JobScheduler and resumes interrupted downloads. The daemon keeps every signed agent file in the immutable generation; vehicle applicability changes only which files it selects and loads. A later firmware change can therefore select an already installed agent without downloading the same SHA-256 again.
+For automatic updates the app downloads only changed files. Voboost verifies the entire signed bundle before applying it. If only an agent changes, the unchanged app does not need to be reinstalled.
 
 ## Reboot
 
-Agent-only changes can be prepared without reinstalling the Android app. A reboot is required only when changed bytes cannot be activated safely in running processes, for example when a required process has already loaded an old agent generation or the native runtime changed. Voboost waits for confirmation and does not reboot the infotainment system automatically.
+If replacing running components requires an infotainment reboot, wait for the prompt and confirm. When updating from a computer, keep the cable connected until the installer reports the result.
 
 ## Failure and rollback
 
-The previous release remains active until every changed part has been verified. If activation fails, Voboost keeps or restores the previous verified generation and native files. Do not delete files under `/data/voboost` manually; collect [logs](logs.md) and use the installer recovery action that is available for the observed state.
+If the connection drops, reconnect the same vehicle to the same installer. Before retrying, check the operation status and compare the installed version with the one you intended to install.
 
-## Related pages
+An error does not always mean a rollback. Voboost may keep or restore the previous verified bundle. If the update covers both the app and system components and Android has already replaced the app (APK), Voboost tries to finish installing the complete new version instead. Do not delete files manually. If the result is unclear, [download the logs](logs.md).
 
-- [Quick start](quick-start.md)
-- [Restore after a stock firmware update](restore.md)
-- [Logs](logs.md)
-- [Uninstall](uninstall.md)
+[All guides](index.md) · [Uninstall](uninstall.md).

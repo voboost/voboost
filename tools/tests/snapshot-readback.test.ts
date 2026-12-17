@@ -1,20 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
-import { installerDiagnostic } from "../emulator/installer-diagnostics.ts";
-import { nativeReadTransportTimeout } from "../emulator/native-session.ts";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { createRecorder, createUiAdapter, clipInvocation } from "../../release/emulator-gate.ts";
 import { installerFailure } from "./installer-diagnostic-fixture.ts";
-const source = readFileSync(new URL("../../release/emulator-gate.ts", import.meta.url), "utf8");
-function production(name: string, next: string, scope: Record<string, unknown> = {}) {
-  const start = source.indexOf(`export ${name === "snapshotReadback" ? "async " : ""}function ${name}(`);
-  assert.ok(start >= 0, `missing production ${name}`);
-  const end = source.indexOf(next, start);
-  return Function(...Object.keys(scope), stripTypeScriptTypes(source.slice(start, end)).replace(/^export /, "") + `;return ${name};`)(...Object.values(scope));
-}
-const uiWarmupDeadline = production("uiWarmupDeadline", "export function uiTraversalInconsistent", { installerDiagnostic });
-const uiTraversalInconsistent = production("uiTraversalInconsistent", "export async function captureFirstBoot", { installerDiagnostic });
-const snapshotReadback = production("snapshotReadback", "export const installerRootPending", { uiWarmupDeadline, uiTraversalInconsistent });
+import { snapshotReadback, uiTraversalInconsistent, uiWarmupDeadline } from "../../release/emulator-gate.ts";
 // Retained action 147 from the failed launcher132 run; helper ran 32990 ms.
 const failure = {"exitCode": 1, "signal": null, "timedOut": false, "overflow": false, "stdout": "[07:10:09.500 INFO] Connecting to the head unit over USB\n[07:10:09.619 INFO] Connected to the head unit: emulator-5562\n", "stderr": "Emulator acceptance failed: UI capture failed: reason=process-failed exit=Some(72) bytes=0 sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 utf8=valid xml_prefix=false hierarchy_suffix=false; stdout=; stderr=ui-capture stage=helper exit=72 helper_exit=1 xml_type=missing xml_bytes=0\\nui-observation service phase=initial present=true flags=65554 capabilities=15\\nui-observation stage=active-root-before-windows reason=active-root-waiting kind=none syscall=none errno=none windows=0 window-reads=0 nodes=0 pending-ipc=none pending-ipc-ms=0 refresh-calls=0 refresh-ms=0 child-calls=0 child-ms=0\\nui-observation active-root window-id=710 reads=5\\nui-observation service phase=after-set present=true flags=65618 capabilities=15\\nui-observation window id=706 type=-1 layer=3\\nui-observation window id=707 type=-1 layer=2\\nui-observation window id=705 type=-1 layer=1\\nui-observation window id=710 type=1 layer=0\\nui-observation stage=deadline reason=elapsed kind=none syscall=none errno=none windows=4 window-reads=1 nodes=68 pending-ipc=get-child pending-ipc-ms=181 refresh-calls=51 refresh-ms=23087 child-calls=107 child-ms=2121\\nui-capture diagnostic=run.log bytes=834 sha256=c8920b5ddf8cb8ea5e66d948a3193971c84aef7cc2d1698197a5e9faccccc478\\nui-capture diagnostic=native.log bytes=28 sha256=7eac3f15731263e7cb1e1baf9ba133c9f946d0b9fb34c1d0e9871fc95fa20444\\nui-capture native-window pid=21749 start=1791864615.423867615 end=1791864649.310449089 reader_exit=0\\nui-capture timing startup_ms=2030 handshake_ms=1210 run_ms=32990 exit_ms=250 cleanup_ms=4060 total_ms=43950\\n\n"};
 const ok = { exitCode: 0, signal: null, timedOut: false, overflow: false, stdout: "receipt", stderr: "" };
@@ -62,57 +53,52 @@ test("expired guard budget rejects before issuing another snapshot", async () =>
 test("successful response is rejected if the final fence changes", async () => {
   const h = harness([ok], 2); await assert.rejects(h.run(), /foreign boot/); assert.equal(h.stats().calls, 1);
 });
-function adapterHarness(action = "snapshot", capturePhase = false) {
-  const start = source.indexOf("  const uiAdapter: ProcessAdapter = async");
-  const end = source.indexOf("  let ui: InstallerUi;", start);
-  const code = stripTypeScriptTypes(source.slice(start, end));
+function adapterHarness(t: import("node:test").TestContext, action = "snapshot", capturePhase = false) {
+  mkdirSync("build/unit-fixtures", { recursive: true });
+  const output = mkdtempSync(join(realpathSync("build/unit-fixtures"), "readback-"));
+  t.after(() => rmSync(output, { recursive: true }));
+  const file = join(output, "request.json");
+  writeFileSync(file, JSON.stringify({ action }));
   let calls = 0, owners = 0;
-  // Request retention belongs to record(), not uiAdapter; execute its real source block.
-  const retentionStart = source.indexOf('    if (inv.args[0] === "--emulator-check") {', source.indexOf("  const record = async"));
-  const retentionEnd = source.indexOf("    evidence.actions.push(row);", retentionStart);
-  const retainRequest = Function("inv", "row", "regular", "digest", "readFileSync", stripTypeScriptTypes(source.slice(retentionStart, retentionEnd)));
-  const evidence = { actions: [] as any[] };
-  const scope = {
-    native:null,nativeBootReadDeadline:null, evidence, readFileSync: () => JSON.stringify({ action }), digest: () => "hash", frozen: { package: "kit" }, runtime: { pid: 1, port: 2 }, serial: "emulator-5562", language: "ru",
-    performance: { now: () => 0 }, ownership: async () => { owners++; }, probe: async () => "boot",
-    record: async (inv: any) => { calls++; const result = { ...(calls === 1 ? failure : ok), actionId: calls }, row = { id: calls, artifacts: [] }; retainRequest(inv, row, () => {}, () => "request-hash", () => "request-bytes"); evidence.actions.push(row); return result; },
-    snapshotReadback, installerClosedPending: () => false, installerRootPending: () => false, offlineObservation: () => false, uiWarmupDeadline,
-    UiWarmupDeadline: class extends Error {},
-  };
-  const adapter = Function(...Object.keys(scope), `let initialSettingsNavigation=false,currentBoot="boot", snapshotBoot="boot", snapshotReadbackDeadline=null,firstBootCaptureDeadline=${capturePhase ? "180000" : "null"},installerActive=false,installerRebootCapture=false,installerMonitorStopped=false,faultLive=null;` + code + "return uiAdapter;")(...Object.values(scope));
-  return { run: () => adapter({ args: ["--emulator-check", "snapshot.json"], timeoutMs: 240000 }), stats: () => ({ calls, owners, evidence }) };
+  const evidence = { actions: [] as any[], cases: [] };
+  const state: any = { serial: "emulator-5562", language: "ru", runtime: { pid: 1, port: 2 }, currentBoot: "boot", snapshotBoot: "boot",
+    firstBootCaptureDeadline: capturePhase ? 180000 : null, snapshotReadbackDeadline: null, settingsNavigationDeadline: null };
+  const record = createRecorder({ evidence, state, now: () => 0, deferred: false, nativeConfig: null, c: { output },
+    adapter: async () => ++calls === 1 ? failure : ok, persist: () => {} });
+  const adapter = createUiAdapter({ evidence, state, now: () => 0, native: null, monitorLive: () => {}, frozen: { package: "kit" },
+    ownership: async () => { owners++; }, probe: async () => "boot", record });
+  return { file, run: () => adapter({ executable: "installer", args: ["--emulator-check", file], timeoutMs: 240000 }), stats: () => ({ calls, owners, evidence }) };
 }
-test("production UI adapter retains failed request artifacts and retries only ordinary snapshots", async () => {
-  const h = adapterHarness(); assert.equal((await h.run()).exitCode, 0);
+test("production UI adapter retains failed request artifacts and retries only ordinary snapshots", async t => {
+  const h = adapterHarness(t); assert.equal((await h.run()).exitCode, 0);
   assert.equal(h.stats().calls, 2);
   assert.equal(h.stats().evidence.actions[0].artifacts[0].kind, "request");
   assert.equal(h.stats().evidence.actions[1].artifacts[0].kind, "request");
-  assert.deepEqual(h.stats().evidence.actions.map(row => row.artifacts[0]), Array(2).fill({path:"snapshot.json",sha256:"request-hash",kind:"request"}));
+  const hash = createHash("sha256").update(readFileSync(h.file)).digest("hex");
+  assert.deepEqual(h.stats().evidence.actions.map(row => row.artifacts[0]), Array(2).fill({path:h.file,sha256:hash,kind:"request"}));
+  assert.equal(readFileSync(h.stats().evidence.actions[0].artifacts[2].path, "utf8"), failure.stderr);
   assert.equal(h.stats().owners, 2);
-  const mutation = adapterHarness("tap"); assert.equal((await mutation.run()).exitCode, 1); assert.equal(mutation.stats().calls, 1);
+  const mutation = adapterHarness(t, "tap"); assert.equal((await mutation.run()).exitCode, 1); assert.equal(mutation.stats().calls, 1);
 });
-test("production first-boot UI adapter delegates its deadline without a nested retry", async () => {
-  const h = adapterHarness("snapshot", true); await assert.rejects(h.run(), /first-boot Accessibility/); assert.equal(h.stats().calls, 1);
+test("production first-boot UI adapter delegates its deadline without a nested retry", async t => {
+  const h = adapterHarness(t, "snapshot", true); await assert.rejects(h.run(), /first-boot Accessibility/); assert.equal(h.stats().calls, 1);
 });
 
 function initialProbeHarness(fail = false) {
-  const start = source.indexOf("  const uiAdapter: ProcessAdapter = async");
-  const end = source.indexOf("  let ui: InstallerUi;", start);
-  const code = stripTypeScriptTypes(source.slice(start, end));
-  const clipStart = source.indexOf("    if (firstBootCaptureDeadline !== null) {");
-  const clipEnd = source.indexOf("    const id = evidence.actions.length + 1;", clipStart);
-  const clip = Function("nativeReadTransportTimeout", "firstBootCaptureDeadline", "snapshotReadbackDeadline", "performance", "Unavailable", "inv", "settingsNavigationDeadline = null", stripTypeScriptTypes(source.slice(clipStart, clipEnd)) + "return inv;").bind(null, nativeReadTransportTimeout);
-  let deadline: () => number | null = () => null, calls = 0, probes = 0, owners = 0;
+  let calls = 0, probes = 0, owners = 0;
   const initial: any[] = [], evidence = { actions: [] as any[] };
-  const scope = {
-    native:null,nativeBootReadDeadline:null, evidence, readFileSync: () => JSON.stringify({ action: "snapshot" }), digest: () => "hash", frozen: { package: "kit" }, runtime: { pid: 1, port: 2 }, serial: "emulator-5562", language: "ru", performance: { now: () => 0 },
-    ownership: async () => { owners++; }, probe: async () => { probes++; initial.push({ deadline: deadline(), clipped: clip(null, deadline(), { now: () => 0 }, Error, { timeoutMs: 600000 }).timeoutMs }); if (fail) throw new Error("initial probe failure"); return "boot"; },
-    record: async () => { calls++; const result = { ...ok, actionId: calls }; evidence.actions.push({ id: calls, artifacts: [] }); return result; },
-    snapshotReadback, installerClosedPending: () => false, installerRootPending: () => false, offlineObservation: () => false, uiWarmupDeadline, UiWarmupDeadline: class extends Error {},
-  };
-  const instance = Function(...Object.keys(scope), 'let initialSettingsNavigation=false,currentBoot="boot",snapshotBoot="boot",snapshotReadbackDeadline=null,firstBootCaptureDeadline=null,installerActive=false,installerRebootCapture=false,installerMonitorStopped=false,faultLive=null;' + code + "return {adapter:uiAdapter,deadline:()=>snapshotReadbackDeadline};")(...Object.values(scope));
-  deadline = instance.deadline;
-  return { run: () => instance.adapter({ args: ["--emulator-check", "snapshot.json"], timeoutMs: 240000 }), stats: () => ({ deadline: deadline(), calls, probes, owners, initial }) };
+  const state: any = { serial: "emulator-5562", firstBootCaptureDeadline: null, snapshotReadbackDeadline: null, settingsNavigationDeadline: null };
+  const adapter = createUiAdapter({ evidence, state, now: () => 0, native: null, monitorLive: () => {}, frozen: { package: "kit" },
+    readRequest: () => JSON.stringify({ action: "snapshot" }), ownership: async () => { owners++; },
+    probe: async () => {
+      probes++;
+      initial.push({ deadline: state.snapshotReadbackDeadline, clipped: clipInvocation({executable:"installer",args:[],timeoutMs:600000}, state, () => 0).timeoutMs });
+      if (fail) throw new Error("initial probe failure");
+      return "boot";
+    },
+    record: async () => { calls++; evidence.actions.push({ id: calls, artifacts: [] }); return { ...ok, actionId: calls }; },
+  });
+  return { run: () => adapter({ executable: "installer", args: ["--emulator-check", "snapshot.json"], timeoutMs: 240000 }), stats: () => ({ deadline: state.snapshotReadbackDeadline, calls, probes, owners, initial }) };
 }
 test("production initial snapshot probe shares the phase and is not repeated before the first read", async () => {
   const h = initialProbeHarness(); assert.equal((await h.run()).exitCode, 0);

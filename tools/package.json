@@ -1,0 +1,30 @@
+{
+    "name": "voboost-development-tools",
+    "private": true,
+    "type": "module",
+    "packageManager": "npm@11.6.2",
+    "engines": {
+        "node": "24.13.0"
+    },
+    "scripts": {
+        "check": "cd .. && node tools/check-target-docs.ts && node tools/test-tools.ts \"tools/**/*.test.ts\"",
+        "release:build-closure": "cd .. && node tools/release/build-closure.ts",
+        "release:build-closure:check": "cd .. && node --test \"tools/release/*.test.ts\"",
+        "emulator:forensic-watch": "cd .. && node tools/emulator/forensic-watcher.ts",
+        "emulator:forensic-watch:check": "cd .. && node --test \"tools/emulator/*.test.ts\"",
+        "docs:check": "cd .. && node tools/check-target-docs.ts && node --test tools/tests/docs-target-structure.test.ts",
+        "docs:format": "cd .. && node tools/format-russian-docs.ts docs-user docs-dev README.ru.md",
+        "target:docs:user:check": "cd .. && node tools/check-target-docs.ts user",
+        "target:docs:dev:check": "cd .. && node tools/check-target-docs.ts developer",
+        "target:docs:check": "cd .. && node tools/check-target-docs.ts && node --test tools/tests/docs-target-structure.test.ts",
+        "audit": "npm audit --audit-level=high --omit=optional",
+        "emulator:report": "cd .. && node tools/emulator/gate-report.ts"
+    },
+    "devDependencies": {
+        "ajv": "8.20.0"
+    },
+    "dependencies": {
+        "smol-toml": "1.9.1"
+    },
+    "license": "MIT"
+}

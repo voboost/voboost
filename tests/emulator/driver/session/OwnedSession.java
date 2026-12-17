@@ -70,6 +70,9 @@ public final class OwnedSession implements AutoCloseable {
             throw new IOException("prepared machine profile differs");
         if (withCluster && (!manifest.has("qnx") || !manifest.get("qnx").isJsonObject()))
             throw new IOException("prepared machine has no QNX runtime");
+        if (manifest.has("unpublished_assets"))
+            throw new IOException("BLOCKED: ASSET_UNPUBLISHED: rebuild the prepared machine after publication");
+        client.checkMachine(canonicalMachine);
         OwnedSession owned = new OwnedSession(client, profile, canonicalMachine, work);
         try {
             JsonObject info = owned.read(client.info(id()), "info");
@@ -666,7 +669,8 @@ public final class OwnedSession implements AutoCloseable {
             ready = read(client.androidReady(id(), profile, session, 60000), "ready-" + attempt);
             JsonObject observed = object(ready, "last_observation");
             if (!session.id().equals(text(observed, "session_id"))) throw new IOException("foreign readiness observation");
-            if (truth(observed, "stopped")) throw new IOException("owned session stopped before readiness");
+            if (!new com.google.gson.JsonPrimitive(false).equals(observed.get("stopped")))
+                throw new IOException("owned session not live before readiness");
             if (!"android.ready".equals(text(ready, "predicate"))) throw new IOException("readiness predicate differs");
             if (truth(ready, "ready")) break;
             var android = object(object(observed, "deliveries"), "android");
@@ -733,11 +737,21 @@ public final class OwnedSession implements AutoCloseable {
         for (int attempt = 0; attempt < 3; ++attempt) {
             JsonObject result = read(client.qnxDelivery(id(), profile, session, 60000), "qnx-ready-" + attempt);
             JsonObject observed = object(result, "last_observation");
-            if (!session.id().equals(text(observed, "session_id")) || truth(observed, "stopped")
+            if (!session.id().equals(text(observed, "session_id"))
+                    || !new com.google.gson.JsonPrimitive(false).equals(observed.get("stopped"))
                     || !"qnx.delivery".equals(text(result, "predicate"))) {
                 throw new IOException("QNX readiness observation differs from the owned session");
             }
-            if (truth(result, "ready")) return;
+            if (truth(result, "ready")) {
+                var vehicle = object(object(object(observed, "deliveries"), "qnx"), "vehicle");
+                var sequence = vehicle == null ? null : vehicle.get("source_sequence");
+                if (!"guest_acknowledged".equals(text(vehicle, "status")) || sequence == null
+                        || !sequence.isJsonPrimitive() || !sequence.getAsJsonPrimitive().isNumber()
+                        || !sequence.getAsString().matches("[1-9][0-9]{0,19}")
+                        || new java.math.BigInteger(sequence.getAsString()).bitLength() > 64)
+                    throw new IOException("QNX delivery lacks acknowledgement of the requested revision");
+                return;
+            }
         }
         throw new IOException("QNX guest delivery readiness deadline expired");
     }

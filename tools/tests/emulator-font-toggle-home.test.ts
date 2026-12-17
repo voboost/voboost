@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {launcherToggleReturnedHome, settingsRestartReturnedDefaultTab, recoverToggleHome, type ToggleRestartProof} from "../../release/emulator-gate.ts";
 import {parseUi} from "../emulator/installer-ui.ts";
-const xml=readFileSync(new URL("../../testdata/emulator/cycle124-case18-home.xml",import.meta.url),"utf8"), home=parseUi(xml);
+const xml=readFileSync(new URL("./fixtures/emulator/cycle124-case18-home.xml",import.meta.url),"utf8"), home=parseUi(xml);
 const settings="com.qinggan.app.setting", launcher="com.qinggan.app.launcher", id="font-cyrillic";
 const resident=(revision:string, selected:boolean)=>({schemaVersion:1,releaseIdentity:"1.0.0-beta1",manifestSha256:"a".repeat(64),generationId:"b".repeat(64),catalogSha256:"c".repeat(64),startupMode:"interface",state:"ready",killed:false,panic:false,injections:[{id:"settings",process:settings,state:"active",documentGeneration:revision},...(selected?[{id,process:settings,state:"active"},{id,process:launcher,state:"active"}]:[])]});
 const proof=():ToggleRestartProof=>({mode:"restart",targets:[settings,launcher],beforeBoot:"boot",afterBoot:"boot",beforePids:{[settings]:"12",[launcher]:"13"},afterPids:{[settings]:"14",[launcher]:"15"},beforeResident:resident("1",true),currentResident:resident("2",false)});

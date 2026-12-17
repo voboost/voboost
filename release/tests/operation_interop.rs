@@ -1,8 +1,8 @@
 //! Exercise the descriptor emitted by privileged programs against the desktop lifecycle consumer.
-#[path = "../../../voboost-installer/src-tauri/src/operation_lifecycle.rs"]
+#[path = "../../src/installer/src-tauri/src/operation_lifecycle.rs"]
 #[allow(dead_code)]
 mod consumer;
-#[path = "../../../voboost-inject/contract/operation.rs"]
+#[path = "../../src/inject/contract/operation.rs"]
 #[allow(dead_code)]
 mod producer;
 

@@ -22,7 +22,7 @@ The installer works offline with its embedded release. For a damaged download, o
 
 ## Connection problems
 
-`No device found` requires checking USB, debugging mode, and `adb devices`. For `unauthorized`, approve the prompt on the device; for `offline`, reconnect transport and wait for canonical state. With multiple devices, select the exact serial: the installer must not guess.
+`No device found` requires checking USB, debugging mode, and, if a separate ADB is installed, `adb devices`. For `unauthorized`, approve the prompt on the device; for `offline`, reconnect transport and wait for canonical state. With multiple devices, select the exact serial using `--device`: the installer must not guess.
 
 ## Installation errors
 
@@ -30,11 +30,11 @@ The installer works offline with its embedded release. For a damaged download, o
 
 ## After installation
 
-If the application does not appear, check terminal verification and the installed package rather than only the launcher. A crash after launch requires logcat and the exact installed APK identity; do not attribute it to the installer without evidence.
+The [app](application.md) has no launcher icon. Check `--status`, the final operation result and installed package `ru.voboost`. If the Voboost tab is missing after boot, check [startup mode](../docs-user/usage.md). For a process crash correlate logcat with the exact APK version and signer before attributing the cause.
 
 ## Getting help
 
-Include the installer version, computer operating system and architecture, release identity, safe log, canonical error code, `adb devices` output without unnecessary personal data, and the failing step. Do not send tokens, private keys, cookies, license acceptances, or private research materials.
+Include the installer version, computer operating system and architecture, release identity, safe log, canonical error code, available `adb devices` output without unnecessary personal data, and the failing step. Do not send tokens, private keys, cookies, pairing material, or private research materials.
 
 ## Frequently asked questions
 

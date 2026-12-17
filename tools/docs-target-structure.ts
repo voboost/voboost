@@ -1,5 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { checkComponents, componentsRoot } from "./check-components.ts";
+import { referencePaths } from "./unit-references.ts";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -20,18 +22,20 @@ function markdownLinks(document: string): string[] {
         .map((match) => match[1]);
 }
 
-function localTarget(file: string, link: string): string | undefined {
+function localTarget(file: string, link: string, paths?: Set<string>): string | undefined {
     if (link.startsWith("#") || /^[a-z][a-z\d+.-]*:/i.test(link) || link.startsWith("//")) {
         return undefined;
     }
     const decoded = decodeURIComponent(link.split(/[?#]/, 1)[0]);
     if (decoded === "") return undefined;
-    let target = resolve(dirname(file), decoded);
-    const configuredAgents = process.env.VOBOOST_AGENTS_ROOT;
-    const canonicalAgents = resolve(root, "../voboost-agents");
-    if (configuredAgents !== undefined && (target === canonicalAgents || target.startsWith(`${canonicalAgents}/`))) {
-        target = join(resolve(configuredAgents), target.slice(canonicalAgents.length));
+    const target = resolve(dirname(file), decoded);
+    const [parent, sibling, ...rest] = relative(root, target).split(sep);
+    if (parent === ".." && sibling === "voboost-components") {
+        if (!paths) return join(componentsRoot, ...rest);
+        if (!paths.has(rest.join("/"))) throw new Error(`missing pinned component link: ${link}`);
+        return undefined;
     }
+    if (parent === ".." && sibling?.startsWith("voboost-")) throw new Error(`obsolete external link: ${link}`);
     if (existsSync(target)) return target;
     return extname(target) === "" ? join(target, "index.md") : target;
 }
@@ -40,7 +44,9 @@ function pair(file: string): string {
     return file.endsWith(".ru.md") ? file.replace(/\.ru\.md$/, ".md") : file.replace(/\.md$/, ".ru.md");
 }
 
-export function validateTargetDocs(kind?: keyof typeof roots): string[] {
+export function validateTargetDocs(kind?: keyof typeof roots, unit = false): string[] {
+    if (!unit) checkComponents();
+    const paths = unit ? referencePaths() : undefined;
     const errors: string[] = [];
     const selected = kind === undefined ? Object.entries(roots) : [[kind, roots[kind]]];
     for (const [name, directory] of selected) {
@@ -68,7 +74,7 @@ export function validateTargetDocs(kind?: keyof typeof roots): string[] {
                 if (document.includes(forbidden)) errors.push(`${file}: target docs retain legacy architecture identifier ${forbidden}`);
             }
             for (const link of markdownLinks(document)) {
-                const target = localTarget(file, link);
+                const target = localTarget(file, link, paths);
                 if (target !== undefined && !existsSync(target)) {
                     errors.push(`${file}: missing relative link target ${link}`);
                 }

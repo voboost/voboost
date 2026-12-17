@@ -18,12 +18,14 @@ import {launcherCaptureContinuity} from "../tools/emulator/launcher-capture.ts";
 import {launcherAppsBeginningPng} from "../tools/emulator/launcher-page-indicator.ts";
 import { readyBeforeDisable } from "../tools/emulator/agent-disable-readiness.ts";
 import { admitStopModes, CLASSES, InventoryUnavailable, targetInventory, removedTargets, reenabledTargets, type Observation as DisableObservation } from "../tools/emulator/agent-disable.ts";
+import { PRODUCT, productRoot } from "../tools/release/product-source.ts";
 import { snapshotRepository } from "../tools/release/build-closure.ts";
 import { launcherLifetime } from "../tools/emulator/launcher-lifetime.ts";
 import { launcherFirstPublished } from "../tools/emulator/launcher-first-published.ts";
 import { launcherCache, launcherThemePublication, launcherSharedColorCache, joinCacheWitness, CacheEvidenceUnavailable, type CacheWitness } from "../tools/emulator/launcher-cache.ts";
 import { observedLauncherOrder } from "../tools/emulator/launcher-order.ts";
 import { macDeviceResourceInventory, macResourceOverlaySourceIdentity } from "../tools/emulator/mac-resource-overlay.ts";
+import { installAcceptanceAction, installAcceptanceArmed, installAcceptanceReceipt, rejectFailedInstall, settleFirstInstallAcceptance, settleInstallChild, type InstallAcceptance } from "../tools/emulator/install-acceptance.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
@@ -52,7 +54,7 @@ import { preparationReceipts, preparationProof } from "../tools/emulator/install
 import { installerDiagnostic, installerRebootProgress } from "../tools/emulator/installer-diagnostics.ts";
 import { runtimeLogger } from "../tools/emulator/runtime-log.ts";
 import { settingsCopy, panelCopy, type SettingsCopy } from "../tools/emulator/settings-copy.ts";
-import { agentHostGates, AGENT_HOST_ARGS, assertLocalHostCatalog } from "../tools/emulator/host-gates.ts";
+import { admitSourceReceipt, agentHostGates, AGENT_HOST_ARGS, assertLocalHostCatalog } from "../tools/emulator/host-gates.ts";
 import { actionCoverage, consumeVisualReview, updateReviewedCases, visualChecks, type ReviewAuthority } from "../tools/emulator/visual-review.ts";
 import { faultEffects, withFaultWindow, type FaultKind, type FaultReceipt, type FaultRequest } from "../tools/emulator/fault-window.ts";
 import { stockProvenance } from "../tools/emulator/launcher-stock.ts";
@@ -192,7 +194,7 @@ export async function awaitDrawerOn(ui: Pick<InstallerUi,"snapshot"|"tap">, read
   throw new Error("drawer ON effect deadline expired: "+JSON.stringify({raw:lastRaw,selected:lastSelected,focusedOwners:lastOwners,confirmed,closed,closeRequested}));
 }
 
-/** Reacquire one semantic drawer switch after a proven non-dispatched missing window. */
+/** Reacquire one semantic drawer switch only to prove correlation; a second tap stays forbidden. */
 export async function tapDrawerSwitch(ui: Pick<InstallerUi,"tap">, initial: UiNode, reacquire:()=>Promise<UiNode>, deadline:number, now=()=>performance.now()):Promise<void> {
   const owner="com.qinggan.app.launcher", resource=owner+":id/force_ev_switcher";
   const valid=(n:UiNode)=>n.packageName===owner && n.resource===resource && n.enabled && n.visibleToUser===true && n.windowRef?.type===3 && n.windowRef.rootPackage===owner && n.windowRef.rootStatus==="available";
@@ -201,10 +203,11 @@ export async function tapDrawerSwitch(ui: Pick<InstallerUi,"tap">, initial: UiNo
   catch(error) {
     const w=initial.windowRef!;
     if(!missingInputWindow(error,{id:w.id,type:w.type,layer:w.layer,bounds:{x:w.bounds[0],y:w.bounds[1],width:w.bounds[2]-w.bounds[0],height:w.bounds[3]-w.bounds[1]}}) || now()>=deadline) throw error;
+    // The switch is non-idempotent: even a correlated proven non-dispatch never earns a replayed tap.
     const fresh=await reacquire();
-    if(now()>=deadline || fresh===initial || !valid(fresh) || fresh.className!==initial.className || fresh.selected!==initial.selected) throw new Error("drawer semantic switch changed during reacquisition; input not replayed");
-    // New observation creates a new fenced request. A second rejection is terminal.
-    await ui.tap(fresh);
+    if(now()>=deadline) throw error;
+    if(fresh===initial || !valid(fresh) || fresh.className!==initial.className || fresh.selected!==initial.selected) throw new Error("drawer semantic switch changed during reacquisition; input not replayed");
+    throw new Error("drawer switch missing-window non-dispatch is terminal; second tap forbidden");
   }
 }
 
@@ -647,50 +650,8 @@ export async function confirmOemDialog(ui: Pick<InstallerUi, "tap">, vehicle: Ve
 export function selectedSettingsTab(nodes: UiNode[]): boolean {
   try { return settingsTab(nodes).checked; } catch { return false; }
 }
-export type InstallAcceptance = { schemaVersion: 1; transactionId: string; manifestSha256: string; attemptToken: string };
-export function installAcceptanceArmed(text: string, manifestSha256: string): InstallAcceptance | null {
-  const lines = text.split(/\r?\n/).filter(line => line.startsWith("install-acceptance-armed "));
-  if (!lines.length) return null;
-  if (lines.length !== 1) throw new Error("install acceptance armed identity duplicated");
-  const row = JSON.parse(lines[0].slice("install-acceptance-armed ".length));
-  exactKeys(row, ["schemaVersion", "transactionId", "manifestSha256", "attemptToken"], "install acceptance armed");
-  if (row.schemaVersion !== 1 || row.transactionId !== manifestSha256 || row.manifestSha256 !== manifestSha256 || ![row.transactionId, row.manifestSha256, row.attemptToken].every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)))
-    throw new Error("install acceptance armed identity differs");
-  return row;
-}
-type InstallAcceptanceRequest = InstallAcceptance & { bootId: string; rebootCount: 1; decision: "status" | "accept" | "reject" };
-export function installAcceptanceAction(request: InstallAcceptanceRequest) {
-  return { action: "install-acceptance" as const, transactionId: request.transactionId,
-    manifestSha256: request.manifestSha256, attemptToken: request.attemptToken,
-    bootId: request.bootId, rebootCount: request.rebootCount, decision: request.decision };
-}
-export function installAcceptanceReceipt(body: unknown, request: InstallAcceptance & { bootId: string; rebootCount: 1; decision: "status" | "accept" | "reject" }) {
-  if (typeof body !== "string") throw new Error("install acceptance receipt body missing");
-  const row = JSON.parse(body);
-  exactKeys(row, [...Object.keys(request), "state", "expiresMonotonicMs"], "install acceptance receipt");
-  if (Object.entries(request).some(([key, value]) => row[key] !== value) || !["waiting", "accepted", "rejected"].includes(row.state) || typeof row.expiresMonotonicMs !== "string" || !/^[1-9][0-9]*$/.test(row.expiresMonotonicMs) || BigInt(row.expiresMonotonicMs) > 18446744073709551615n)
-    throw new Error("install acceptance receipt identity differs");
-  return row;
-}
-export async function rejectFailedInstall(
-  armed: InstallAcceptance,
-  before: string,
-  observe: () => Promise<{ boot: string; bootCompleted: boolean; rebootCount: number | null }>,
-  call: (request: ReturnType<typeof installAcceptanceAction>) => Promise<{ body?: unknown }>,
-): Promise<void> {
-  // A failed UI observation never authorizes acceptance. Acquire a separate,
-  // current boot identity only to terminate the exact pending transaction.
-  const current = await observe();
-  if (!uuid(current.boot) || current.boot === before || current.rebootCount !== 1)
-    throw new Error("failed install rejection lacks current intermediate boot");
-  const status = { ...armed, bootId: current.boot, rebootCount: 1 as const, decision: "status" as const };
-  const waiting = installAcceptanceReceipt((await call(installAcceptanceAction(status))).body, status);
-  if (waiting.state !== "waiting") throw new Error("failed install rejection is not waiting");
-  const request = { ...status, decision: "reject" as const };
-  const rejected = installAcceptanceReceipt((await call(installAcceptanceAction(request))).body, request);
-  if (rejected.state !== "rejected" || rejected.expiresMonotonicMs !== waiting.expiresMonotonicMs)
-    throw new Error("failed install rejection receipt differs");
-}
+export type { InstallAcceptance } from "../tools/emulator/install-acceptance.ts";
+export { installAcceptanceArmed, installAcceptanceAction, installAcceptanceReceipt, rejectFailedInstall };
 
 const STABLE = [
   "settings",
@@ -702,7 +663,7 @@ const STABLE = [
   "vehicle-drive-pedestrian-warning",
 ];
 type Language = "en" | "ru" | "zh";
-class Unavailable extends Error {}
+export class Unavailable extends Error {}
 /** CAN/root state belongs to SystemService; the FEV UI target only records intent. */
 export function vehicleRootTarget(injections: any[], catalog: any[], vehicle: Vehicle): any {
   const process = "com.qinggan.systemservice";
@@ -914,7 +875,7 @@ function inventory(root: string): unknown[] {
   visit(root);
   return rows;
 }
-function packageInventory(c: GateConfig): string {
+export function packageInventory(c: GateConfig): string {
   return digest(
     JSON.stringify(inventory(join(c.package, "Voboost Installer.app"))) +
       readlinkSync(join(c.package, "voboost-installer")),
@@ -970,7 +931,7 @@ if (c.reviewedKeyboardMaps !== undefined) regular(c.reviewedKeyboardMaps);
   )
     throw new Error("package root differs");
   regular(realpathSync(link));
-  if (c.fixture !== null && (basename(c.fixture) !== "voboost-launcher-fixture.apk" || realpathSync(c.fixture) !== realpathSync(join(c.workspaceRoot, "voboost", plan.fixture.apk))))
+  if (c.fixture !== null && (basename(c.fixture) !== "voboost-launcher-fixture.apk" || realpathSync(c.fixture) !== realpathSync(join(c.workspaceRoot, basename(PRODUCT), plan.fixture.apk))))
     throw new Error("fixture must be the root-built first-party test APK");
   if (!isAbsolute(c.output) || existsSync(c.output) || basename(c.output).length > 100)
     throw new Error("output must be new absolute path");
@@ -980,7 +941,7 @@ if (c.reviewedKeyboardMaps !== undefined) regular(c.reviewedKeyboardMaps);
       throw new Error("output overlaps inputs");
   if (
     output.startsWith(realpathSync(c.workspaceRoot) + sep) &&
-    !output.startsWith(join(realpathSync(c.workspaceRoot), "voboost/build") + sep) &&
+    !output.startsWith(join(realpathSync(c.workspaceRoot), basename(PRODUCT), "build") + sep) &&
     !output.startsWith(join(realpathSync(c.workspaceRoot), "plans") + sep)
   )
     throw new Error("output inside source");
@@ -2080,6 +2041,33 @@ export async function runFullSemanticGate(c: GateConfig, adapter: ProcessAdapter
       permit.sourceReceiptSha256 !== digest(readFileSync(join(dirname(c.closure), c.localArtifact ? "local-build-evidence.json" : "receipt.json")))) throw new Error("full27 destructive admission differs");
   return executeGate(c, adapter, undefined, undefined, true, undefined, undefined, true);
 }
+/** Scrolls the focused native Display theme list until both theme titles and their cards are visible. */
+export async function seekLauncherThemeList(ui: { snapshot: () => Promise<UiNodes>; call: (request: any) => Promise<any>; gestureAuthority: (node: UiNode) => unknown }, nodes: UiNodes): Promise<UiNodes> {
+  const seen=new Set<string>();
+  for(let attempt=0;attempt<20;attempt++) {
+    const lists=nodes.filter(n=>n.packageName===SETTINGS&&n.resource===SETTINGS+":id/recyclerview_theme_pic"&&n.enabled&&n.windowRef?.type===1&&n.windowRef.inputFocused&&n.windowRef.rootPackage===SETTINGS);
+    if(lists.length!==1) throw new Unavailable("native Display theme list absent or ambiguous");
+    const list=lists[0];
+    const titles=nodes.filter(n=>n.packageName===SETTINGS&&n.resource===SETTINGS+":id/tv_title"&&["Classic","Speedy Dash"].includes(n.text)&&n.enabled&&n.windowRef===list.windowRef);
+    const visible=(n:UiNode)=>n.visibleToUser===true&&n.bounds[2]>n.bounds[0]&&n.bounds[3]>n.bounds[1];
+    const ready=titles.length===2&&titles.every(title=>{
+      const card=nodes[title.parent!];
+      return visible(title)&&card&&card.resource===SETTINGS+":id/rl_root"&&card.enabled&&card.clickable&&card.windowRef===list.windowRef&&visible(card);
+    });
+    if(ready) break;
+    const scroll=uniqueNode(nodes,n=>n.packageName===SETTINGS&&n.resource===SETTINGS+":id/display_scroll"&&n.scrollable&&n.visibleToUser&&focusedApplication(n));
+    const [l,t,r,b]=scroll.bounds, anchor=titles.find(n=>!visible(n))??list, raw=anchor.rawBounds??anchor.bounds;
+    const up=raw[1]>=b,down=raw[3]<=t;
+    if((!up&&!down)||list.windowRef!==scroll.windowRef) throw new Unavailable("theme list hidden without usable scroll direction");
+    const signature=JSON.stringify([raw,scroll.bounds]);
+    if(seen.has(signature)||attempt===19) throw new Unavailable("native theme list bounded seek stalled");
+    seen.add(signature);
+    const distance=up?raw[1]-b:t-raw[3],height=b-t,step=Math.floor(height*(distance<height*.5?.18:.4)),x=Math.floor(l+Math.min(16,(r-l)*.01)),mid=Math.floor((t+b)/2);
+    await ui.call({action:"swipe",x1:x,x2:x,y1:Math.floor(mid+(up?step/2:-step/2)),y2:Math.floor(mid+(up?-step/2:step/2)),milliseconds:400,...ui.gestureAuthority(scroll)});
+    nodes=await ui.snapshot();
+  }
+  return nodes;
+}
 export async function runGate(c: GateConfig, adapter: ProcessAdapter, review?: ReviewAuthority): Promise<any> {
   return executeGate(c, adapter, review);
 }
@@ -2088,8 +2076,1742 @@ export async function runRegression(c: GateConfig, adapter: ProcessAdapter, scen
   if (scenario !== "vehicle" && scenario !== "settings-radio" && scenario !== "launcher" && !installedSemanticRequired(scenario)) throw new Error("unknown fixed regression scenario");
   return executeGate(c, adapter, undefined, scenario, deferred, options.vehiclePart, options.settingsPart);
 }
+type DispatchState = {
+  startup: string;
+  ui: InstallerUi; monitorResult: Error | null;
+  caseNumber: number; serial: string; runtime: VoyemuIdentity | null; language: Language;
+  currentBoot: string | null; snapshotBoot: string | null; nativeInputTree: any;
+  faultLive: (() => void) | null; initialSettingsNavigation: boolean; installerActive: boolean;
+  installerRebootCapture: boolean; installerMonitorStopped: boolean;
+  firstBootCaptureDeadline: number | null; snapshotReadbackDeadline: number | null;
+  settingsNavigationDeadline: number | null; bootBudgetPhase: "readiness" | "capture";
+  nativeBootReadDeadline: number | null;
+  keyboardCaptureScope: {directory:string;rect:{x:number;y:number;width:number;height:number}} | null;
+};
+type Deadlines = Pick<DispatchState, "firstBootCaptureDeadline" | "snapshotReadbackDeadline" | "settingsNavigationDeadline" | "bootBudgetPhase">;
+const monotonicNow = () => performance.now();
+
+// NativeSession authenticates the invocation by object identity, including after clipping.
+export function clipInvocation(inv: Invocation, state: Deadlines, now = monotonicNow) {
+  if (state.firstBootCaptureDeadline !== null) {
+    const remaining = state.firstBootCaptureDeadline - now();
+    if (remaining <= 0) throw new Unavailable(`boot ${state.bootBudgetPhase} budget exhausted`);
+    inv.timeoutMs = nativeReadTransportTimeout(inv, remaining);
+  }
+  if (state.snapshotReadbackDeadline !== null) {
+    const remaining = state.snapshotReadbackDeadline - now();
+    if (remaining <= 0) throw new Unavailable("snapshot readback budget exhausted");
+    inv.timeoutMs = nativeReadTransportTimeout(inv, remaining);
+  }
+  if (state.settingsNavigationDeadline !== null) {
+    const remaining = state.settingsNavigationDeadline - now();
+    if (remaining <= 0) throw new Unavailable("Settings navigation deadline expired");
+    inv.timeoutMs = nativeReadTransportTimeout(inv, remaining);
+  }
+  return inv;
+}
+
+export function createRecorder({ adapter, evidence, c, nativeConfig, deferred, regression, state, persist, now = monotonicNow }: {
+  adapter: ProcessAdapter; evidence: any; c: Pick<GateConfig, "output">;
+  nativeConfig: ReturnType<typeof nativeSessionFromConfig> | null; deferred: boolean; regression?: RegressionScenario;
+  state: Deadlines & Pick<DispatchState, "caseNumber" | "serial" | "keyboardCaptureScope">;
+  persist: () => void; now?: () => number;
+}) {
+  const record = async (inv: Invocation) => {
+    if (deferred && ((inv.args[0] === "--emulator-check" && JSON.parse(readFileSync(inv.args[1],"utf8")).action === "screenshot"))) throw new Error("image dispatch prohibited in deferred mode");
+    clipInvocation(inv, state, now);
+    const id = evidence.actions.length + 1;
+    const stamp = process.hrtime.bigint().toString();
+    const row: any = {
+      id,
+      caseNumber: state.caseNumber,
+      startedMonotonicNs: stamp,
+      finishedMonotonicNs: stamp,
+      executable: inv.executable,
+      args: inv.args,
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      overflow: false,
+      artifacts: [],
+    };
+    if (nativeConfig && inv.executable === nativeConfig.executable && inv.args[0] === "test") {
+      const file=inv.args[4]; regular(file);
+      const bytes=readFileSync(file), request=JSON.parse(bytes.toString("utf8"));
+      if (deferred && request.op === "session.screenshot" && !keyboardDiagnosticRequest(request,state.keyboardCaptureScope)) throw new Error("native image dispatch prohibited in deferred mode");
+      row.nativeOperation=request.op;
+      const retained=join(c.output,"native-request-"+id+".json");
+      const redacted={...request,session:{id:request.session.id}};
+      const publicBytes=Buffer.from(JSON.stringify(redacted)+"\n");
+      writeFileSync(retained,publicBytes,{flag:"wx",mode:0o600});
+      row.nativeRequest=retained;
+      row.artifacts.push({path:retained,sha256:digest(publicBytes),kind:"request"});
+    }
+    if (inv.args[0] === "--emulator-check") {
+      regular(inv.args[1]);
+      row.artifacts.push({ path: inv.args[1], sha256: digest(readFileSync(inv.args[1])), kind: "request" });
+    }
+    evidence.actions.push(row);
+    evidence.cases.find((x: Case) => x.number === state.caseNumber)?.actions.push(id);
+    let r: ProcessResult;
+    try {
+      if (regression) assertRegressionInvocation(inv, regression);
+      r = await adapter(inv);
+    } catch (e) {
+      r = { exitCode: null, stdout: "", stderr: String(e) };
+    }
+    if (Buffer.byteLength(r.stdout) + Buffer.byteLength(r.stderr) > MAX_CAPTURE) {
+      r = {
+        ...r,
+        overflow: true,
+        stdout: r.stdout.slice(-MAX_CAPTURE / 2),
+        stderr: r.stderr.slice(-MAX_CAPTURE / 2),
+      };
+    }
+    if (retainTimedOutDeviceOperation(inv, r) && !evidence.activeOperation) {
+      evidence.activeOperation = {
+        actionId: id,
+        processId: r.processId ?? null,
+        serial: state.serial,
+        status: "observation-timeout-not-released",
+      };
+    }
+    row.finishedMonotonicNs = process.hrtime.bigint().toString();
+    Object.assign(row, {
+      exitCode: r.exitCode,
+      signal: r.signal ?? null,
+      timedOut: r.timedOut === true,
+      overflow: r.overflow === true || r.retained?.overflow === true,
+    });
+    for (const stream of ["stdout", "stderr"] as const) {
+      const file = join(c.output, `action-${id}-${stream}.txt`);
+      writeFileSync(file, r[stream], { mode: 0o600 });
+      row.artifacts.push({ path: file, sha256: digest(r[stream]), kind: stream });
+    }
+    persist();
+    return { ...r, actionId: id };
+  };
+  return record;
+}
+
+type DispatchIO = {
+  evidence: any; state: DispatchState; ownership: () => Promise<void>;
+  record: ReturnType<typeof createRecorder>;
+};
+export function createProbe({ ownership, c, record, state, evidence }: DispatchIO & { c: Pick<GateConfig, "output" | "package"> }) {
+  const probe = async (ownershipCheckedForThisAction = false) => {
+    if (!ownershipCheckedForThisAction) await ownership();
+    const file = join(c.output, `probe-${evidence.actions.length + 1}.json`);
+    writeFileSync(file, JSON.stringify({ action: "boot-observation" }) + "\n", { flag: "wx", mode: 0o600 });
+    const r = await record({
+      ...driverInvocation(join(c.package, "voboost-installer"), file, state.serial, { timeoutMs: 90000 }),
+    });
+    if (installerRootPending(r, state.installerActive, "boot-observation")) {
+      await ownership();
+      throw new ObservationPending("active installer root observation is not ready");
+    }
+    if (offlineObservation(r)) throw new ObservationPending("closed Inspect transport temporarily offline");
+    resultOk(r);
+    const b = jsonReceipt(r.stdout);
+    exactKeys(b, ["schemaVersion", "serial", "body"], "probe receipt");
+    if (b.schemaVersion !== 1 || b.serial !== state.serial || typeof b.body !== "string")
+      throw new Error("probe identity differs");
+    const { boot } = parseBootObservation(b.body);
+    return boot;
+  };
+  return probe;
+}
+
+export function createUiAdapter({ evidence, state, ownership, record, probe, frozen, native, monitorLive, now = monotonicNow,
+  readRequest = (path: string) => readFileSync(path, "utf8") }: DispatchIO & {
+  probe: ReturnType<typeof createProbe>; frozen: { package: string }; native: NativeSession | null;
+  monitorLive: () => void; now?: () => number; readRequest?: (path: string) => string;
+}) {
+  const uiAdapter: ProcessAdapter = async (inv) => {
+    const request = JSON.parse(readRequest(inv.args[1]));
+    if (evidence.activeOperation && !["inspect", "boot-observation", "resident-status", "snapshot", "screenshot"].includes(request.action))
+      throw new Error("active transaction lease retained; UI mutation/capture forbidden");
+    const normalSnapshot = request.action === "snapshot" && state.firstBootCaptureDeadline === null;
+    if (normalSnapshot) state.snapshotReadbackDeadline = now() + 180000;
+    try {
+      // Both observation requests already capture a boot; a second read can consume its window.
+      if (state.initialSettingsNavigation) {
+        if (request.action !== "open-settings" || state.currentBoot !== null || state.installerActive || evidence.activeOperation || state.faultLive)
+          throw new Error("initial Settings navigation requires no host writer and no prior boot observation");
+        await ownership();
+      } else if (!["inspect", "boot-observation", "resident-status"].includes(request.action)) state.currentBoot = await probe(true);
+      if (
+        ["tap", "swipe", "drag", "gesture", "text", "tbox-burst"].includes(request.action) &&
+        state.snapshotBoot !== state.currentBoot
+      )
+        throw new Error("fresh UI observation belongs to another boot");
+      if (state.installerActive && request.action === "boot-observation") await ownership();
+      if (["tap", "swipe", "drag", "gesture", "text", "key", "reboot", "tbox-burst"].includes(request.action)) state.faultLive?.();
+      const invoke = async (remainingMs: number) => {
+        const result = await record({ ...inv, timeoutMs: Math.min(inv.timeoutMs, remainingMs) });
+        const action = evidence.actions.find((a: any) => a.id === result.actionId);
+        action.context = { kit: frozen.package, runtime: state.runtime, serial: state.serial, bootId: state.currentBoot, locale: state.language };
+        return result;
+      };
+      const snapshotOwnerBoot = state.currentBoot;
+      const guardSnapshot = async (first: boolean) => {
+        // InstallerUi already checked ownership; reuse the initial bounded probe.
+        if (first) return;
+        await ownership();
+        const boot = await probe(true);
+        if (boot !== snapshotOwnerBoot) throw new Error("snapshot readback crossed a boot");
+      };
+      // First-boot capture already owns a guarded two-attempt phase; never nest retries.
+      const r = normalSnapshot
+        ? await snapshotReadback(request.action, invoke, guardSnapshot, state.serial, () => now(), state.snapshotReadbackDeadline!)
+        : await invoke(inv.timeoutMs);
+      const row = evidence.actions.find((a: any) => a.id === r.actionId);
+      if (installerClosedPending(r, request.action, state.serial, state.installerActive && state.installerRebootCapture && !state.installerMonitorStopped, state.firstBootCaptureDeadline, now())) {
+        await ownership();
+        monitorLive();
+        throw new ObservationPending("authorized installer reboot transport closed; failed action retained");
+      }
+      if (installerClosedPending(r, request.action, state.serial, !!native && state.nativeBootReadDeadline !== null, state.nativeBootReadDeadline, now())) {
+        await ownership();
+        throw new ObservationPending("authorized native reboot transport closed; failed action retained");
+      }
+      if (installerRootPending(r, state.installerActive, request.action)) {
+        await ownership();
+        throw new ObservationPending("active installer root observation is not ready");
+      }
+      if (["inspect", "boot-observation"].includes(request.action) && offlineObservation(r)) throw new ObservationPending("closed Inspect transport temporarily offline");
+      if (["inspect", "boot-observation", "resident-status"].includes(request.action) && r.exitCode === 0 && !r.timedOut && !r.signal && !r.overflow) {
+        const receipt = jsonReceipt(r.stdout);
+        exactKeys(receipt, ["schemaVersion", "serial", "body"], "Inspect receipt");
+        if (receipt.schemaVersion !== 1 || receipt.serial !== state.serial || typeof receipt.body !== "string") throw new Error("Inspect identity differs");
+        const observedBoot = /^bootId=(.*)$/m.exec(receipt.body)?.[1];
+        if (!uuid(observedBoot)) throw new Error("Inspect boot identity differs");
+        if (request.action === "boot-observation") parseBootObservation(receipt.body);
+        if (request.action === "resident-status") parseResidentStatus(receipt.body);
+        state.currentBoot = observedBoot;
+      }
+      row.context = { kit: frozen.package, runtime: state.runtime, serial: state.serial, bootId: state.currentBoot, locale: state.language };
+      if (request.action === "snapshot" && r.exitCode === 0) state.snapshotBoot = state.currentBoot;
+      if (state.firstBootCaptureDeadline !== null && request.action === "snapshot" && uiWarmupDeadline(r, state.serial)) throw new UiWarmupDeadline("first-boot Accessibility metadata traversal deadline; failed action retained");
+      return r;
+    } finally { if (normalSnapshot) state.snapshotReadbackDeadline = null; }
+  };
+  return uiAdapter;
+}
+
+export function nativePrimaryReader({ state, native, ownership, probe, frozen, c, evidence, persist,
+  initialObservation, bootTransitions, now = monotonicNow }: {
+  state: DispatchState; native: Pick<NativeSession, "primaryMultimediaUi">; ownership: () => Promise<void>;
+  probe: ReturnType<typeof createProbe>; frozen: { package: string }; c: Pick<GateConfig, "voyemuProfile">;
+  evidence: any; persist: () => void; initialObservation: InitialObservation; bootTransitions: BootTransition; now?: () => number;
+}) {
+  return async () => {
+    // Keep independent root/Enforcing boot inspection; the tree is UI evidence only.
+    // ownedPrimaryObservation always invokes sameEpoch before the multimedia UI read.
+    // Reuse only expected identity; sameEpoch still performs a fresh root/Enforcing probe.
+    const ownerBoot = state.currentBoot ?? await probe(true);
+    state.currentBoot = ownerBoot;
+    const deadline = Math.min(now() + 15000, state.firstBootCaptureDeadline ?? Infinity, state.settingsNavigationDeadline ?? Infinity);
+    const sameEpoch = async () => {
+      await ownership();
+      if (await probe(true) !== ownerBoot) throw new Error("native primary observation condition crossed a boot");
+    };
+    const nodes = await ownedPrimaryObservation(async remainingMs => {
+        let result: any;
+        const actionCount = evidence.actions.length;
+        let completed = false;
+        try { result = await native.primaryMultimediaUi(remainingMs); completed = true; }
+        finally {
+          // A guard can reject before record() creates an action. Preserve that
+          // original failure instead of correlating an unrelated preceding read.
+          if (completed || evidence.actions.length !== actionCount) {
+            const action = evidence.actions.at(-1);
+            if (evidence.actions.length !== actionCount + 1 || action?.nativeOperation !== "session.ui") throw new Error("native tree action correlation differs");
+            action.context = { kit: frozen.package, runtime: state.runtime, serial: state.serial, bootId: ownerBoot, locale: state.language };
+            persist(); // Failed native reads remain failed actions with their raw JSON.
+          }
+        }
+        const nodes = nativeTree(result, { sessionId: state.runtime!.sessionId, pid: state.runtime!.pid, bootId: ownerBoot, profile: c.voyemuProfile });
+        state.nativeInputTree = result;
+        return nodes;
+    }, sameEpoch, { sessionId: state.runtime!.sessionId, pid: state.runtime!.pid, bootId: ownerBoot, profile: c.voyemuProfile },
+      initialObservation, bootTransitions, deadline, () => now(), state.firstBootCaptureDeadline ?? undefined);
+    state.snapshotBoot = ownerBoot;
+    return nodes;
+  };
+}
+
+export async function checkUninstallDialog({ evidence, copy, panel, tapText, ui, screenshot, cli, manifest, state }: any) {
+  const first = evidence.actions.length;
+  if (!copy) throw new Unavailable("source-bound uninstall copy unavailable");
+  const captions = copy.languages[state.language].uninstall;
+  await panel(true);
+  await tapText(captions.buttonText);
+  const nodes = await ui.snapshot(), texts = new Set(nodes.filter((node) => node.packageName === SETTINGS && focusedApplication(node)).map((node) => node.text));
+  for (const text of [captions.description, captions.confirmLabel, captions.cancelLabel])
+    if (!texts.has(text)) throw new Error("source-bound uninstall dialog caption missing");
+  await screenshot(`${state.language}-uninstall-dialog`);
+  await tapText(captions.cancelLabel);
+  const status = await cli(["--status"]); resultOk(status);
+  if (jsonReceipt(status.stdout).installedVersion !== manifest.releaseIdentity) throw new Error("cancelled uninstall changed installed version");
+  await panel(true);
+  return evidence.actions.slice(first).flatMap((action: any) => action.artifacts.map((artifact: any) => artifact.path));
+}
+
+export async function languageDialogLoop(io: any) {
+  const { observations, setLanguage, localeEndpoints, subcheck } = io;
+  await subcheck("language-loop-copy-dialog-cancel", async () => {
+    for (const l of ["en", "zh", "ru", "zh", "en"] as Language[]) {
+      const baseline = await observations();
+      await setLanguage(l);
+      await checkUninstallDialog(io);
+      localeEndpoints.push({ baseline, current: await observations(), language: l });
+    }
+    return localeEndpoints.flatMap(({ baseline, current }) => [baseline.archive, current.archive]);
+  });
+}
+
+export function createBootCheck({ evidence, state, bootTiming, native, c, bootObservation, nativeBootObservation,
+  ownership, persist, monitorLive, record, machine, bootTransitions, nativeConfig, frozen, deferred, screenshot,
+  now = monotonicNow, pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)) }: BootIO) {
+  const bootCheck = async (kind: string, before: string | null, exactAfter?: string) => {
+    const row: Boot = {
+      id: `boot-${evidence.boots.length + 1}`,
+      caseNumber: state.caseNumber,
+      kind,
+      status: "unavailable",
+      reason: "capture pending",
+      before,
+      after: null,
+      verifiedBoot: null,
+      actions: [],
+      screenshot: null,
+    };
+    evidence.boots.push(row);
+    bootTiming("boot-check-start", { kind, before });
+    const first = evidence.actions.length;
+    // Readiness includes the existing bounded Voyemu verify contract, not UI capture.
+    state.bootBudgetPhase = "readiness";
+    const readinessDeadline = now() + (native ? 600000 : voyemuInvocation(c, "verify").timeoutMs);
+    state.firstBootCaptureDeadline = readinessDeadline;
+    state.installerRebootCapture = /^installer-[0-9]+$/.test(kind);
+    try {
+      const pre = /^installer-[0-9]+$/.test(kind)
+        ? await installerBootObservation(Number(kind.slice(10)), before, bootObservation, () => pause(1000), (observed) => {
+          // Retain a real incomplete boot identity; its missing verification remains unavailable.
+          row.after = observed.boot;
+          row.observation = { actionId: observed.actionId, finishedMonotonicNs: observed.finishedMonotonicNs, rebootCount: observed.rebootCount };
+          persist();
+        })
+        : await (native ? nativeBootReady(() => nativeBootObservation(readinessDeadline), before, exactAfter, ownership, () => pause(100), readinessDeadline, now) : bootObservation());
+      row.after = pre.boot;
+      row.observation = { actionId: pre.actionId, finishedMonotonicNs: pre.finishedMonotonicNs, rebootCount: pre.rebootCount };
+      if (!pre.bootCompleted) throw new Unavailable("guest boot completion was not observed");
+      if (/^installer-[0-9]+$/.test(kind) && pre.rebootCount !== Number(kind.slice(10)))
+        throw new Unavailable("installer durable phase does not identify this intermediate boot");
+      if (!before || pre.boot === before || (exactAfter && pre.boot !== exactAfter))
+        throw new Unavailable("new boot was not independently captured");
+      let post = pre;
+      for (let attempt = 1; ; attempt++) {
+        if (now() >= readinessDeadline) throw new Unavailable("boot verification readiness deadline expired");
+        if (/^installer-[0-9]+$/.test(kind) || kind === "cache-recovery") monitorLive();
+        await ownership();
+        const fence = await (native ? nativeBootObservation(readinessDeadline) : bootObservation());
+        if (fence.boot !== pre.boot || !fence.bootCompleted || (/^installer-[0-9]+$/.test(kind) && fence.rebootCount !== pre.rebootCount))
+          throw new Unavailable("verify crossed an installer/guest reboot boundary");
+        bootTiming("verify-start", { kind, bootId: pre.boot, attempt });
+        if (native) {
+          await native.waitAndroid();
+          const action=evidence.actions.at(-1); action.nativeOperation="session.wait";
+          post=await nativeBootObservation(readinessDeadline);
+          if(post.boot!==pre.boot || !post.bootCompleted || (/^installer-[0-9]+$/.test(kind) && post.rebootCount!==pre.rebootCount)) throw new Unavailable("native readiness crossed guest boot");
+          bootTiming("native-readiness-complete",{kind,bootId:pre.boot,attempt});
+          break;
+        }
+        const r = await record(voyemuInvocation(c, "verify"));
+        // Do not mask a timed-out verify with the next exhausted-deadline probe.
+        if (r.timedOut) throw new Unavailable("boot verification readiness process timed out");
+        post = await bootObservation();
+        if (post.boot !== pre.boot || !post.bootCompleted || (/^installer-[0-9]+$/.test(kind) && post.rebootCount !== pre.rebootCount))
+          throw new Unavailable("verify crossed an installer/guest reboot boundary");
+        try {
+          verifyVoyemu(r, c.voyemuProfile, machine.checks);
+          bootTiming("verify-complete", { kind, bootId: pre.boot, attempt });
+          break;
+        } catch (error) {
+          if (!secondScreenStarting(r, c.voyemuProfile, machine.checks)) throw error;
+          bootTiming("verify-second-screen-starting", { kind, bootId: pre.boot, attempt });
+        }
+      }
+      row.verifiedBoot = post.boot;
+      // Only this closed completed reboot path arms recovery; ordinary probe() never does.
+      if (native) {
+        await ownership();
+        bootTransitions.arm(before!, { sessionId: state.runtime!.sessionId, pid: state.runtime!.pid, bootId: post.boot, profile: c.voyemuProfile });
+      }
+      // Capture owns its own finite budget only after verified same-boot readiness.
+      state.bootBudgetPhase = "capture";
+      const captureDeadline = now() + 180000;
+      state.firstBootCaptureDeadline = captureDeadline;
+      bootTiming("ui-capture-budget-start", { kind, bootId: post.boot, budgetMs: 180000 });
+      if (!/^installer-[0-9]+$/.test(kind) && kind !== "cache-recovery") {
+        await state.ui.call({ action: "key", key: "home" });
+        await state.ui.call({ action: "open-settings" });
+      }
+      const guard = async () => {
+        if (/^installer-[0-9]+$/.test(kind) || kind === "cache-recovery") monitorLive();
+        await ownership();
+        const captured = await bootObservation();
+        if (captured.boot !== post.boot || !captured.bootCompleted || (/^installer-[0-9]+$/.test(kind) && captured.rebootCount !== pre.rebootCount))
+          throw new Unavailable("UI capture crossed a reboot");
+      };
+      const capture = async (attempt: number) => {
+        if (/^installer-[0-9]+$/.test(kind) || kind === "cache-recovery") monitorLive();
+        bootTiming("ui-capture-start", { kind, bootId: post.boot, attempt });
+        try {
+          const home = async () => {
+            const value = await native!.call("session.status");
+            primaryHome(value, nativeConfig!.session, state.runtime!, post.boot);
+            const action = evidence.actions.findLast((a:any) => a.nativeOperation === "session.status");
+            action.context = { kit:frozen.package, runtime: state.runtime, serial: state.serial, bootId:post.boot, locale:state.language };
+            persist();
+            return action.id as number;
+          };
+          const nativeHome = bootPrimaryHomeProof(native !== null, kind, deferred);
+          const beforeHome = nativeHome ? await home() : null;
+          row.screenshot = await screenshot(attempt === 1 ? row.id : `${row.id}-retry-${attempt}`);
+          if (nativeHome) {
+            const captureAction = evidence.actions.findLast((a:any) => a.nativeOperation === "session.screenshot");
+            primaryHomeCaptureBoot(nativeCaptureAction(evidence, captureAction), post.boot);
+            row.homeProof = { before: beforeHome!, capture: captureAction.id, after: await home() };
+          } else {
+            const nodes = await state.ui.snapshot();
+            if (kind === "installer-1" && nodes.some(node => node.windowRef?.type === 1 && (node.windowRef.active || node.windowRef.inputFocused) && node.windowRef.rootPackage !== "com.qinggan.app.launcher"))
+              throw new Error("first-boot UI foreground owner differs");
+          }
+        } finally {
+          bootTiming("ui-capture-complete", { kind, bootId: post.boot, attempt });
+        }
+      };
+      if (kind === "installer-1") {
+        state.firstBootCaptureDeadline = captureDeadline;
+        try {
+          await captureFirstBoot(capture, guard, () => now() < captureDeadline - 45000);
+        } finally { state.firstBootCaptureDeadline = null; }
+      } else { await capture(1); await guard(); }
+      if (deferred) { row.semanticStatus = "passed"; row.status = "unavailable"; row.reason = "Readiness, Enforcing, boot identity and fresh UI hierarchy passed; image capture deferred"; }
+      else { row.status = "passed"; row.reason = native ? "new boot, owned native session readiness, Enforcing and fresh UI capture" : "new boot, exact prepared inventory, Enforcing and fresh UI capture"; }
+    } catch (e) {
+      row.reason = String(e);
+      row.status =
+        e instanceof Unavailable ||
+        /owns the selected device transaction|offline|closed/i.test(String(e)) ||
+        (/^installer-[0-9]+$/.test(kind) && String(e).endsWith("differs: boot"))
+          ? "unavailable"
+          : "failed";
+      if (row.status === "failed") state.monitorResult = e as Error;
+    } finally {
+      state.installerRebootCapture = false;
+      state.firstBootCaptureDeadline = null;
+      row.actions = evidence.actions.slice(first).map((a: any) => a.id);
+      bootTiming("boot-check-complete", { kind, bootId: row.after, status: row.status, reason: row.reason });
+      persist();
+    }
+    return row;
+  };
+  return bootCheck;
+}
+
+type BootRead = { boot: string; bootCompleted: boolean; rebootCount: number | null; actionId: number; finishedMonotonicNs: string };
+type BootIO = DispatchIO & {
+  bootTiming: (event: string, details: Record<string, unknown>) => void;
+  native: Pick<NativeSession, "call" | "waitAndroid"> | null; c: GateConfig;
+  bootObservation: () => Promise<BootRead>; nativeBootObservation: (deadline: number) => Promise<BootRead>;
+  persist: () => void; monitorLive: () => void; machine: { checks: any[] }; bootTransitions: Pick<BootTransition, "arm">;
+  nativeConfig: ReturnType<typeof nativeSessionFromConfig> | null; frozen: { package: string }; deferred: boolean;
+  screenshot: (name: string) => Promise<string | null>; now?: () => number; pause?: (ms: number) => Promise<void>;
+};
+
+type Proof = (id: string, status: Verdict, reason: string, artifacts?: string[]) => void;
+export function caseSubcheck(fullSemantic: boolean, current: () => number, proof: Proof) {
+  const subcheck = async (id: string, check: () => Promise<string[] | void>) => {
+    if (fullSemantic && fullVisualOnly(current(), id)) { proof(id, "unavailable", "Image-only acceptance deferred by explicit no-images mode"); return; }
+    try { proof(id, "passed", "independent observations passed", (await check()) ?? []); }
+    catch (error) {
+      proof(id, error instanceof Unavailable ? "unavailable" : "failed", String(error));
+      if (!(error instanceof Unavailable)) throw error;
+    }
+  };
+  return subcheck;
+}
+
+export async function finishInstall({ bootCheck, before, fullSemantic, bootObservation, evidence, state, seen,
+  cli, manifest, ownership, c, now = monotonicNow }: {
+  bootCheck: ReturnType<typeof createBootCheck>; before: string; fullSemantic: boolean;
+  bootObservation: () => Promise<BootRead>; evidence: any; state: Pick<DispatchState, "serial" | "caseNumber" | "ui" | "startup">;
+  seen: Set<number>; cli: (args: string[]) => Promise<ProcessResult>; manifest: { releaseIdentity: string };
+  ownership: () => Promise<void>; c: Pick<GateConfig, "closure">; now?: () => number;
+}) {
+  const final = await bootCheck("installer-terminal", before);
+  if (final.status !== "passed" && !(fullSemantic && semanticBoot(final))) throw new Error(final.reason);
+  const completed = await bootObservation();
+  if (completed.rebootCount === null || completed.rebootCount < 1 || completed.rebootCount > 16) {
+    evidence.boots.push({
+      id: `boot-${evidence.boots.length + 1}`,
+      caseNumber: state.caseNumber,
+      kind: "installer-boot-count-unavailable",
+      status: "unavailable",
+      reason: "current durable install document does not expose bounded reboot count",
+      before,
+      after: completed.boot,
+      verifiedBoot: null,
+      actions: [],
+      screenshot: null,
+    });
+  } else
+    for (let n = 1; n <= completed.rebootCount; n++)
+      if (!seen.has(n)) {
+        evidence.boots.push({
+          id: `boot-${evidence.boots.length + 1}`,
+          caseNumber: state.caseNumber,
+          kind: `installer-${n}`,
+          status: "unavailable",
+          reason:
+            "durable reboot count identifies this boundary, but progress window was not independently captured",
+          before: null,
+          after: null,
+          verifiedBoot: null,
+          actions: [],
+          screenshot: null,
+        });
+      }
+  const readStatus = async () => {
+    const result = await cli(["--status"]);
+    resultOk(result);
+    const status = jsonReceipt(result.stdout);
+    if (status.deviceSerial !== state.serial || status.installedVersion !== manifest.releaseIdentity || status.contentRelation !== "same") throw new Error("installed status differs");
+    return status;
+  };
+  const initial = await readStatus();
+  if (initial.health === "healthy") return;
+  if (initial.health !== "degraded" || initial.diagnostic !== "resident status: status.json contains an unhealthy selected injection" || initial.daemonStatus !== "running" || initial.startupMode !== state.startup || !/^[a-f0-9]{64}$/.test(initial.activeGeneration)) throw new Error("installed status differs");
+  const deadline = now() + 10000;
+  for (let attempt = 0; attempt < 20 && now() < deadline; attempt++) {
+    await ownership();
+    const receipt = await state.ui.call({ action: "resident-status" });
+    const observed = parseResidentStatus(receipt.body);
+    await ownership();
+    if (now() >= deadline) throw new Error("post-install readiness exhausted");
+    if (observed.boot !== completed.boot || !observed.bootCompleted) throw new Error("post-install readiness boot differs");
+    const residentDocument = observed.body.split("\nresident-status:\n/data/voboost/status.json\n")[1];
+    if (!residentDocument || !/^[^\r\n]+\n\n$/.test(residentDocument)) throw new Error("post-install resident status document envelope differs");
+    const resident = inspectionResident(observed.body);
+    residentStatusShape(resident);
+    if (resident.schemaVersion !== 1 || resident.releaseIdentity !== manifest.releaseIdentity || resident.manifestSha256 !== digest(readFileSync(join(c.closure, "voboost.json"))) || resident.generationId !== initial.activeGeneration || resident.catalogSha256 !== digest(readFileSync(join(c.closure, "agents.json"))) || resident.startupMode !== state.startup || resident.state !== "ready" || resident.killed !== false || resident.panic !== false || !Array.isArray(resident.injections) || !resident.injections.length) throw new Error("post-install resident authority differs");
+    if (!Array.isArray(resident.executors) || resident.executors.length !== 1 || resident.executors.some((row: any) => !row || row.id !== "ui-qinggan" || JSON.stringify(row.processes) !== JSON.stringify([SETTINGS]) || JSON.stringify(row.surfaces) !== JSON.stringify(["settings"]) || Object.keys(row).sort().join(",") !== "id,processes,surfaces")) throw new Error("post-install executors malformed");
+    let pending = false;
+    const identities = new Set<string>();
+    for (const row of resident.injections) {
+      if (!STABLE.includes(row.id) || !/^[A-Za-z][A-Za-z0-9_.:-]{0,254}$/.test(row.process)) throw new Error("post-install injection malformed");
+      const identity = `${row.id}:${row.process}`;
+      if (identities.has(identity)) throw new Error("post-install injection duplicated");
+      identities.add(identity);
+      if (row.state === "active" && row.reason === "ready" || row.state === "waiting" && row.reason === "target-waiting" || row.state === "skipped-coexist" && row.reason === "foreign-footprint") continue;
+      if (row.state === "waiting" && ["owned-worker-waiting", "native-init-pending"].includes(row.reason)) { pending = true; continue; }
+      throw new Error("post-install injection hard fault");
+    }
+    if (pending) continue;
+    const final = await readStatus();
+    const confirmed = await bootObservation();
+    if (confirmed.boot !== completed.boot || !confirmed.bootCompleted) throw new Error("post-install readiness boot differs");
+    if (now() >= deadline) throw new Error("post-install readiness exhausted");
+    if (final.health !== "healthy" || final.activeGeneration !== initial.activeGeneration || final.startupMode !== state.startup || final.daemonStatus !== "running") throw new Error("installed status differs after readiness");
+    return;
+  }
+  throw new Error("post-install readiness exhausted");
+}
+
+export function fixedOrder(regression?: RegressionScenario, vehiclePart?: RegressionOptions["vehiclePart"], settingsPart?: RegressionOptions["settingsPart"]) {
+  if (!regression) return [...EXECUTION_ORDER];
+  if (settingsPart === "postboot") return [22, 23];
+  if (vehiclePart === "pw") return [14];
+  if (vehiclePart === "fev-drawer") return [13];
+  return [...REGRESSION_ORDER[regression]];
+}
+
+export async function runCase(row: Case, mode: { fullSemantic: boolean; deferred: boolean; regression?: RegressionScenario },
+  body: () => Promise<void>, proof: Proof, output: string): Promise<"continue" | "stop"> {
+  const { fullSemantic, deferred, regression } = mode;
+  const number = row.number;
+  try {
+    await body();
+    if (fullSemantic) proof("full-case-program-completed", "passed", "Original full case program reached its terminal boundary");
+    if (deferred && regression === "launcher") proof("launcher-visual-pending", "unavailable", "Images deferred by this partial regression mode; icon geometry, rounding, frame lighting and inversion remain pending");
+    if (deferred && regression === "settings-radio") proof("settings-radio-visual-pending", "unavailable", "Images deferred by this partial regression mode; image, animation and visual acceptance remain pending");
+    if (deferred && regression && installedSemanticRequired(regression)) proof("installed-visual-pending", "unavailable", "Images deferred by this partial regression mode; actual codepoint/state/lifecycle checks do not prove visible appearance");
+    row.status = fullSemantic ? "unavailable" : row.subchecks.some((check: Subcheck) => check.status === "unavailable") ? "unavailable" : "passed";
+    row.reason = row.status === "passed" ? "required implemented observations passed" : "one or more required independent observations unavailable";
+    if (!row.subchecks.length) row.subchecks.push({ id: "runtime-observations", status: "passed", reason: row.reason, artifacts: [] });
+  } catch (e) {
+    row.status = e instanceof Unavailable ? "unavailable" : "failed";
+    row.reason = String(e);
+    const stackBytes = JSON.stringify({ caseNumber: number, frames: caseFailureFrames(e) }, null, 2) + "\n";
+    const stackSha = createHash("sha256").update(stackBytes).digest("hex");
+    const stackPath = join(output, `case-${number}-stack-${stackSha}.json`);
+    writeFileSync(stackPath, stackBytes, { flag: "wx", mode: 0o600 });
+    row.subchecks.push({
+      id: e instanceof Unavailable ? "missing-observable" : "runtime-observations",
+      status: row.status,
+      reason: row.reason,
+      artifacts: [stackPath],
+    });
+    if (row.status === "failed") return "stop";
+  }
+  return "continue";
+}
+
+function readOwningSources(product: string) {
+  const root = join(product, "src/agents");
+  const source: Record<string,string> = {};
+  for (const entry of ["ru.voboost.agents.Agent", "ru.voboost.agents.AgentAsync", "ru.voboost.agents.AgentCacheQuiescence", "ru.voboost.agents.AgentInputObserver", ...Object.values(CLASSES)]) {
+    const file = join(root, "src/main/java", entry.replaceAll(".", "/") + ".java");
+    regular(file); source[entry.startsWith("ru.voboost.agents.Agent") ? entry.split(".").at(-1)! : entry] = readFileSync(file,"utf8");
+  }
+  return source;
+}
+
+export async function readDisablePolicy(product: string, c: Pick<GateConfig, "closure" | "output" | "localArtifact">,
+  catalog: any[], { fullSourceAdmission, snapshot = snapshotRepository, readSources = readOwningSources }: {
+    fullSourceAdmission: () => Promise<unknown>; snapshot?: typeof snapshotRepository; readSources?: typeof readOwningSources;
+  }) {
+  const receiptPath = join(dirname(c.closure), c.localArtifact ? "local-build-evidence.json" : "receipt.json");
+  const receiptBytes = readFileSync(receiptPath), receiptSha256 = digest(receiptBytes);
+  const receipt = JSON.parse(receiptBytes.toString("utf8")), catalogSha256 = digest(readFileSync(join(c.closure, "agents.json")));
+  if (c.localArtifact) {
+    await fullSourceAdmission();
+    assertLocalHostCatalog(receipt, catalogSha256);
+  } else if (receipt.schemaVersion !== 2 || receipt.kind !== "source-build" || receipt.artifacts?.["agents.json"]?.sha256 !== catalogSha256) throw new Unavailable("disable policy owning source-build catalog receipt unavailable");
+  const expected = receipt.sources?.find((row: any) => row.name === "product"), before = await snapshot("product", product);
+  if (!c.localArtifact && JSON.stringify(before) !== JSON.stringify(expected)) throw new Unavailable("disable policy owning sources differ from installed closure");
+  const source = readSources(product);
+  const admitted = admitStopModes(catalog, source);
+  if (c.localArtifact) await fullSourceAdmission();
+  if (digest(readFileSync(receiptPath)) !== receiptSha256 || digest(readFileSync(join(c.closure, "agents.json"))) !== catalogSha256) throw new Error("disable policy receipt or delivered catalog changed during admission");
+  const after = await snapshot("product", product);
+  if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error("disable policy owning sources changed during admission");
+  const file = join(c.output, "agent-disable-owning-policy.json");
+  writeFileSync(file, JSON.stringify({schemaVersion:1, sourceAuthority:c.localArtifact ? "local-artifact" : "source-build", sourceReceiptSha256:receiptSha256, source:before, ...admitted},null,2)+"\n", {flag:"wx",mode:0o600});
+  return {...admitted,file};
+}
+
+export async function checkStartupDescription({ subcheck, top, screenshot, copy, copyFailure, evidence }: any, l: Language, mode: StartupMode) {
+  await subcheck(`startup-${mode}-description-${l}`, async () => {
+    const first = evidence.actions.length;
+    if (!copy) throw new Unavailable(`source-bound startup copy unavailable: ${copyFailure}`);
+    await startupDescriptionCapture(() => top(false), () => screenshot(`${l}-${mode}-startup-description`), copy, l, mode);
+    return evidence.actions.slice(first).flatMap((action: any) => action.artifacts.map((artifact: any) => artifact.path));
+  });
+}
+
+type ResidentRead = { boot: string; body: string; logData: ReturnType<typeof parseInstallerLogs> };
+export function authorityReaders(c: Pick<GateConfig, "closure">, manifest: {releaseIdentity: string}, catalog: any[]) {
+  const layoutAuthority = (baseline: ResidentRead, observed: ResidentRead): LayoutAuthority => {
+    const status = inspectionResident(observed.body), catalogSha256 = digest(readFileSync(join(c.closure, "agents.json")));
+    if (status.releaseIdentity !== manifest.releaseIdentity || status.manifestSha256 !== digest(readFileSync(join(c.closure, "voboost.json"))) || status.catalogSha256 !== catalogSha256) throw new Error("independent current layout release or catalog identity differs");
+    const selected = status.injections.filter((row: any) => row.id === "settings" && row.process === SETTINGS && row.state === "active");
+    if (selected.length !== 1 || typeof selected[0].documentGeneration !== "string") throw new Unavailable("independent current Settings desired revision missing");
+    const pids = [oemTargetPid(observed.body, SETTINGS)];
+    return { process: SETTINGS, generationId: status.generationId, catalogSha256, documentGeneration: selected[0].documentGeneration, targetPid: pids[0], boot: observed.boot, baselineBoot: baseline.boot, afterSequence: sequence(baseline.logData.records), records: observed.logData.records };
+  };
+  const vehicleAuthority = (baseline: { boot: string }, observed: { boot: string; body: string; logData: ReturnType<typeof parseInstallerLogs> }, vehicle: Vehicle): VehicleAuthority => {
+    const status = inspectionResident(observed.body), catalogSha256 = digest(readFileSync(join(c.closure, "agents.json")));
+    if (status.releaseIdentity !== manifest.releaseIdentity || status.manifestSha256 !== digest(readFileSync(join(c.closure, "voboost.json"))) || status.catalogSha256 !== catalogSha256) throw new Error("vehicle release or signed catalog differs");
+    const selected = vehicleRootTarget(status.injections, catalog, vehicle);
+    const pids = [oemTargetPid(observed.body, selected.process)];
+    const queued = observed.logData.records.filter((record) => record.message === "desired-snapshot-queued").map(queuedSnapshot).findLast((fields) => fields.process === selected.process);
+    if (!queued?.targetStarttime || !queued.endpointEpoch || queued.targetPid !== pids[0] || queued.generationId !== status.generationId || queued.catalogSha256 !== catalogSha256 || (selected.documentGeneration !== undefined && queued.documentGeneration !== selected.documentGeneration)) throw new Unavailable("current resident vehicle endpoint, lifetime or desired revision missing");
+    return { boot: observed.boot, baselineBoot: baseline.boot, generationId: queued.generationId, catalogSha256, process: selected.process, targetPid: pids[0], targetStarttime: queued.targetStarttime, endpointEpoch: queued.endpointEpoch, documentGeneration: selected.documentGeneration ?? queued.documentGeneration };
+  };
+  return { layoutAuthority, vehicleAuthority };
+}
+
+export async function collectVehicleStartup({ toggle, observations, selectOem, currentVehicle, enabled, bootReadinessBudgetMs,
+  reboot, manifest, c, catalog, native, state, evidence, frozen, now = monotonicNow }: any) {
+  // Prepare retained user intent before the dedicated boot. The typed
+  // receipt validator remains generic over every enabled vehicle member.
+  for (const vehicle of ["fev", "pw"] as Vehicle[]) {
+    await toggle(VEHICLE[vehicle], true);
+    const baseline = await observations();
+    await selectOem(vehicle, vehicle === "fev");
+    await currentVehicle(vehicle, vehicle === "fev", baseline, true);
+  }
+  const before = await observations(), previous = inspectionResident(before.body);
+  residentStatusShape(previous);
+  const enabledIds = [...enabled.entries()].filter(([,value]) => value).map(([id]) => id);
+  if (!enabledIds.length) throw new Unavailable("independent enabled checkbox inventory missing");
+  const startupDeadline = now() + bootReadinessBudgetMs();
+  await reboot();
+  let observed = await observations(), resident = inspectionResident(observed.body);
+  residentStatusShape(resident);
+  if (observed.boot === before.boot || resident.releaseIdentity !== manifest.releaseIdentity ||
+      resident.manifestSha256 !== digest(readFileSync(join(c.closure,"voboost.json"))) ||
+      resident.generationId !== previous.generationId || resident.catalogSha256 !== digest(readFileSync(join(c.closure,"agents.json"))))
+    throw new Error("startup fresh boot or installed identity differs");
+  const accepted = resident.injections.map((row:any) => row.currentEndpoint?.acceptedStatus?.receipt).find((row:any) => row?.bootId === observed.boot);
+  if (!accepted || !/^[1-9][0-9]*$/.test(accepted.daemonPid) || !Number.isSafeInteger(Number(accepted.daemonPid))) throw new Unavailable("current daemon accepted status receipt absent");
+  const authority = {
+    bootId:observed.boot, daemonPid:Number(accepted.daemonPid), daemonStarttime:accepted.daemonStarttime,
+    manifestSha256:resident.manifestSha256, generationId:resident.generationId, catalogSha256:resident.catalogSha256,
+  };
+  let result = startupMilestoneEvidence(resident, authority, catalog, enabledIds);
+  // API reads already consume time; no arbitrary sleep or latency SLA.
+  while (result.status === "unavailable" && now() < startupDeadline) {
+    observed = await observations(); resident = inspectionResident(observed.body);
+    residentStatusShape(resident);
+    if (observed.boot !== authority.bootId || resident.releaseIdentity !== manifest.releaseIdentity) throw new Error("startup receipt observation crossed boot or release");
+    result = startupMilestoneEvidence(resident, authority, catalog, enabledIds);
+  }
+  if (result.status !== "passed") throw new Unavailable(result.reason);
+  const processes = new Set(result.intervals.map(row=>row.process));
+  const preparation = startupPreparationEvidence(observed.logData.records, authority,
+    resident.startupMilestones.targets.filter((target:any)=>processes.has(target.process)));
+  if (preparation.status !== "passed") throw new Unavailable(preparation.reason);
+  if (!native || !state.runtime) throw new Unavailable("independent startup CAN requires the owned native session");
+  const firstCanAction = evidence.actions.length;
+  const canSample = await native.can({states:["IVI_SOC_MODESET","HUM_VSP_FUNCTION_SW"],timeout_ms:5000});
+  const canAction = evidence.actions[firstCanAction];
+  if (evidence.actions.length !== firstCanAction + 1 || canAction?.nativeOperation !== "vehicle.can.get" ||
+      canAction.id !== firstCanAction + 1 || canAction.exitCode !== 0 || canAction.signal || canAction.timedOut || canAction.overflow)
+    throw new Error("startup CAN action correlation missing");
+  canAction.context = {kit:frozen.package,runtime:state.runtime,serial:state.serial,bootId:authority.bootId,locale:state.language};
+  const independentCan = startupVehicleCanEvidence(canSample,{
+    bootId:authority.bootId,sessionId:state.runtime.sessionId,
+    afterBootMs:Math.max(...result.intervals.map(row=>row.androidObservedAtBootMs)),
+  });
+  if (independentCan.status !== "passed") throw new Unavailable(independentCan.reason);
+  const path = join(c.output,"vehicle-startup-current-receipts.json");
+  writeFileSync(path,JSON.stringify({schemaVersion:1,measurement:"daemon-receipt-intervals",latencySla:null,
+    backendExecutionLatency:"not measured",authority,bootId:observed.boot,archiveSha256:digest(readFileSync(observed.archive)),preparation,independentCan,canSample,canActionId:canAction.id,...result},null,2)+"\n",{flag:"wx",mode:0o600});
+  return [before.archive,observed.archive,path];
+}
+
+const unavailable = (reason: string): never => {
+  throw new Unavailable(reason);
+};
+
+export async function launcherBoundary({ deferred, native, inspect, bootObservation, screenshot, launcherPage, ui, before, items }: any) {
+  const beforeBoot = deferred ? await inspect() : await bootObservation();
+  const indicator = (native?launcherPointerNode:uniqueNode)(before.nodes, n => n.packageName === "com.qinggan.app.launcher" && n.resource === "com.qinggan.app.launcher:id/home_page_indicator" && n.visibleToUser === true && (native || focusedApplication(n)));
+  const signature = (rows: typeof items) => JSON.stringify(rows.map(row => [row.label,row.node.bounds]));
+  if(indicator.windowRef!.id!==before.grid.windowRef!.id||signature(before.items)!==signature(items)||before.grid.windowRef!.id!==items[0].node.windowRef!.id) throw new Error("launcher page changed before indicator capture");
+  if (deferred) {
+    try {
+      const result = await launcherSemanticBoundary({
+        before, beforeBoot, indicator,
+        query: async () => {
+          const requestId = randomBytes(32).toString("hex");
+          const response = await ui.call({ action: "launcher-page-observe", requestId });
+          return { body: response.body, requestId };
+        },
+        page: launcherPage, boot: () => inspect(),
+        indicatorFor: page => (native?launcherPointerNode:uniqueNode)(page.nodes, n => n.packageName === indicator.packageName && n.resource === indicator.resource && n.visibleToUser === true && (native || focusedApplication(n))),
+      });
+      return result;
+    } catch (error) {
+      if (error instanceof LauncherPageUnavailable) throw new Unavailable(error.message);
+      throw error;
+    }
+  }
+  const png = await screenshot("launcher-page-boundary");
+  const after = await launcherPage();
+  const afterIndicator = (native?launcherPointerNode:uniqueNode)(after.nodes,n=>n.packageName===indicator.packageName&&n.resource===indicator.resource&&n.visibleToUser===true&&(native || focusedApplication(n)));
+  const afterBoot = await bootObservation();
+  launcherCaptureContinuity(before, after, indicator, afterIndicator, beforeBoot, afterBoot, 180000,!!native);
+  // The boot observation consumes UI authority. Reacquire nodes before any gesture.
+  const fresh = await launcherPage();
+  const freshIndicator = (native?launcherPointerNode:uniqueNode)(fresh.nodes,n=>n.packageName===indicator.packageName&&n.resource===indicator.resource&&n.visibleToUser===true&&(native || focusedApplication(n)));
+  launcherCaptureContinuity(after, fresh, afterIndicator, freshIndicator, afterBoot, afterBoot, 180000,!!native);
+  return { first: launcherAppsBeginningPng(readFileSync(png),freshIndicator.bounds), page: fresh };
+}
+
+export async function moveLauncherPage(ui: InstallerUi, native: boolean, grid: UiNode, forward: boolean) {
+  const [l,t,r,b] = grid.windowRef!.bounds;
+  const x = (ratio: number) => Math.floor(l+(r-l)*ratio), y = Math.floor((t+b)/2);
+  await ui.call({ action: "gesture", x1: x(forward ? 0.85 : 0.15), y1:y, x2:x(forward ? 0.15 : 0.85), y2:y,
+    milliseconds:400, ...(native ? ui.launcherPointerAuthority(grid) : ui.gestureAuthority(grid)) });
+}
+
+export async function dragLauncherFixture(ui: InstallerUi, native: boolean, page: number, children: ReturnType<typeof launcherItems>, grid: UiNode) {
+  const freshFm=children.filter(item=>/Voboost Fixture/i.test(item.label));
+  if(freshFm.length!==1 || children.at(-1)!==freshFm[0]) unavailable("fresh primary fixture last-slot authority unavailable after secondary navigation");
+  const points = launcherPageDrag(page, freshFm[0].node.bounds, children[0].node.bounds, grid.bounds);
+  await ui.call({ action: "drag", points, ...(native?ui.launcherPointerAuthority(freshFm[0].node):ui.gestureAuthority(freshFm[0].node)) });
+}
+
+export function createLauncherGrid(io: any) {
+  const launcherGrid = async (firstPage = false, route: "dock" | "home-swipe" = "dock") => {
+    const { ui, native, state, ownership, bootObservation, launcherPage, launcherBeginning } = io;
+    // Select the primary OEM activity without mutating or relying on Home preferences.
+    await ui.call({ action: "open-primary-launcher" });
+    if(native) {
+      const identity=()=>JSON.stringify([state.nativeInputTree?.session_id,state.nativeInputTree?.android_pid,state.nativeInputTree?.source_instance,state.nativeInputTree?.observer_pid]);
+      const sameBoot=async()=>{await ownership();const observed=await bootObservation();if(!observed.bootCompleted) throw new Error("launcher focus boot incomplete");return observed.boot;};
+      await observePrimaryLauncher(ui,sameBoot,identity,performance.now()+15000);
+    }
+    if (route === "home-swipe") await openLauncherAppsFromHome(ui,!!native);
+    else await ui.openLauncherApps();
+    if(native) {
+      const page=await launcherPage();
+      if(launcherPrimaryPointerWindow(page.nodes)!==page.grid.windowRef || page.grid.windowRef.title!=="module-widget") throw new Error("launcher grid primary window not confirmed after entry");
+    }
+    return firstPage ? launcherBeginning() : (await launcherPage()).items;
+  };
+  return launcherGrid;
+}
+
+export async function visibleLauncherInventory({ bootObservation, launcherGrid, launcherPage, currentPage, ui, native,
+  now = monotonicNow, pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)) }: any) {
+  const beforeBoot = await bootObservation();
+  let items = await launcherGrid(true);
+  const seenPages = new Set<string>();
+  const labels = new Set<string>();
+  const signature = (rows: typeof items) =>
+    JSON.stringify(rows.map(row => [row.label, row.node.bounds]));
+  const owner = currentPage().grid.windowRef!;
+  for (let page = 0; page < 12; page++) {
+    const key = signature(items);
+    if (seenPages.has(key)) unavailable("launcher inventory repeated a nonterminal page");
+    seenPages.add(key);
+    for (const item of items) labels.add(item.label);
+    const grid = currentPage().grid;
+    const window = grid.windowRef!;
+    if (window.id !== owner.id || window.type !== owner.type ||
+        JSON.stringify(window.bounds) !== JSON.stringify(owner.bounds))
+      unavailable("launcher inventory window changed between pages");
+    await moveLauncherPage(ui, !!native, grid, true);
+    // Read after SDK completion, allowing page animation without replaying input.
+    const deadline = now() + 1000;
+    let next = await launcherPage();
+    while (signature(next.items) === key && now() < deadline) {
+      await pause(100);
+      next = await launcherPage();
+    }
+    const nextWindow = next.grid.windowRef!;
+    if (nextWindow.id !== owner.id || nextWindow.type !== owner.type ||
+        JSON.stringify(nextWindow.bounds) !== JSON.stringify(owner.bounds))
+      unavailable("launcher inventory window changed after page gesture");
+    if (signature(next.items) === key) {
+      // Same settled visible page after a completed forward gesture is the
+      // existing case12 endpoint contract. Offscreen nodes are never counted.
+      const afterBoot = await bootObservation();
+      if (beforeBoot.boot !== afterBoot.boot)
+        unavailable("launcher inventory crossed a boot");
+      return [...labels];
+    }
+    items = next.items;
+  }
+  unavailable("launcher inventory exceeded bounded twelve-page traversal");
+}
+
+export function assertInventoryRetained(originalOemItems: string[], current: string[]) {
+  const missing = originalOemItems.filter(label => !current.includes(label));
+  if (missing.length) throw new Error("observed original OEM grid items disappeared: " + JSON.stringify(missing));
+}
+export function assertCleanLauncherGrid(fixtureOemItems: string[], retained: string[]) {
+  for (const label of new Set(fixtureOemItems)) if (retained.filter((item) => item === label).length < fixtureOemItems.filter((item) => item === label).length) throw new Error("observed OEM grid item lost after fixture cleanup");
+  if (retained.some((label) => /Voboost Fixture/i.test(label))) throw new Error("removed fixture remains in fresh OEM grid");
+}
+
+export async function prepareStock12({ state, c, ui, evidence, disablePolicy, catalog, top, seekAgentControl, proof,
+  checkDisable, toggle, toggleObservation, checkboxTargets, launcherGrid, observations }: any) {
+  const launcherStockDisabled = async () => {
+    const title = catalog.find((agent: any) => agent.id === "launcher-apps")?.title?.[state.language];
+    if (!title) unavailable("signed launcher checkbox title unavailable for stock baseline");
+    await top();
+    const nodes = await seekAgentControl(title);
+    const check = agentControl(nodes, SETTINGS, title);
+    if (check) {
+      if (check.checked) unavailable("launcher agent already enabled; preserve original state instead of claiming a stock baseline");
+      return;
+    }
+    unavailable("observed disabled launcher checkbox unavailable for stock baseline");
+  };
+  if (c.fixture === null)
+    unavailable("approved Voboost Fixture APK not supplied; no fabricated fixture");
+  const fixture = await ui.call({ action: "fixture-state" });
+  evidence.fixtureCleanup.originalAbsenceAction = (ui.records.at(-1)!.result as ProcessResult).actionId;
+  if (fixture.body !== "fixture-absent\n") {
+    evidence.fixtureCleanup.status = "unavailable";
+    evidence.fixtureCleanup.reason = "fixture preexists; this cycle has no removal authority; prior-cycle obligation requires its original ownership evidence";
+    unavailable("fixture already present; preserve initial state rather than overwrite");
+  }
+  const stockPolicy = await disablePolicy();
+  state.admittedStopModes = stockPolicy.modes;
+  const stockTitle = catalog.find((agent: any) => agent.id === "launcher-apps")?.title?.[state.language];
+  if (!stockTitle) unavailable("signed launcher stock preparation title missing");
+  await top();
+  const stockBeforeNodes = await seekAgentControl(stockTitle);
+  const stockBeforeCheck = agentControl(stockBeforeNodes, SETTINGS, stockTitle);
+  if (!stockBeforeCheck) unavailable("initial launcher checkbox unavailable");
+  const launcherPreviouslyEnabled = stockBeforeCheck.checked;
+  proof("launcher-stock-prior-state", "passed", `Observed launcher checkbox before stock preparation: ${launcherPreviouslyEnabled}`);
+  if (launcherPreviouslyEnabled) await checkDisable("launcher-apps", stockPolicy.modes["launcher-apps"], () => toggle("launcher-apps", false), "stock-disable", true);
+  await launcherStockDisabled();
+  const stockUnhooked = await toggleObservation(checkboxTargets("launcher-apps"));
+  if (stockUnhooked.injections.some(row => row.id === "launcher-apps")) unavailable("launcher injection remains during stock preparation");
+  proof("launcher-stock-unhooked", "passed", "Unchecked launcher and independently observed omitted injection after source-admitted stop", [stockUnhooked.file, stockPolicy.file]);
+  state.fixtureOemItems = (await launcherGrid(true)).map((item) => item.label).filter(Boolean);
+  const cacheBaseline = await observations();
+  if (inspectionResident(cacheBaseline.body).injections.some((row: any) => row.id === "launcher-apps")) unavailable("launcher runtime injection remains selected during stock baseline");
+  await toggle("launcher-apps", true);
+  return fixture;
+}
+
+export async function cleanupLauncherFixture({ evidence, subcheck, bootObservation, fixtureOemItems, ui, launcherVisibleInventory,
+  screenshot, persist }: any, mode: "removal-and-grid" | "removal-only" = "removal-and-grid") {
+  if (evidence.fixtureCleanup.owned && evidence.fixtureCleanup.status !== "passed") {
+        await subcheck("owned-fixture-cleanup", async () => {
+          const before = await bootObservation(), first = evidence.actions.length;
+          try {
+            if (!fixtureOemItems?.length || !ownedFixtureCleanupAllowed(evidence.fixtureCleanup)) unavailable("fixture/OEM ownership baseline or completed case12 evidence missing");
+            const current = await ui.call({ action: "fixture-state" });
+            if (current.body === "fixture-present\n") {
+              if (evidence.fixtureCleanup.removalAction !== null || evidence.fixtureCleanup.removalAttempted === true) unavailable("fixture removal already dispatched; refusing a second mutation");
+              evidence.fixtureCleanup.removalAttempted = true;
+              persist();
+              const removed = await ui.call({ action: "remove-fixture", package: plan.fixture.package });
+              if (removed.body.trim() !== "Success") throw new Error("owned fixture removal receipt differs");
+              evidence.fixtureCleanup.removalAction = (ui.records.at(-1)!.result as ProcessResult).actionId;
+              evidence.fixtureCleanup.removalBootId = before.boot;
+            } else if (current.body !== "fixture-absent\n") unavailable("fixture state receipt differs");
+            else if (!Number.isInteger(evidence.fixtureCleanup.removalAction)) unavailable("fixture absent without this cycle acknowledged removal");
+            if (evidence.fixtureCleanup.removalBootId !== before.boot) unavailable("acknowledged fixture removal belongs to another boot");
+            const absent = await ui.call({ action: "fixture-state" });
+            if (absent.body !== "fixture-absent\n") throw new Error("owned fixture remains after removal");
+            const after = await bootObservation();
+            if (before.boot !== after.boot) unavailable("fixture cleanup observation crossed a boot");
+            Object.assign(evidence.fixtureCleanup, { status: "passed", reason: "owned exact fixture removed; fresh same-boot absence verified", bootId: after.boot });
+          } catch (error) {
+            evidence.fixtureCleanup.status = error instanceof Unavailable ? "unavailable" : "failed";
+            evidence.fixtureCleanup.reason = String(error);
+            throw error;
+          } finally {
+            evidence.fixtureCleanup.artifacts = [...new Set([...evidence.fixtureCleanup.artifacts, ...evidence.actions.slice(first).flatMap((action: any) => action.artifacts.map((artifact: any) => artifact.path))])];
+            persist();
+          }
+          return evidence.fixtureCleanup.artifacts;
+        });
+      }
+  if (mode === "removal-and-grid") await subcheck("fixture-oem-grid-retained", async () => {
+    const before = await bootObservation(), first = evidence.actions.length;
+    if (evidence.fixtureCleanup.status !== "passed" || !fixtureOemItems?.length) unavailable("owned removal or OEM baseline unavailable");
+            const retained = await launcherVisibleInventory();
+      assertCleanLauncherGrid(fixtureOemItems, retained);
+            await screenshot("fixture-removed-oem-retained");
+    const after = await bootObservation();
+    if (before.boot !== after.boot || after.boot !== evidence.fixtureCleanup.bootId) unavailable("post-cleanup OEM integrity observation crossed a boot");
+    return evidence.actions.slice(first).flatMap((action: any) => action.artifacts.map((artifact: any) => artifact.path));
+  });
+}
+
+  const settingsScrollBox = (nodes: UiNode[]) => uniqueNode(nodes, (n) => {
+      if (n.packageName !== SETTINGS || !n.scrollable) return false;
+      let parent = n.parent;
+      while (parent !== null) {
+        if (nodes[parent]?.resource === `${SETTINGS}:id/main_contentView`) return true;
+        parent = nodes[parent]?.parent ?? null;
+      }
+      return false;
+    });
+export function createSettingsScroll(ui: InstallerUi, settingsForeground: (nodes: UiNode[], operation:string)=>Promise<void>) {
+  const scroll = async (direction: "up" | "down", current?: UiNode[], fraction = 0.70) => {
+    const nodes = current ?? await ui.snapshot();
+    await settingsForeground(nodes, `scroll ${direction}`);
+    const box = settingsScrollBox(nodes);
+    const [l, t, r, b] = box.bounds;
+    const x = Math.floor((l + r) / 2);
+    await ui.call({
+      action: "swipe",
+      x1: x,
+      y1: Math.floor(direction === "down" ? t + (b - t) * (0.5 + fraction / 2) : t + (b - t) * (0.5 - fraction / 2)),
+      x2: x,
+      y2: Math.floor(direction === "down" ? t + (b - t) * (0.5 - fraction / 2) : t + (b - t) * (0.5 + fraction / 2)),
+      milliseconds: 400,
+      ...ui.gestureAuthority(box),
+    });
+  };
+  return scroll;
+}
+export function createAgentSeek(ui: Pick<InstallerUi,"snapshot">, settingsForeground: (nodes: UiNode[], operation:string)=>Promise<void>, scroll: ReturnType<typeof createSettingsScroll>) {
+  const seekAgentControl = async (title: string, initial?: UiNode[]) => {
+    let nodes = initial ?? await ui.snapshot(), previous = "", stationary = 0;
+    for (let attempt = 0; attempt < 32; attempt++) {
+      await settingsForeground(nodes, "agent checkbox navigation");
+      if (agentControl(nodes, SETTINGS, title)) return nodes;
+      const box = settingsScrollBox(nodes);
+      const direction = agentScrollDirection(nodes, SETTINGS, title, box);
+      const signature = JSON.stringify(nodes.filter(n => n.packageName === SETTINGS).map(n => [n.text,n.bounds,n.checked]));
+      stationary = signature === previous ? stationary + 1 : 0;
+      if (stationary >= 2) break;
+      previous = signature;
+      await scroll(direction, nodes, 0.25);
+      nodes = await ui.snapshot();
+    }
+    throw new Unavailable("agent checkbox unavailable after bounded target-aware navigation");
+  };
+  return seekAgentControl;
+}
+
+export async function openSettings({ ui, native, bootObservation, ownership, inspect, settingsForeground, deadlines, now = monotonicNow }: any) {
+  // One existing snapshot readback budget encloses navigation and recovery.
+  const previousDeadline = deadlines.settingsNavigationDeadline;
+  const deadline = Math.min(now() + 180000, deadlines.firstBootCaptureDeadline ?? Infinity, previousDeadline ?? Infinity);
+  deadlines.settingsNavigationDeadline = deadline;
+  let reads = 0;
+  const snapshot = async () => {
+    if (++reads > 32 || now() >= deadline) throw new Error("Settings navigation read/deadline budget exhausted");
+    return ui.snapshot();
+  };
+  try {
+  const before = await bootObservation();
+  if (!before.bootCompleted) throw new Error("Settings navigation requires completed boot");
+  if (native) {
+    let system;
+    try { system = await native.system({ timeout_ms: 5000 }); }
+    catch { throw new Unavailable("Settings navigation power preflight unavailable"); }
+    const power = system.value?.power;
+    const state = { boot: system.boot_id, valueBoot: system.value?.boot_id,
+      status: power?.status, complete: power?.complete, displayReady: power?.display_ready,
+      wakefulness: power?.wakefulness, display: power?.display_state };
+    if (system.boot_id !== before.boot || system.value?.boot_id !== before.boot ||
+        power?.status !== "ready" || power.complete !== true || power.display_ready !== true ||
+        power.wakefulness !== "Awake" || power.display_state !== "ON") {
+      throw new Unavailable("Settings navigation power preflight rejected: " + JSON.stringify(state));
+    }
+  }
+  let recovered = false;
+  const sameBoot = async () => {
+    await ownership();
+    const current = await bootObservation();
+    if (!current.bootCompleted || current.boot !== before.boot) throw new Error("Settings navigation crossed boot");
+    if (now() >= deadline) throw new Error("Settings navigation deadline expired");
+  };
+  const recoverPrimaryFocus = async (nodes: UiNode[]) => {
+    const selected = nodes.filter(n => n.packageName === SETTINGS && n.text === "Voboost" && n.clickable && n.checked && n.windowRef?.type === 1 && n.windowRef.rootPackage === SETTINGS && !n.windowRef.active && !n.windowRef.inputFocused);
+    if (selected.length !== 1) throw new Error("unfocused selected Voboost pane unavailable");
+    if (recovered) throw new Error("Settings primary focus recovery already consumed");
+    await sameBoot();
+    const owner = await inspect();
+    const focuses = owner.body.split("\n").filter(line => /^  mCurrentFocus=/.test(line));
+    if (owner.boot !== before.boot || !owner.bootCompleted || focuses.length !== 1 || !/^  mCurrentFocus=Window\{[0-9a-f]+ u0 com\.qinggan\.app\.launcher\/com\.qinggan\.secondlauncher\.activity\.SecondMainActivity\}$/.test(focuses[0])) throw new Error("Settings navigation foreground owner is not the known secondary launcher");
+    await sameBoot();
+    recovered = true;
+    await ui.call({ action: "key", key: "home" });
+    await ui.call({ action: "open-settings" });
+    await sameBoot();
+  };
+  let current = await snapshot();
+  if(current.some(n=>n.packageName==="com.qinggan.app.launcher" && n.resource==="com.qinggan.app.launcher:id/force_ev_switcher" && n.visibleToUser===true)) {
+    const target=drawerCloseTarget(current);
+    const closedWindow=target.node.windowRef!.id;
+    await ui.call({action:"gesture",x1:target.x,y1:target.y,x2:target.x2,y2:target.y,milliseconds:target.milliseconds,...ui.gestureAuthority(target.node,true)});
+    const closeDeadline=Math.min(deadline,now()+10000);
+    while(now()<closeDeadline) {
+      current=await snapshot();
+      if(!(current as UiNodes).windowRefs?.some(w=>w.id===closedWindow && w.rootPackage==="com.qinggan.app.launcher")) break;
+    }
+    if((current as UiNodes).windowRefs?.some(w=>w.id===closedWindow && w.rootPackage==="com.qinggan.app.launcher"))
+      throw new Unavailable("Settings navigation drawer did not close after accepted gesture");
+    await sameBoot();
+  }
+  if (selectedSettingsTab(current)) { await sameBoot(); return; }
+  const selectedUnfocused = current.some(n => n.packageName === SETTINGS && n.text === "Voboost" && n.checked && n.windowRef?.type === 1 && !n.windowRef.active && !n.windowRef.inputFocused);
+  if (selectedUnfocused) await recoverPrimaryFocus(current);
+  else await ui.call({ action: "open-settings" });
+  for (let i = 0; i < 32 && reads < 32 && now() < deadline; i++) {
+    // Root boot probes invalidate InstallerUi tokens: guard before the fresh UI read.
+    await sameBoot();
+    const nodes = await snapshot();
+    current = nodes;
+    const hiddenMenu = hiddenVoboostMenuScroll(nodes);
+    if (hiddenMenu) {
+      const [l, t, r, b] = hiddenMenu.bounds;
+      const x = Math.floor((l + r) / 2);
+      await ui.call({ action: "swipe", x1: x, x2: x, y1: Math.floor(t + (b - t) * 0.15), y2: Math.floor(t + (b - t) * 0.85), milliseconds: 400, ...ui.gestureAuthority(hiddenMenu) });
+      await sameBoot();
+      continue;
+    }
+    const tab = nodes.filter(n => n.packageName === SETTINGS && focusedApplication(n) && n.text === "Voboost" && n.clickable && n.visibleToUser === true);
+    if (tab.length === 1) {
+      if (!tab[0].checked) await ui.tap(tab[0]);
+      current = await snapshot();
+      if (selectedSettingsTab(current)) { await sameBoot(); return; }
+      // Input delivery is not selection completion. Allow bounded read-only
+      // readback while the focused pane changes; never replay the tap.
+      while (reads < 32 && now() < deadline && !selectedSettingsTab(current)) {
+        const unfocusedSelection = current.some(n => n.packageName === SETTINGS && n.text === "Voboost" && n.checked && n.windowRef?.type === 1 && !n.windowRef.active && !n.windowRef.inputFocused);
+        if (unfocusedSelection) break;
+        const pendingTab = current.filter(n => n.packageName === SETTINGS && focusedApplication(n) && n.text === "Voboost" && n.clickable);
+        if (pendingTab.length !== 1) throw new Error("Settings selection lost focused Voboost tab");
+        await sameBoot();
+        current = await snapshot();
+      }
+      if (selectedSettingsTab(current)) { await sameBoot(); return; }
+      const unfocusedSelection = current.some(n => n.packageName === SETTINGS && n.text === "Voboost" && n.checked && n.windowRef?.type === 1 && !n.windowRef.active && !n.windowRef.inputFocused);
+      if (!unfocusedSelection) throw new Error("Settings selection not observed within read/deadline budget");
+      await recoverPrimaryFocus(current);
+      current = await snapshot();
+      if (selectedSettingsTab(current)) { await sameBoot(); return; }
+      // A fresh focused unchecked tab after HOME/open is a new navigation target.
+      const freshTab = current.filter(n => n.packageName === SETTINGS && focusedApplication(n) && n.text === "Voboost" && n.clickable && !n.checked);
+      if (freshTab.length !== 1) throw new Error("Settings primary focus recovery did not yield fresh selected or selectable Voboost tab");
+      await ui.tap(freshTab[0]);
+      current = await snapshot();
+      if (!selectedSettingsTab(current)) throw new Error("Settings primary focus recovery failed selected focused readback");
+      await sameBoot();
+      return;
+    }
+  }
+  await settingsForeground(current, "open Settings");
+  throw new Error("Voboost tab absent after bounded Settings startup");
+  } finally { deadlines.settingsNavigationDeadline = previousDeadline; }
+}
+
+export async function settingsTop({copy, copyFailure, open, ui, settingsForeground, scroll}: any, openFirst = true) {
+  if (!copy) throw new Unavailable(`source-bound language labels unavailable: ${copyFailure}`);
+  if (openFirst) await open();
+  for (let i = 0; i < 8; i++) {
+    const nodes = await ui.snapshot();
+    await settingsForeground(nodes, "panel top");
+    if (
+      nodes.some(
+        (n) =>
+          n.packageName === SETTINGS && focusedApplication(n) &&
+          Object.values(copy!.languages).some((captions) => captions.startup.some((choice) => choice.label === n.text)) &&
+          n.checkable &&
+          n.bounds[3] - n.bounds[1] >= 50,
+      )
+    )
+      return nodes;
+    await scroll("up", nodes);
+  }
+  throw new Error("startup controls not visible");
+}
+
+export async function readSettingsLanguage({top, observations, state}: any): Promise<Language> {
+  await top();
+  const current = await observations();
+  let observed: ReturnType<typeof renderLocale>;
+  try { observed = renderLocale(current.logData.diagnostics); }
+  catch (error) { throw new Unavailable(`system locale render observation unavailable: ${error}`); }
+  const actual = observed.fields.effectiveLanguage;
+  const system = observed.fields.defaultLocale?.toLowerCase().replace(/_/g, "-");
+  if (!["en", "ru", "zh"].includes(actual) || !system ||
+      (actual === "zh" ? !/^zh(?:-cn|-hans(?:-cn)?)?$/.test(system) : actual === "ru" ? !/^ru(?:-|$)/.test(system) : /^zh(?:-cn|-hans(?:-cn)?)?$/.test(system)))
+    throw new Unavailable("effective UI language has no matching observed system locale");
+  state.language = actual as Language;
+  return state.language;
+}
+
+export async function chooseLanguage({copy, copyFailure, state, observations, ui, scroll, open, top, fresh}: any, want: Language) {
+  if (!copy) throw new Unavailable(`source-bound language copy unavailable: ${copyFailure}`);
+  if (want === "ru" && !state.admittedI18n) throw new Unavailable("OEM Russian picker contribution requires admitted agent-i18n-ru runtime");
+  const baseline = await observations();
+  await ui.call({ action: "open-settings" });
+  let nodes = await ui.snapshot();
+  const menu = uniqueNode(nodes, node => node.packageName === SETTINGS && focusedApplication(node) && node.resource === `${SETTINGS}:id/menu_radio_display` && node.clickable);
+  await ui.tap(menu);
+  const resource = `${SETTINGS}:id/display_language_radio_${want === "zh" ? "chinese" : "english"}`;
+  const choices = (tree: UiNode[]) => {
+    const groups = tree.filter(node => node.packageName === SETTINGS && focusedApplication(node) && node.resource === `${SETTINGS}:id/display_language_radio_group`);
+    if (groups.length > 1) throw new Error("OEM language picker group is ambiguous");
+    const inside = (node: UiNode) => {
+      const seen = new Set<number>(); let parent = node.parent;
+      while (parent !== null) {
+        if (seen.has(parent) || !tree[parent]) return false;
+        if (tree[parent] === groups[0]) return true;
+        seen.add(parent); parent = tree[parent].parent;
+      }
+      return false;
+    };
+    return tree.filter(node => node.packageName === SETTINGS && focusedApplication(node) && inside(node) && node.checkable);
+  };
+  let selected = false;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    nodes = await ui.snapshot();
+    const matches = (node: UiNode) => want === "ru" ? node.text === "Русский" : node.resource === resource;
+    const candidates = choices(nodes).filter(matches);
+    if (candidates.length > 1) throw new Error("OEM language picker identity is ambiguous");
+    if (candidates.length === 1) {
+      if (!candidates[0].checked) await ui.tap(candidates[0]);
+      const checked = choices(await ui.snapshot()).filter(node => node.checked);
+      if (checked.length !== 1 || !matches(checked[0])) throw new Unavailable("OEM language picker selection lacks fresh checked readback");
+      selected = true; break;
+    }
+    await scroll("down", nodes);
+  }
+  if (!selected) throw new Unavailable("proven OEM Display language radio is not exposed");
+  await open();
+  await top(false);
+  const current = await observations();
+  const observed = renderLocale(fresh(baseline, current));
+  const system = observed.fields.defaultLocale?.toLowerCase();
+  if (observed.fields.effectiveLanguage !== want || !system || !new RegExp("^"+want+"(?:[-_]|$)").test(system) || !new RegExp("^"+want+"(?:[-_]|$)").test(String(observed.fields.resourceLocale).toLowerCase()))
+    throw new Unavailable("OEM selection lacks fresh matching process locale and Voboost render readback");
+  state.language = want;
+}
+
+export async function selectStartupMode({copy, copyFailure, state, inspect, top, ui, manifest, c, cli,
+  pause = (ms:number) => new Promise<void>(resolve => setTimeout(resolve,ms))}: any, want: StartupMode) {
+  if (!copy) unavailable(`source-bound startup labels unavailable: ${copyFailure}`);
+  const baseline = await inspect(), before = baseline.boot, caption = copy.languages[state.language].startup.find((row) => row.value === want)!.label;
+  await top();
+  const nodes = await ui.snapshot(), radio = uniqueNode(nodes, (node) => node.packageName === SETTINGS && focusedApplication(node) && node.checkable && node.text === caption);
+  if (!radio.checked) await ui.tap(radio);
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const observed = await inspect();
+    if (observed.boot !== before) throw new Error("startup radio mutation crossed a boot");
+    const statuses = observed.body.split("\n").filter((line) => line.startsWith("{")).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } }).filter((row: any) => Array.isArray(row?.injections));
+    if (statuses.length !== 1 || statuses[0].releaseIdentity !== manifest.releaseIdentity || statuses[0].manifestSha256 !== digest(readFileSync(join(c.closure, "voboost.json")))) unavailable("fresh root startup confirmation identity missing");
+    const current = await ui.snapshot(), selected = current.filter((node) => node.packageName === SETTINGS && focusedApplication(node) && node.checkable && node.text === caption && node.checked);
+    const savedResult = await cli(["--status"]); resultOk(savedResult);
+    const saved = jsonReceipt(savedResult.stdout);
+    startupDeferredSelection(baseline, observed, saved, { serial:state.serial, releaseIdentity: manifest.releaseIdentity, manifestSha256: digest(readFileSync(join(c.closure, "voboost.json"))), want });
+    if (!current.some((node) => node.packageName === SETTINGS && focusedApplication(node) && node.text === "Voboost" && node.checked)) throw new Error("startup radio selection hid the current Voboost tab");
+    if (saved.startupMode === want && selected.length === 1) {
+      state.startup = want;
+      return;
+    }
+    await pause(500);
+  }
+  throw new Error("startup radio/root selected mode did not confirm");
+}
+
+export async function oemLanguageCase(number: 6|7, {state, observedLanguage, setLanguage, panel, proof, deferred, observations}: any) {
+  if (number === 6) {
+    state.initialLanguage ??= await observedLanguage();
+    if (state.initialLanguage !== "en" && state.initialLanguage !== "zh")
+      unavailable("OEM EN/ZH baseline requires an observed English or Chinese system language; Russian belongs to admitted i18n coverage");
+    await setLanguage(state.initialLanguage === "en" ? "zh" : "en");
+    await panel(true, false);
+    proof("language-opposite-selected", "passed", "Actual opposite OEM EN/ZH system selection and source-bound panel readback completed", deferred ? [(await observations()).archive] : []);
+  } else {
+    if (!state.initialLanguage) unavailable("initial confirmed language unavailable; no return language is assumed");
+    await setLanguage(state.initialLanguage);
+    await panel(true, false);
+    proof("language-original-restored", "passed", "Actual original OEM system language restored with source-bound panel readback", deferred ? [(await observations()).archive] : []);
+  }
+}
+
+export async function preparePanelInventory({open, observedLanguage, state, regression, vehiclePart, catalog, enabled, top, ui, scroll}: any) {
+  await open(); state.language = await observedLanguage(); state.initialLanguage = state.language;
+  // Default radio/vehicle inventory remains complete. PW needs only its signed
+  // control and exclusions; enabled-map consumers exist only in cases 6/15.
+  // Launcher case12 retains its own ordinary checkbox mutation/ACK/readback.
+  if (regression !== "launcher") {
+    const requiredInventory = vehiclePart
+      ? [VEHICLE[vehiclePart === "pw" ? "pw" : "fev"], ...(catalog.find((agent: any) => agent.id === VEHICLE[vehiclePart === "pw" ? "pw" : "fev"])?.disables ?? [])]
+      : STABLE.filter(id => id !== "settings");
+    let nodes = await top();
+    for (let page = 0; page < 12; page++) {
+      for (const [id, checked] of visibleAgentChecks(nodes, catalog, state.language))
+        enabled.set(id, checked);
+      if (requiredInventory.every(id => enabled.has(id))) break;
+      await scroll("down", nodes);
+      nodes = await ui.snapshot();
+    }
+    await top();
+  }
+}
+
+export function screenshotStage(root: string) { return join(root, ".local/build/tmp", "voboost-capture-" + randomUUID()); }
+export function keyboardStage(root: string) { return join(root, ".local/build/tmp", "keyboard-capture-" + randomUUID()); }
+export function requestScreenshot<T>(deferred: boolean, capture: () => Promise<T>): Promise<T | null> {
+  return deferred ? Promise.resolve(null) : capture();
+}
+
+export function vehicleNavigation({ui, ownership, state, now = monotonicNow}: any) {
+  const openVehicleMenu = async (vehicle: Vehicle) => {
+    const deadline = Math.min(now() + 15000, state.settingsNavigationDeadline ?? Infinity);
+    const owner = "com.qinggan.app.vehiclesetting";
+    const snapshot = async () => {
+      const previousDeadline = state.settingsNavigationDeadline;
+      state.settingsNavigationDeadline = deadline;
+      try { for (;;) {
+        if (now() >= deadline) unavailable("OEM vehicle window viewport readiness deadline expired");
+        await ownership();
+        const observed = await ui.snapshot();
+        await ownership();
+        if (now() >= deadline) unavailable("OEM vehicle window viewport readiness deadline expired");
+        if (vehicleLaunchPending(observed as UiNodes)) continue;
+        const focused = (observed as UiNodes).windowRefs?.filter(window => window.active && window.inputFocused) ?? [];
+        const window = focused.length === 1 ? focused[0] : undefined;
+        // Activity launch may publish focus before the window has a viewport.
+        // Empty geometry is not a gesture target; only reread this owned transition.
+        if (!window || window.rootPackage !== owner || window.rootStatus !== "available" || window.scope !== "default-display" ||
+            ![1, 3].includes(window.type) || (window.bounds[2] > window.bounds[0] && window.bounds[3] > window.bounds[1])) return observed;
+        if (now() >= deadline) unavailable("OEM vehicle window viewport readiness deadline expired");
+      } } finally { state.settingsNavigationDeadline = previousDeadline; }
+    };
+    await ui.call({ action: "open-vehicle-settings" });
+    let nodes = await snapshot();
+    const menu = vehicle === "fev" ? "rb_menu_drive_preference" : "rb_menu_safety_maintenance";
+    // A warm wake can leave the already resumed left activity without input focus.
+    // Start a different OEM left activity once, prove its focus, then reopen this one.
+    // Never dispatch a gesture against an unfocused window or retry an unknown input.
+    const windows = (nodes as UiNodes).windowRefs ?? [];
+    const visibleOwners = new Set(nodes.filter(node => node.packageName === owner && node.visibleToUser === true &&
+      node.windowRef?.rootPackage === owner && node.windowRef.rootStatus === "available" &&
+      [1, 3].includes(node.windowRef.type)).map(node => node.windowRef));
+    const chromeOwner = "com.qinggan.app.launcher";
+    const chromeBounds = new Set<string>();
+    const dockResources = new Set(["", "screen_up_navigation", "screen_up_radio_group", "screen_up_home_icon",
+      "screen_up_icon_1", "screen_up_icon_2", "screen_up_icon_3", "screen_up_icon_4", "screen_up_all_app_icon",
+      "screen_up_temperature_content", "screen_up_temperature_integer_text", "screen_up_temperature_vice_layout",
+      "screen_up_temperature_fraction_text", "temperature_unit"]);
+    const knownLeftWindows = windows.length === 4 && windows.every(window => {
+      const members = nodes.filter(node => node.windowRef === window);
+      if (visibleOwners.has(window)) return members.every(node => node.packageName === owner);
+      if (window.type !== -1 || window.active || window.inputFocused || window.rootStatus !== "available" ||
+        window.rootPackage !== chromeOwner || !members.length || members.some(node => node.packageName !== chromeOwner)) return false;
+      const root = members.find(node => node.parent === null);
+      if (!root || root.className !== "android.widget.FrameLayout" || root.resource !== "") return false;
+      const bounds = window.bounds.join(",");
+      if (chromeBounds.has(bounds)) return false;
+      chromeBounds.add(bounds);
+      if (["0,0,30,720", "145,0,1920,50"].includes(bounds))
+        return members.length === 2 && members[1].resource === `${chromeOwner}:id/line_view` && members[1].className === "android.view.View";
+      if (bounds !== "0,0,145,720") return false;
+      return members.length === 15 && members.some(node => node.resource === `${chromeOwner}:id/screen_up_navigation` && node.className === "android.widget.FrameLayout") &&
+        members.some(node => node.resource === `${chromeOwner}:id/screen_up_radio_group` && node.className === "android.widget.RadioGroup") &&
+        members.every(node => dockResources.has(node.resource.replace(`${chromeOwner}:id/`, "")));
+    });
+    if (knownLeftWindows && !windows.some(window => window.inputFocused) && visibleOwners.size === 1) {
+      await ui.call({ action: "open-settings" });
+      const settingsNodes = await ui.snapshot();
+      if ((settingsNodes as UiNodes).windowRefs?.filter(window => window.inputFocused).length !== 1)
+        unavailable("unique OEM Settings focus acquisition not confirmed");
+      uniqueNode(settingsNodes, node => node.parent === null && node.packageName === SETTINGS &&
+        node.windowRef?.rootPackage === SETTINGS && node.windowRef.rootStatus === "available" &&
+        node.windowRef.active && focusedApplication(node));
+      await ui.call({ action: "open-vehicle-settings" });
+      nodes = await snapshot();
+    }
+    let menus = nodes.filter((node) => node.packageName === owner && focusedApplication(node) && node.resource === `${owner}:id/${menu}` && node.clickable);
+    for (let page = 0; menus.length !== 1 && page < 8; page++) {
+      const box = uniqueNode(nodes, (node) => node.packageName === owner && node.resource === `${owner}:id/menu_container` && node.scrollable);
+      const [l, t, r, b] = box.bounds;
+      await ui.call({ action: "swipe", x1: Math.floor((l + r) / 2), y1: Math.floor(t + (b - t) * 0.85), x2: Math.floor((l + r) / 2), y2: Math.floor(t + (b - t) * 0.15), milliseconds: 400 });
+      nodes = await snapshot();
+      menus = nodes.filter((node) => node.packageName === owner && focusedApplication(node) && node.resource === `${owner}:id/${menu}` && node.clickable);
+    }
+    if (menus.length !== 1) unavailable(`unique OEM ${vehicle} menu not exposed`);
+    if (menus[0].checked || menus[0].selected) {
+      try {
+        const control = oemFeature(nodes, vehicle);
+        if (focusedApplication(control) && control.windowRef && control.windowRef === menus[0].windowRef && control.bounds[3] > control.bounds[1]) {
+          state.vehicleNodes = nodes;
+          return control;
+        }
+      } catch { /* A selected menu alone does not prove the feature scene. */ }
+    }
+    await ui.tap(menus[0]);
+    return null;
+  };
+  const openVehicle = async (vehicle: Vehicle) => {
+    const owner = "com.qinggan.app.vehiclesetting";
+    try { const selected = await openVehicleMenu(vehicle); if (selected) return selected; }
+    catch (error) {
+      if (!(error instanceof GesturePreInputDrift)) throw error;
+      await ui.call({ action: "open-settings" });
+      const selected = await openVehicleMenu(vehicle); if (selected) return selected;
+    }
+    let nodes: UiNode[];
+    for (let page = 0; page < 8; page++) {
+      nodes = await ui.snapshot();
+      try {
+        const control = oemFeature(nodes, vehicle);
+        if (!focusedApplication(control) || control.bounds[3] <= control.bounds[1]) throw new Error(`OEM ${vehicle} control is outside the visible page`);
+        state.vehicleNodes = nodes;
+        return control;
+      } catch (error) {
+        const views = nodes.filter((node) => node.packageName === owner && focusedApplication(node) && node.scrollable && node.resource === `${owner}:id/${vehicle === "fev" ? "fragment_drive_preference_scroll" : "fragment_scrollview"}`);
+        if (views.length !== 1) unavailable(String(error));
+        const [l, t, r, b] = views[0].bounds;
+        await ui.call({ action: "swipe", x1: Math.floor((l + r) / 2), y1: Math.floor(t + (b - t) * 0.85), x2: Math.floor((l + r) / 2), y2: Math.floor(t + (b - t) * 0.15), milliseconds: 400 });
+      }
+    }
+    unavailable(`OEM ${vehicle} selected-state control not found after bounded scrolling`);
+  };
+  return {openVehicleMenu, openVehicle};
+}
+
+export async function cycleAgent(id: string, mode: string, {checkReenable, checkDisable, toggle}: any) {
+  await checkReenable(id, "re-enable-before");
+  await checkDisable(id, mode, () => toggle(id, false));
+  await checkReenable(id, "re-enable-after");
+}
+export async function switchKeyboard(id: string, modes: Record<string,string>, {checkReenable, checkDisable, toggle}: any) {
+  const other = id === "keyboard-ru" ? "keyboard-en" : "keyboard-ru";
+  await checkReenable(other, "re-enable-conflict-prepare");
+  await checkDisable(other, modes[other], () => toggle(id, true), "keyboard-conflict");
+  return other;
+}
+// Case 8 exercises agent exclusion; input cases switch the IME without changing agent settings.
+export function keyboardCoordinator(io: {
+  readonly ui: Pick<InstallerUi, "snapshot" | "tap">;
+  canvasKey: (character: undefined, language: "en" | "ru") => Promise<void>;
+  checkReenable: (id: string, prefix: string) => Promise<void>;
+  checkDisable: (id: string, mode: "restart" | "in-place", action: () => Promise<void>, prefix: string) => Promise<void>;
+  toggle: (id: string, enabled: boolean) => Promise<void>;
+}) {
+  const selectKeyboardLayout = async (want: "ru" | "en") => {
+    const ui = io.ui;
+    const nodes = await ui.snapshot();
+    const labels = want === "en" ? /^(EN|English|英语|Английский)$/ : /^(RU|Русский|Russian|俄语)$/;
+    const editors = nodes.filter(node => node.packageName === "com.pateonavi.naviapp" && node.focused && node.className === "android.widget.EditText" && focusedApplication(node) && node.windowRef?.type === 1);
+    if (editors.length !== 1) unavailable("fresh focused editor required for keyboard layout switch");
+    const keys = nodes.filter((node) => node.visibleToUser === true && node.windowRef?.type === 2 && node.windowRef.capture === editors[0].windowRef?.capture && node.windowRef.rootPackage === node.packageName && /^com.qinggan.app.qgime(?:\.second)?$/.test(node.packageName) && node.clickable && node.enabled && labels.test(node.text || node.description));
+    if (keys.length === 0) { await io.canvasKey(undefined, want); return; }
+    if (keys.length !== 1) unavailable("requested layout switch is not a unique actual keyboard key");
+    await ui.tap(keys[0]);
+  };
+  return {
+    selectKeyboardLayout,
+    async checkConflicts(modes: Record<string,string>, observe: (id: string, other: string) => Promise<void>) {
+      for (const id of ["keyboard-ru", "keyboard-en"]) {
+        const other = await switchKeyboard(id, modes, io);
+        await observe(id, other);
+      }
+    },
+  };
+}
+export function newAgentCrashes(baseline:string, body:string) {
+  const beforeCrashes = new Set(
+    (baseline.split("android-crash-tail:")[1]?.split("profile-inputs:")[0] ?? "").split("\n"),
+  );
+  return (
+    body.split("android-crash-tail:")[1]?.split("profile-inputs:")[0] ?? ""
+  )
+    .split("\n")
+    .filter(
+      (l) =>
+        !beforeCrashes.has(l) &&
+        /FATAL EXCEPTION|Fatal signal|Caused by:.*(IllegalStateException|NullPointerException)/.test(
+          l,
+        ),
+    );
+}
+
+export async function warmPowerCycle({native,bootObservation,ui,now=monotonicNow,pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))}:any) {
+  if (!native) unavailable("warm power transport requires native CAN observation");
+  const boot = (await bootObservation()).boot;
+  const states = ["IVI_SOC_MODESET", "HUM_VSP_FUNCTION_SW"];
+  const readCan = async (fields: Record<string, unknown>) => {
+    try { return await native.can(fields); }
+    catch { unavailable("warm power transport CAN read failed; accepted keys are not replayed"); }
+  };
+  const baseline = await readCan({ states, limit: 32 });
+  if (baseline.status !== "ready" || baseline.boot_id !== boot || typeof baseline.source_instance !== "string" ||
+      baseline.acc?.status !== "observed" || baseline.acc.raw !== 2 || !baseline.history?.next_cursor) {
+    unavailable("warm power transport baseline ACC ON is unavailable");
+  }
+  const source = baseline.source_instance;
+  let cursor = baseline.history.next_cursor;
+  const resets = new Set<string>();
+  const waitAcc = async (raw: number) => {
+    const deadline = now() + 10000;
+    let last: unknown = null;
+    while (now() < deadline) {
+      const current = await readCan({ states, cursor, limit: 32,
+        timeout_ms: Math.max(1, Math.min(1000, Math.ceil(deadline - now()))) });
+      if (current.status !== "ready" || current.boot_id !== boot || current.source_instance !== source) {
+        unavailable("warm power transport CAN boot/source changed or unavailable");
+      }
+      if (current.history?.gap !== null || !current.history?.next_cursor ||
+          current.history.next_cursor.source_instance !== source || !Array.isArray(current.events)) {
+        unavailable("warm power transport CAN history is incomplete");
+      }
+      cursor = current.history.next_cursor;
+      for (const event of current.events) {
+        if (event.source_instance === source && event.kind === "state_applied" &&
+            event.method === "acc_on_reset" && event.raw === 2) resets.add(event.field);
+      }
+      last = current.acc;
+      if (current.acc?.status === "observed" && current.acc.raw === raw && !current.history.has_more) {
+        if (raw === 2 && current.coverage?.vehicle_state_setter === true &&
+            states.some((state) => !resets.has("vehicle_state." + state))) {
+          unavailable("warm power transport ACC ON lacks profile reset history");
+        }
+        return;
+      }
+      if (!current.history.has_more) await pause(100);
+    }
+    unavailable("warm power transport ACC " + raw + " edge not observed: " + JSON.stringify(last));
+  };
+  const requirePower = async (wakefulness: string, display: string) => {
+    let system;
+    try { system = await native.system({ timeout_ms: 5000 }); }
+    catch (error) { unavailable("warm power transport Android power read failed: " + String(error)); }
+    const power = system.value?.power;
+    if (system.boot_id !== boot || system.value?.boot_id !== boot || power?.status !== "ready" ||
+        power.complete !== true || power.display_ready !== true ||
+        power.wakefulness !== wakefulness || power.display_state !== display) {
+      unavailable("warm power transport Android power is not confirmed " + wakefulness + "/" + display);
+    }
+  };
+  await ui.call({ action: "key", key: "sleep" });
+  await waitAcc(0);
+  await requirePower("Asleep", "OFF");
+  await native.call("input.key.press", { key: "Power" });
+  await waitAcc(2);
+  await requirePower("Awake", "ON");
+  if ((await bootObservation()).boot !== boot) unavailable("warm power transport changed guest boot");
+}
+
+const drawerOwner = "com.qinggan.app.launcher";
+const findSwitch = (nodes: UiNode[]) => uniqueNode(nodes, n => n.packageName === drawerOwner &&
+  n.resource === drawerOwner + ":id/force_ev_switcher" && n.visibleToUser === true && n.enabled);
+
+export async function openPowerDrawer({ui,probe,state,now=monotonicNow}:any, operationDeadline=Infinity) {
+  const owner=drawerOwner;
+  const boot=await probe(true);
+  let nodes = await ui.snapshot();
+  if (nodes.some(n => n.packageName === owner && n.resource === owner + ":id/tv_title" && ["Electric","Hybrid","Save","纯电优先","油电混合","保电模式"].includes(n.text) && n.visibleToUser)) return nodes;
+  const edges = nodes.filter(n => n.packageName === owner && n.resource === owner + ":id/line_view" &&
+    n.className === "android.view.View" && n.visibleToUser === true && n.enabled && n.parent !== null &&
+    n.windowRef?.type === 3 && n.windowRef.rootPackage === owner && n.windowRef.bounds[0] === 0 &&
+    n.windowRef.bounds[3] > n.windowRef.bounds[2] && n.bounds[0] >= 0 &&
+    n.bounds[2] <= n.windowRef.bounds[2] && n.bounds[3]-n.bounds[1] > n.bounds[2]-n.bounds[0]);
+  if (edges.length !== 1) unavailable("unique actual OEM left drawer receiver unavailable");
+  const edge = edges[0], [x,y] = center(edge), screenRight = Math.max(...nodes.map(n => n.windowRef?.bounds[2] ?? n.bounds[2]));
+  const homeSignature=drawerClosedHomeSignature(nodes);
+  const observer={source:state.nativeInputTree?.source_instance,pid:state.nativeInputTree?.observer_pid};
+  const dispatchOpen=async(receiver:UiNode)=>ui.call({ action: "gesture", x1:x, y1:y, x2:Math.floor(screenRight/2), y2:y, milliseconds:300, ...ui.gestureAuthority(receiver, true) });
+  if (now() >= operationDeadline) unavailable("drawer preparation deadline expired before gesture");
+  await dispatchOpen(edge);
+  const deadline=Math.min(operationDeadline,now()+5000);
+  try {return await awaitDrawerPowerCard(ui,async()=>state.nativeInputTree?.boot_id??"",boot,deadline,()=>now(),homeSignature?{
+    afterMs:2000,
+    reopen:async fresh=>{
+      if(now()>=deadline || state.nativeInputTree?.boot_id!==boot ||
+         !observer.source || !Number.isSafeInteger(observer.pid) || observer.pid<1 ||
+         state.nativeInputTree?.source_instance!==observer.source || state.nativeInputTree?.observer_pid!==observer.pid ||
+         drawerClosedHomeSignature(fresh)!==homeSignature)
+        throw new Error("drawer reopen authority changed; gesture not replayed");
+      const receiver=fresh.find(n=>n.resource===edge.resource && n.packageName===edge.packageName &&
+        n.windowRef?.id===edge.windowRef?.id && JSON.stringify(n.bounds)===JSON.stringify(edge.bounds));
+      if(!receiver) throw new Error("drawer reopen receiver changed; gesture not replayed");
+      await dispatchOpen(receiver);
+    }
+  }:undefined);}
+  catch(error) {unavailable(String(error));}
+}
+
+export async function settleDrawer({ui,probe,state,openDrawer,now=monotonicNow}:any) {
+  const owner=drawerOwner;
+  // Preparation and settlement share a finite bound; each snapshot independently
+  // fences the owned session, boot and Enforcing state before native UI readback.
+  const boot=await probe(true),settleMs=300,deadline=now()+10000;
+  let previous="",stableSince:number|null=null;
+  let nodes=await openDrawer(deadline);
+  // Baseline belongs to the first accepted owned read, never a preceding UI phase.
+  const sourceInstance=state.nativeInputTree?.source_instance,observerPid=state.nativeInputTree?.observer_pid;
+  if(typeof boot!=="string" || !boot || state.nativeInputTree?.boot_id!==boot ||
+     typeof sourceInstance!=="string" || !sourceInstance ||
+     !Number.isSafeInteger(observerPid) || observerPid<1)
+    unavailable("drawer settlement initial observer identity unavailable");
+  for(let attempt=0;attempt<64 && now()<deadline;attempt++) {
+    const observedAt=now();
+    if(state.nativeInputTree?.boot_id!==boot || state.nativeInputTree?.source_instance!==sourceInstance ||
+       state.nativeInputTree?.observer_pid!==observerPid) unavailable("drawer settlement crossed boot or observer identity");
+    const card=nodes.filter(n=>n.packageName===owner && n.resource===owner+":id/tv_title" &&
+      ["Electric","Hybrid","Save","纯电优先","油电混合","保电模式"].includes(n.text) && n.visibleToUser===true);
+    if(card.length!==1) {
+      previous="";stableSince=null;
+      nodes=await openDrawer(deadline);
+      continue;
+    }
+    const window=card[0].windowRef;
+    if(!window || window.type!==3 || !window.active || !window.inputFocused ||
+       window.rootPackage!==owner || window.rootStatus!=="available" || window.scope!=="default-display")
+      unavailable("drawer settlement lost focused window authority");
+    const relevant=nodes.filter(n=>n.windowRef?.id===window.id && n.windowRef.rootPackage===owner && n.windowRef.type===window.type &&
+      JSON.stringify(n.windowRef.bounds)===JSON.stringify(window.bounds) && n.packageName===owner && n.visibleToUser===true &&
+      [owner+":id/rl_root",owner+":id/tv_title",owner+":id/force_ev_switcher"].includes(n.resource));
+    const signature=JSON.stringify(relevant.map(n=>[n.resource,n.text,n.selected,n.bounds,window.id,window.bounds]));
+    if(signature!==previous || stableSince===null) {previous=signature;stableSince=observedAt;}
+    else if(observedAt-stableSince>=settleMs) return nodes;
+    // Do not re-open a visible drawer or add redundant CLI probes between samples.
+    nodes=await ui.snapshot();
+  }
+  unavailable("drawer target geometry did not settle within bounded preparation/readback");
+}
+
+export async function switchDrawer({ui,probe,stableDrawer,state,now=monotonicNow}:any, control:UiNode) {
+  // inspect/bootObservation use ui.call and invalidate held UI nodes.
+  // Read the existing root/Enforcing probe directly without replacing the UI observation.
+  const boot=await probe(true);
+  const sourceInstance=state.nativeInputTree?.source_instance,observerPid=state.nativeInputTree?.observer_pid;
+  if(typeof sourceInstance!=="string" || !sourceInstance || !Number.isSafeInteger(observerPid) || observerPid<1) throw new Error("drawer switch observer epoch unavailable");
+  await tapDrawerSwitch(ui,control,async()=>{
+    const fresh=findSwitch(await stableDrawer());
+    if(await probe(true)!==boot) throw new Error("drawer switch reacquisition crossed boot identity");
+    if(state.nativeInputTree?.source_instance!==sourceInstance || state.nativeInputTree?.observer_pid!==observerPid) throw new Error("drawer switch reacquisition crossed observer epoch");
+    return fresh;
+  },now()+5000,now);
+}
+
+export async function dependentDrawerCheck({subcheck,evidence}:any,id:string,action:()=>Promise<any>) {
+  await subcheck(id,action);
+  const row=evidence.cases.find((row:Case)=>row.number===13);
+  const check=row?.subchecks.find((check:Subcheck)=>check.id===id);
+  if(check?.status!=="passed") unavailable("dependent drawer chain stopped after "+id+": "+(check?.reason??"missing result"));
+}
+
+export async function cycleDrawer({ui,probe,stableDrawer,state,drawerState,now=monotonicNow}:any,raw:number,armed:boolean) {
+  const boot=await probe(true);
+  const initial=drawerModeCard(await stableDrawer());
+  // Preparation settles separately. The bounded operation includes one reopen and fresh geometry.
+  const deadline=now()+10000;
+  const sourceInstance=state.nativeInputTree?.source_instance,observerPid=state.nativeInputTree?.observer_pid;
+  if(typeof sourceInstance!=="string" || !sourceInstance || !Number.isSafeInteger(observerPid) || observerPid<1) throw new Error("drawer mode observer epoch unavailable");
+  await tapDrawerModeCard(ui,initial,async()=>{
+    const fresh=drawerModeCard(await stableDrawer());
+    if(await probe(true)!==boot) throw new Error("drawer mode reacquisition crossed boot identity");
+    if(state.nativeInputTree?.source_instance!==sourceInstance || state.nativeInputTree?.observer_pid!==observerPid) throw new Error("drawer mode reacquisition crossed observer epoch");
+    return fresh;
+  },deadline,now);
+  return drawerState(raw,armed);
+}
+
+export async function armDrawer({toggle,ui,probe,bootObservation,stableDrawer,drawerState,native,observations,openDrawer,state,now=monotonicNow}:any) {
+  const tapSwitch=(control:UiNode)=>switchDrawer({ui,probe,stableDrawer,state,now},control);
+  await toggle(VEHICLE.fev,true);
+  await prepareDrawerHome(ui,()=>probe(true),now()+5000,now);
+  const boot=(await bootObservation()).boot;
+  const underlyingNodes=await ui.snapshot();
+  const underlyingOwners=[...new Set(underlyingNodes.filter(n=>n.windowRef?.active && n.windowRef.inputFocused).map(n=>n.windowRef!.rootPackage))];
+  const underlyingOwner=underlyingOwners.length===1 && ["com.qinggan.app.setting","com.qinggan.app.vehiclesetting"].includes(underlyingOwners[0]) ? underlyingOwners[0] : undefined;
+  const preconditionPaths:string[]=[];
+  let control=findSwitch(await stableDrawer());
+  if(control.selected) {
+    await tapSwitch(control);
+    preconditionPaths.push(...await drawerState(2,false));
+    control=findSwitch(await stableDrawer());
+    if(control.selected) throw new Error("drawer ARM OFF precondition reactivated FEV");
+  }
+  if(!control.selected) {
+    const deadline=now()+10000;
+    await tapSwitch(control);
+    try {await awaitDrawerOn(ui,()=>native.can({states:["IVI_SOC_MODESET"],limit:32}),boot,deadline,()=>now(),async nodes=>{
+      const target=drawerCloseTarget(nodes);
+      await ui.call({action:"gesture",x1:target.x,y1:target.y,x2:target.x2,y2:target.y,milliseconds:target.milliseconds,...ui.gestureAuthority(target.node,true)});
+    },underlyingOwner);}
+    catch(error) {await observations();throw error;}
+  }
+  const paths=await drawerState(5,true);
+  if(!findSwitch(await openDrawer()).selected) throw new Error("drawer FEV ON not selected");
+  return [...preconditionPaths,...paths];
+}
+
+export async function coldDrawerOff({reboot,drawerState,ui,probe,openDrawer,now=monotonicNow}:any) {
+  await reboot();
+  const paths=await drawerState(2,false);
+  await prepareDrawerHome(ui,()=>probe(true),now()+5000,now);
+  if(findSwitch(await openDrawer()).selected) throw new Error("cold reboot rearmed drawer FEV");
+  return paths;
+}
+
+const canvas = (nodes: UiNode[]) => {
+  const node=keyboardCanvasNode(nodes);
+  if(!node) unavailable("unique unclipped live keyboard canvas/editor unavailable");
+  return node;
+};
+const editorCheck = (nodes: UiNode[], expected: string) => {
+  const editors=nodes.filter(n=>n.packageName==="com.pateonavi.naviapp" && focusedApplication(n) && n.className==="android.widget.EditText" && n.focused);
+  if(editors.length!==1) unavailable("unique focused editor absent for canvas control");
+  const n=editors[0];
+  committedPrefix({password:n.password,focused:n.focused,visible:n.visibleToUser===true,enabled:n.enabled,value:editorValue(n),showingHint:n.showingHint,selectionStart:n.selectionStart,selectionEnd:n.selectionEnd},expected);
+};
+
+export async function scopedKeyboardCapture(state:Pick<DispatchState,"keyboardCaptureScope">,native:Pick<NativeSession,"capture">,source:string,rect:{x:number;y:number;width:number;height:number}) {
+  state.keyboardCaptureScope={directory:source,rect};
+  try {return await native.capture(source,500,["primary"],rect);}
+  finally {state.keyboardCaptureScope=null;}
+}
+
+type KeyboardPair = {postCaptureEditorNodes:UiNode[]|null;postCaptureDispatch:{nodes:UiNode[];frame:KeyboardFrame}|null};
+export function rememberKeyboardFrame(pair:KeyboardPair,{afterNodes,boot,capture,after,bounds,observedAt,decoded}:any) {
+  // Consumed once by the immediately following prefix check; never a timed cache.
+  pair.postCaptureEditorNodes=afterNodes;
+  const frame: KeyboardFrame = {boot:boot,frameBoot:capture.manifest.android_boot_id,session:capture.manifest.session_id,pid:capture.manifest.android_pid,window:after.windowRef!.id,resource:after.resource,bounds:bounds as readonly [number,number,number,number],geometryVerified:true,observedAt,width:decoded.width,height:decoded.height,rgba:decoded.rgba};
+  pair.postCaptureDispatch={nodes:afterNodes,frame};
+  return frame;
+}
+export async function dispatchKeyboardFrame(pair:KeyboardPair,{ui,state,prefix,now=monotonicNow}:any,point:{x:number;y:number},second:KeyboardFrame) {
+  // take() already validated the fresh post-image snapshot and owned boot.
+  // Consume its exact frame once; gestureAuthority rejects invalidated nodes.
+  const observation=pair.postCaptureDispatch;
+  pair.postCaptureDispatch=null;
+  if(!observation || observation.frame!==second) unavailable("keyboard post-capture dispatch observation absent");
+  const nodes=observation.nodes, current=canvas(nodes);
+  if(state.snapshotBoot!==second.boot || current.windowRef!.id!==second.window || current.resource!==second.resource || JSON.stringify(current.bounds)!==JSON.stringify(second.bounds)) unavailable("keyboard identity changed before dispatch");
+  const captureAge=now()-second.observedAt;
+  if(captureAge<0 || captureAge>2000) unavailable("keyboard capture age before dispatch: "+Math.round(captureAge)+"ms");
+  editorCheck(nodes,prefix);
+  await ui.call({action:"gesture",x1:point.x,y1:point.y,x2:point.x,y2:point.y,milliseconds:100,...ui.gestureAuthority(current)});
+}
+export async function verifyKeyboardPrefix(pair:KeyboardPair,ui:Pick<InstallerUi,"snapshot">,prefix:string) {
+  const observed=pair.postCaptureEditorNodes;
+  pair.postCaptureEditorNodes=null;
+  editorCheck(observed ?? await ui.snapshot(),prefix);
+}
+export async function focusEditor(ui:InstallerUi,fields:UiNode[],prefix:string) {
+  const focusValue=editorValue(fields[0]);
+  if (!prefix && (!focusValue || !fields[0].focused || !editorCaretAtEnd(fields[0]))) {
+    // A center tap can move an existing caret into the text. End placement is verified below.
+    const field=fields[0], [left,top,right,bottom]=field.bounds;
+    if(focusValue && (right-left<=16 || bottom<=top || JSON.stringify(field.rawBounds ?? field.bounds)!==JSON.stringify(field.bounds))) unavailable("unclipped editor end-focus geometry unavailable");
+    const [x,y]=focusValue ? [right-8,Math.floor((top+bottom)/2)] : center(field);
+    await ui.call({action:"tap",x,y,...ui.gestureAuthority(field)});
+  }
+  const nodes = await ui.snapshot();
+  let editor = nodes.filter(
+    (n) =>
+      n.packageName === "com.pateonavi.naviapp" && focusedApplication(n) &&
+      n.focused &&
+      n.className === "android.widget.EditText",
+  );
+  if (editor.length !== 1) unavailable("fresh focused editor not uniquely observed");
+  if(!prefix && focusValue && (editorValue(editor[0])!==focusValue || !editorCaretAtEnd(editor[0]))) unavailable("editor end-focus did not preserve exact text and observed end caret");
+  if (prefix && editorValue(editor[0]) !== prefix) throw new Error("fresh mixed-input prefix differs");
+  return {nodes,editor};
+}
+
+export function finalThemeAction(evidence:any,firstThemeSnapshot:number) {
+  return evidence.actions.slice(firstThemeSnapshot).findLast((a:any)=>a.nativeOperation==="session.ui" || (a.args[0]==="--emulator-check" && JSON.parse(readFileSync(a.args[1],"utf8")).action==="snapshot"));
+}
+export function canRestoreTheme(evidence:any,installerActive:boolean,faultLive:unknown,monitorResult:unknown) {
+  return launcherThemeRestoreAllowed({ activeOperation:evidence.activeOperation, installerActive, faultLive:faultLive!==null,
+    monitorHealthy:!monitorResult,leaseStatus:evidence.leaseStatus });
+}
+export function requirePublishedOwnership(owned:boolean,absence:string,install:string) {
+  if (!owned || !fixtureOwned(absence,install,plan.fixture.package,plan.fixture.package)) unavailable("first published fixture ownership missing");
+}
+export async function beginLauncherClassification({firstPublishedFixture,firstPublishedFixtureArtifact,evidence,observations,saveBaseline,toggle}:any) {
+  if (!firstPublishedFixture || !firstPublishedFixtureArtifact || firstPublishedFixture.packageName !== plan.fixture.package || !evidence.fixtureCleanup.owned) unavailable("original first-published installed-fixture proof missing; later catalog scan cannot replace it");
+  const baseline = await observations();
+  saveBaseline(baseline);
+  await toggle("launcher-apps", false);
+  await toggle("launcher-apps", true);
+  return baseline;
+}
+
 async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: ReviewAuthority, regression?: RegressionScenario, deferred = false, vehiclePart?: "pw" | "fev-drawer", settingsPart?: "postboot", fullSemantic = false): Promise<any> {
   c = validateConfig(c);
+  // Real process execution is always confined to the executing checkout.
+  const product = adapter === spawnAdapter ? productRoot(c.workspaceRoot) : join(c.workspaceRoot, basename(PRODUCT));
   const nativeConfig = c.nativeSession ? nativeSessionFromConfig(c) : null;
   const machine = nativeConfig ? { file: c.nativeSession!.receiptFile, sha256: digest(readFileSync(c.nativeSession!.receiptFile)), checks: [] } : prepared(c);
   const manifest = JSON.parse(readFileSync(join(c.closure, "voboost.json"), "utf8"));
@@ -2191,27 +3913,14 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     }
     const path = join(dirname(c.closure), "receipt.json"), receipt = JSON.parse(readFileSync(path, "utf8"));
     if (digest(readFileSync(path)) !== fullSourceReceiptSha256) throw new Error("full27 source receipt changed");
-    const names = ["product", "app", "agents", "inject", "installer", "logo", "codestyle"];
-    if (receipt.kind !== "source-build" || receipt.schemaVersion !== 1 || receipt.sources?.length !== names.length) throw new Error("full27 exact source-build receipt unavailable");
-    for (const name of names) {
-      const expected = receipt.sources.filter((row:any)=>row.name===name);
-      const actual = await snapshotRepository(name, join(c.workspaceRoot, name === "product" ? "voboost" : "voboost-" + name));
-      if (expected.length !== 1 || JSON.stringify(actual) !== JSON.stringify(expected[0])) throw new Error("full27 current source differs: " + name);
-    }
+    await admitSourceReceipt(product, receipt);
     return { status: "passed", identity: frozen, receiptSha256: digest(readFileSync(path)) };
   };
   const proof = (id: string, status: Verdict, reason: string, artifacts: string[] = []) => {
     evidence.cases.find((row: Case) => row.number === caseNumber).subchecks.push({ id, status, reason, artifacts });
   };
   const prerequisite = (number: number, id: string, reason: string) => evidence.cases.find((row: Case) => row.number === number).subchecks.push({ id, status: "unavailable", reason, artifacts: [] });
-  const subcheck = async (id: string, check: () => Promise<string[] | void>) => {
-    if (fullSemantic && fullVisualOnly(caseNumber, id)) { proof(id, "unavailable", "Image-only acceptance deferred by explicit no-images mode"); return; }
-    try { proof(id, "passed", "independent observations passed", (await check()) ?? []); }
-    catch (error) {
-      proof(id, error instanceof Unavailable ? "unavailable" : "failed", String(error));
-      if (!(error instanceof Unavailable)) throw error;
-    }
-  };
+  const subcheck = caseSubcheck(fullSemantic, () => caseNumber, proof);
   const persist = () =>
     writeFileSync(
       join(c.output, "emulator-runtime-evidence.json"),
@@ -2227,94 +3936,34 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
   let settingsNavigationDeadline: number | null = null;
   let bootBudgetPhase: "readiness" | "capture" = "readiness";
   let keyboardCaptureScope: {directory:string;rect:{x:number;y:number;width:number;height:number}} | null = null;
-  const record = async (inv: Invocation) => {
-    if (deferred && ((inv.args[0] === "--emulator-check" && JSON.parse(readFileSync(inv.args[1],"utf8")).action === "screenshot"))) throw new Error("image dispatch prohibited in deferred mode");
-    if (firstBootCaptureDeadline !== null) {
-      const remaining = firstBootCaptureDeadline - performance.now();
-      if (remaining <= 0) throw new Unavailable(`boot ${bootBudgetPhase} budget exhausted`);
-      inv.timeoutMs = nativeReadTransportTimeout(inv, remaining);
-    }
-    if (snapshotReadbackDeadline !== null) {
-      const remaining = snapshotReadbackDeadline - performance.now();
-      if (remaining <= 0) throw new Unavailable("snapshot readback budget exhausted");
-      inv.timeoutMs = nativeReadTransportTimeout(inv, remaining);
-    }
-    if (settingsNavigationDeadline !== null) {
-      const remaining = settingsNavigationDeadline - performance.now();
-      if (remaining <= 0) throw new Unavailable("Settings navigation deadline expired");
-      inv.timeoutMs = nativeReadTransportTimeout(inv, remaining);
-    }
-    const id = evidence.actions.length + 1;
-    const stamp = process.hrtime.bigint().toString();
-    const row: any = {
-      id,
-      caseNumber,
-      startedMonotonicNs: stamp,
-      finishedMonotonicNs: stamp,
-      executable: inv.executable,
-      args: inv.args,
-      exitCode: null,
-      signal: null,
-      timedOut: false,
-      overflow: false,
-      artifacts: [],
-    };
-    if (nativeConfig && inv.executable === nativeConfig.executable && inv.args[0] === "test") {
-      const file=inv.args[4]; regular(file);
-      const bytes=readFileSync(file), request=JSON.parse(bytes.toString("utf8"));
-      if (deferred && request.op === "session.screenshot" && !keyboardDiagnosticRequest(request,keyboardCaptureScope)) throw new Error("native image dispatch prohibited in deferred mode");
-      row.nativeOperation=request.op;
-      const retained=join(c.output,"native-request-"+id+".json");
-      const redacted={...request,session:{id:request.session.id}};
-      const publicBytes=Buffer.from(JSON.stringify(redacted)+"\n");
-      writeFileSync(retained,publicBytes,{flag:"wx",mode:0o600});
-      row.nativeRequest=retained;
-      row.artifacts.push({path:retained,sha256:digest(publicBytes),kind:"request"});
-    }
-    if (inv.args[0] === "--emulator-check") {
-      regular(inv.args[1]);
-      row.artifacts.push({ path: inv.args[1], sha256: digest(readFileSync(inv.args[1])), kind: "request" });
-    }
-    evidence.actions.push(row);
-    evidence.cases.find((x: Case) => x.number === caseNumber)?.actions.push(id);
-    let r: ProcessResult;
-    try {
-      if (regression) assertRegressionInvocation(inv, regression);
-      r = await adapter(inv);
-    } catch (e) {
-      r = { exitCode: null, stdout: "", stderr: String(e) };
-    }
-    if (Buffer.byteLength(r.stdout) + Buffer.byteLength(r.stderr) > MAX_CAPTURE) {
-      r = {
-        ...r,
-        overflow: true,
-        stdout: r.stdout.slice(-MAX_CAPTURE / 2),
-        stderr: r.stderr.slice(-MAX_CAPTURE / 2),
-      };
-    }
-    if (retainTimedOutDeviceOperation(inv, r) && !evidence.activeOperation) {
-      evidence.activeOperation = {
-        actionId: id,
-        processId: r.processId ?? null,
-        serial,
-        status: "observation-timeout-not-released",
-      };
-    }
-    row.finishedMonotonicNs = process.hrtime.bigint().toString();
-    Object.assign(row, {
-      exitCode: r.exitCode,
-      signal: r.signal ?? null,
-      timedOut: r.timedOut === true,
-      overflow: r.overflow === true || r.retained?.overflow === true,
-    });
-    for (const stream of ["stdout", "stderr"] as const) {
-      const file = join(c.output, `action-${id}-${stream}.txt`);
-      writeFileSync(file, r[stream], { mode: 0o600 });
-      row.artifacts.push({ path: file, sha256: digest(r[stream]), kind: stream });
-    }
-    persist();
-    return { ...r, actionId: id };
+  // The recorder exists before device selection. Read mutable fields at use time,
+  // including deadlines set by a nested probe or a later installer callback.
+  const dispatch: DispatchState & { initialLanguage: Language | null; readonly admittedI18n: typeof admittedI18n } = {
+    get startup() { return startup; }, set startup(value) { startup = value; },
+    get initialLanguage() { return initialLanguage; }, set initialLanguage(value) { initialLanguage = value; },
+    get admittedI18n() { return admittedI18n; },
+    get ui() { return ui; },
+    get monitorResult() { return monitorResult; }, set monitorResult(value) { monitorResult = value; },
+    get caseNumber() { return caseNumber; },
+    get serial() { return serial; },
+    get runtime() { return runtime; },
+    get language() { return language; }, set language(value) { language = value; },
+    get currentBoot() { return currentBoot; }, set currentBoot(value) { currentBoot = value; },
+    get snapshotBoot() { return snapshotBoot; }, set snapshotBoot(value) { snapshotBoot = value; },
+    get nativeInputTree() { return nativeInputTree; }, set nativeInputTree(value) { nativeInputTree = value; },
+    get faultLive() { return faultLive; },
+    get initialSettingsNavigation() { return initialSettingsNavigation; },
+    get installerActive() { return installerActive; },
+    get installerRebootCapture() { return installerRebootCapture; }, set installerRebootCapture(value) { installerRebootCapture = value; },
+    get installerMonitorStopped() { return installerMonitorStopped; },
+    get firstBootCaptureDeadline() { return firstBootCaptureDeadline; }, set firstBootCaptureDeadline(value) { firstBootCaptureDeadline = value; },
+    get snapshotReadbackDeadline() { return snapshotReadbackDeadline; }, set snapshotReadbackDeadline(value) { snapshotReadbackDeadline = value; },
+    get settingsNavigationDeadline() { return settingsNavigationDeadline; }, set settingsNavigationDeadline(value) { settingsNavigationDeadline = value; },
+    get bootBudgetPhase() { return bootBudgetPhase; }, set bootBudgetPhase(value) { bootBudgetPhase = value; },
+    get nativeBootReadDeadline() { return nativeBootReadDeadline; },
+    get keyboardCaptureScope() { return keyboardCaptureScope; }, set keyboardCaptureScope(value) { keyboardCaptureScope=value; },
   };
+  const record = createRecorder({ adapter, evidence, c, nativeConfig, deferred, regression, state: dispatch, persist });
   const immutable = () => {
     if (
       packageInventory(c) !== frozen.package ||
@@ -2350,95 +3999,8 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
   let installerRebootCapture = false;
   let installerMonitorStopped = false;
   const monitorLive = () => { if (installerMonitorStopped) throw new Unavailable("installer monitor stopped after terminal CLI failure"); };
-  const probe = async (ownershipCheckedForThisAction = false) => {
-    if (!ownershipCheckedForThisAction) await ownership();
-    const file = join(c.output, `probe-${evidence.actions.length + 1}.json`);
-    writeFileSync(file, JSON.stringify({ action: "boot-observation" }) + "\n", { flag: "wx", mode: 0o600 });
-    const r = await record({
-      ...driverInvocation(join(c.package, "voboost-installer"), file, serial, { timeoutMs: 90000 }),
-    });
-    if (installerRootPending(r, installerActive, "boot-observation")) {
-      await ownership();
-      throw new ObservationPending("active installer root observation is not ready");
-    }
-    if (offlineObservation(r)) throw new ObservationPending("closed Inspect transport temporarily offline");
-    resultOk(r);
-    const b = jsonReceipt(r.stdout);
-    exactKeys(b, ["schemaVersion", "serial", "body"], "probe receipt");
-    if (b.schemaVersion !== 1 || b.serial !== serial || typeof b.body !== "string")
-      throw new Error("probe identity differs");
-    const { boot } = parseBootObservation(b.body);
-    return boot;
-  };
-  const uiAdapter: ProcessAdapter = async (inv) => {
-    const request = JSON.parse(readFileSync(inv.args[1], "utf8"));
-    if (evidence.activeOperation && !["inspect", "boot-observation", "resident-status", "snapshot", "screenshot"].includes(request.action))
-      throw new Error("active transaction lease retained; UI mutation/capture forbidden");
-    const normalSnapshot = request.action === "snapshot" && firstBootCaptureDeadline === null;
-    if (normalSnapshot) snapshotReadbackDeadline = performance.now() + 180000;
-    try {
-      // Both observation requests already capture a boot; a second read can consume its window.
-      if (initialSettingsNavigation) {
-        if (request.action !== "open-settings" || currentBoot !== null || installerActive || evidence.activeOperation || faultLive)
-          throw new Error("initial Settings navigation requires no host writer and no prior boot observation");
-        await ownership();
-      } else if (!["inspect", "boot-observation", "resident-status"].includes(request.action)) currentBoot = await probe(true);
-      if (
-        ["tap", "swipe", "drag", "gesture", "text", "tbox-burst"].includes(request.action) &&
-        snapshotBoot !== currentBoot
-      )
-        throw new Error("fresh UI observation belongs to another boot");
-      if (installerActive && request.action === "boot-observation") await ownership();
-      if (["tap", "swipe", "drag", "gesture", "text", "key", "reboot", "tbox-burst"].includes(request.action)) faultLive?.();
-      const invoke = async (remainingMs: number) => {
-        const result = await record({ ...inv, timeoutMs: Math.min(inv.timeoutMs, remainingMs) });
-        const action = evidence.actions.find((a: any) => a.id === result.actionId);
-        action.context = { kit: frozen.package, runtime, serial, bootId: currentBoot, locale: language };
-        return result;
-      };
-      const snapshotOwnerBoot = currentBoot;
-      const guardSnapshot = async (first: boolean) => {
-        // InstallerUi already checked ownership; reuse the initial bounded probe.
-        if (first) return;
-        await ownership();
-        const boot = await probe(true);
-        if (boot !== snapshotOwnerBoot) throw new Error("snapshot readback crossed a boot");
-      };
-      // First-boot capture already owns a guarded two-attempt phase; never nest retries.
-      const r = normalSnapshot
-        ? await snapshotReadback(request.action, invoke, guardSnapshot, serial, () => performance.now(), snapshotReadbackDeadline!)
-        : await invoke(inv.timeoutMs);
-      const row = evidence.actions.find((a: any) => a.id === r.actionId);
-      if (installerClosedPending(r, request.action, serial, installerActive && installerRebootCapture && !installerMonitorStopped, firstBootCaptureDeadline, performance.now())) {
-        await ownership();
-        monitorLive();
-        throw new ObservationPending("authorized installer reboot transport closed; failed action retained");
-      }
-      if (installerClosedPending(r, request.action, serial, !!native && nativeBootReadDeadline !== null, nativeBootReadDeadline, performance.now())) {
-        await ownership();
-        throw new ObservationPending("authorized native reboot transport closed; failed action retained");
-      }
-      if (installerRootPending(r, installerActive, request.action)) {
-        await ownership();
-        throw new ObservationPending("active installer root observation is not ready");
-      }
-      if (["inspect", "boot-observation"].includes(request.action) && offlineObservation(r)) throw new ObservationPending("closed Inspect transport temporarily offline");
-      if (["inspect", "boot-observation", "resident-status"].includes(request.action) && r.exitCode === 0 && !r.timedOut && !r.signal && !r.overflow) {
-        const receipt = jsonReceipt(r.stdout);
-        exactKeys(receipt, ["schemaVersion", "serial", "body"], "Inspect receipt");
-        if (receipt.schemaVersion !== 1 || receipt.serial !== serial || typeof receipt.body !== "string") throw new Error("Inspect identity differs");
-        const observedBoot = /^bootId=(.*)$/m.exec(receipt.body)?.[1];
-        if (!uuid(observedBoot)) throw new Error("Inspect boot identity differs");
-        if (request.action === "boot-observation") parseBootObservation(receipt.body);
-        if (request.action === "resident-status") parseResidentStatus(receipt.body);
-        currentBoot = observedBoot;
-      }
-      row.context = { kit: frozen.package, runtime, serial, bootId: currentBoot, locale: language };
-      if (request.action === "snapshot" && r.exitCode === 0) snapshotBoot = currentBoot;
-      if (firstBootCaptureDeadline !== null && request.action === "snapshot" && uiWarmupDeadline(r, serial)) throw new UiWarmupDeadline("first-boot Accessibility metadata traversal deadline; failed action retained");
-      return r;
-    } finally { if (normalSnapshot) snapshotReadbackDeadline = null; }
-  };
+  const probe = createProbe({ ownership, c, record, state: dispatch, evidence });
+  const uiAdapter = createUiAdapter({ evidence, state: dispatch, ownership, record, probe, frozen, native, monitorLive });
   let ui: InstallerUi;
   const inspect = async (preparation = false, required = false) => {
     const r = required ? await captureBootObservation(ui) : await ui.call({ action: "inspect" });
@@ -2468,31 +4030,9 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     await ui.tap(tab);
     const firstThemeSnapshot=evidence.actions.length;
     let nodes=await ui.snapshot();
-    const seen=new Set<string>();
-    for(let attempt=0;attempt<20;attempt++) {
-      const lists=nodes.filter(n=>n.packageName===SETTINGS&&n.resource===SETTINGS+":id/recyclerview_theme_pic"&&n.enabled&&n.windowRef?.type===1&&n.windowRef.inputFocused&&n.windowRef.rootPackage===SETTINGS);
-      if(lists.length!==1) throw new Unavailable("native Display theme list absent or ambiguous");
-      const list=lists[0];
-      const titles=nodes.filter(n=>n.packageName===SETTINGS&&n.resource===SETTINGS+":id/tv_title"&&["Classic","Speedy Dash"].includes(n.text)&&n.enabled&&n.windowRef===list.windowRef);
-      const visible=(n:UiNode)=>n.visibleToUser===true&&n.bounds[2]>n.bounds[0]&&n.bounds[3]>n.bounds[1];
-      const ready=titles.length===2&&titles.every(title=>{
-        const card=nodes[title.parent!];
-        return visible(title)&&card&&card.resource===SETTINGS+":id/rl_root"&&card.enabled&&card.clickable&&card.windowRef===list.windowRef&&visible(card);
-      });
-      if(ready) break;
-      const scroll=uniqueNode(nodes,n=>n.packageName===SETTINGS&&n.resource===SETTINGS+":id/display_scroll"&&n.scrollable&&n.visibleToUser&&focusedApplication(n));
-      const [l,t,r,b]=scroll.bounds, anchor=titles.find(n=>!visible(n))??list, raw=anchor.rawBounds??anchor.bounds;
-      const up=raw[1]>=b,down=raw[3]<=t;
-      if((!up&&!down)||list.windowRef!==scroll.windowRef) throw new Unavailable("theme list hidden without usable scroll direction");
-      const signature=JSON.stringify([raw,scroll.bounds]);
-      if(seen.has(signature)||attempt===19) throw new Unavailable("native theme list bounded seek stalled");
-      seen.add(signature);
-      const distance=up?raw[1]-b:t-raw[3],height=b-t,step=Math.floor(height*(distance<height*.5?.18:.4)),x=Math.floor(l+Math.min(16,(r-l)*.01)),mid=Math.floor((t+b)/2);
-      await ui.call({action:"swipe",x1:x,x2:x,y1:Math.floor(mid+(up?step/2:-step/2)),y2:Math.floor(mid+(up?-step/2:step/2)),milliseconds:400,...ui.gestureAuthority(scroll)});
-      nodes=await ui.snapshot();
-    }
+    nodes = await seekLauncherThemeList(ui, nodes);
     const theme=selectedLauncherTheme(nodes);
-    const action=evidence.actions.slice(firstThemeSnapshot).findLast((a:any)=>a.nativeOperation==="session.ui" || (a.args[0]==="--emulator-check" && JSON.parse(readFileSync(a.args[1],"utf8")).action==="snapshot"));
+    const action=finalThemeAction(evidence,firstThemeSnapshot);
     const artifact=launcherThemeSnapshotProof(evidence,action,nodes,before.boot);
     const after=await bootObservation();
     if(before.boot!==after.boot || !before.bootCompleted || !after.bootCompleted) throw new Error("selected launcher theme snapshot boot differs");
@@ -2511,12 +4051,11 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     if (selected.boot !== before.boot || selected.theme.label !== label) throw new Error("native theme selection readback differs");
     return selected;
   };
-  const screenshot = async (name: string, display: "primary" | "secondary" = "primary") => {
-    if (deferred) return null;
+  const screenshot = async (name: string, display: "primary" | "secondary" = "primary") => requestScreenshot(deferred, async () => {
     if (native) {
       await ownership();
       const before = await bootObservation();
-      const source = join(c.voyemuRoot, ".local/build/tmp", "voboost-capture-" + randomUUID());
+      const source = screenshotStage(c.voyemuRoot);
       const bundle = await native.capture(source);
       const action = evidence.actions.findLast((a:any)=>a.nativeOperation==="session.screenshot");
       const after = await bootObservation();
@@ -2565,7 +4104,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
         runtime,
       });
     return shot.file;
-  };
+  });
   const fullVerify = async () => {
     await ownership();
     if (native) { await native.waitAndroid(); const action=evidence.actions.at(-1); action.nativeOperation="session.wait"; persist(); return; }
@@ -2596,151 +4135,8 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
   const bootReadinessBudgetMs = () => native ? 600000 : voyemuInvocation(c, "verify").timeoutMs;
   const bootTransitions = new BootTransition();
   const initialObservation = new InitialObservation();
-  const bootCheck = async (kind: string, before: string | null, exactAfter?: string) => {
-    const row: Boot = {
-      id: `boot-${evidence.boots.length + 1}`,
-      caseNumber,
-      kind,
-      status: "unavailable",
-      reason: "capture pending",
-      before,
-      after: null,
-      verifiedBoot: null,
-      actions: [],
-      screenshot: null,
-    };
-    evidence.boots.push(row);
-    bootTiming("boot-check-start", { kind, before });
-    const first = evidence.actions.length;
-    // Readiness includes the existing bounded Voyemu verify contract, not UI capture.
-    bootBudgetPhase = "readiness";
-    const readinessDeadline = performance.now() + (native ? 600000 : voyemuInvocation(c, "verify").timeoutMs);
-    firstBootCaptureDeadline = readinessDeadline;
-    installerRebootCapture = /^installer-[0-9]+$/.test(kind);
-    try {
-      const pre = /^installer-[0-9]+$/.test(kind)
-        ? await installerBootObservation(Number(kind.slice(10)), before, bootObservation, () => new Promise((resolve) => setTimeout(resolve, 1000)), (observed) => {
-          // Retain a real incomplete boot identity; its missing verification remains unavailable.
-          row.after = observed.boot;
-          row.observation = { actionId: observed.actionId, finishedMonotonicNs: observed.finishedMonotonicNs, rebootCount: observed.rebootCount };
-          persist();
-        })
-        : await (native ? nativeBootReady(() => nativeBootObservation(readinessDeadline), before, exactAfter, ownership, () => new Promise(resolve => setTimeout(resolve, 100)), readinessDeadline) : bootObservation());
-      row.after = pre.boot;
-      row.observation = { actionId: pre.actionId, finishedMonotonicNs: pre.finishedMonotonicNs, rebootCount: pre.rebootCount };
-      if (!pre.bootCompleted) throw new Unavailable("guest boot completion was not observed");
-      if (/^installer-[0-9]+$/.test(kind) && pre.rebootCount !== Number(kind.slice(10)))
-        throw new Unavailable("installer durable phase does not identify this intermediate boot");
-      if (!before || pre.boot === before || (exactAfter && pre.boot !== exactAfter))
-        throw new Unavailable("new boot was not independently captured");
-      let post = pre;
-      for (let attempt = 1; ; attempt++) {
-        if (performance.now() >= readinessDeadline) throw new Unavailable("boot verification readiness deadline expired");
-        if (/^installer-[0-9]+$/.test(kind) || kind === "cache-recovery") monitorLive();
-        await ownership();
-        const fence = await (native ? nativeBootObservation(readinessDeadline) : bootObservation());
-        if (fence.boot !== pre.boot || !fence.bootCompleted || (/^installer-[0-9]+$/.test(kind) && fence.rebootCount !== pre.rebootCount))
-          throw new Unavailable("verify crossed an installer/guest reboot boundary");
-        bootTiming("verify-start", { kind, bootId: pre.boot, attempt });
-        if (native) {
-          await native.waitAndroid();
-          const action=evidence.actions.at(-1); action.nativeOperation="session.wait";
-          post=await nativeBootObservation(readinessDeadline);
-          if(post.boot!==pre.boot || !post.bootCompleted || (/^installer-[0-9]+$/.test(kind) && post.rebootCount!==pre.rebootCount)) throw new Unavailable("native readiness crossed guest boot");
-          bootTiming("native-readiness-complete",{kind,bootId:pre.boot,attempt});
-          break;
-        }
-        const r = await record(voyemuInvocation(c, "verify"));
-        // Do not mask a timed-out verify with the next exhausted-deadline probe.
-        if (r.timedOut) throw new Unavailable("boot verification readiness process timed out");
-        post = await bootObservation();
-        if (post.boot !== pre.boot || !post.bootCompleted || (/^installer-[0-9]+$/.test(kind) && post.rebootCount !== pre.rebootCount))
-          throw new Unavailable("verify crossed an installer/guest reboot boundary");
-        try {
-          verifyVoyemu(r, c.voyemuProfile, machine.checks);
-          bootTiming("verify-complete", { kind, bootId: pre.boot, attempt });
-          break;
-        } catch (error) {
-          if (!secondScreenStarting(r, c.voyemuProfile, machine.checks)) throw error;
-          bootTiming("verify-second-screen-starting", { kind, bootId: pre.boot, attempt });
-        }
-      }
-      row.verifiedBoot = post.boot;
-      // Only this closed completed reboot path arms recovery; ordinary probe() never does.
-      if (native) {
-        await ownership();
-        bootTransitions.arm(before!, { sessionId: runtime!.sessionId, pid: runtime!.pid, bootId: post.boot, profile: c.voyemuProfile });
-      }
-      // Capture owns its own finite budget only after verified same-boot readiness.
-      bootBudgetPhase = "capture";
-      const captureDeadline = performance.now() + 180000;
-      firstBootCaptureDeadline = captureDeadline;
-      bootTiming("ui-capture-budget-start", { kind, bootId: post.boot, budgetMs: 180000 });
-      if (!/^installer-[0-9]+$/.test(kind) && kind !== "cache-recovery") {
-        await ui.call({ action: "key", key: "home" });
-        await ui.call({ action: "open-settings" });
-      }
-      const guard = async () => {
-        if (/^installer-[0-9]+$/.test(kind) || kind === "cache-recovery") monitorLive();
-        await ownership();
-        const captured = await bootObservation();
-        if (captured.boot !== post.boot || !captured.bootCompleted || (/^installer-[0-9]+$/.test(kind) && captured.rebootCount !== pre.rebootCount))
-          throw new Unavailable("UI capture crossed a reboot");
-      };
-      const capture = async (attempt: number) => {
-        if (/^installer-[0-9]+$/.test(kind) || kind === "cache-recovery") monitorLive();
-        bootTiming("ui-capture-start", { kind, bootId: post.boot, attempt });
-        try {
-          const home = async () => {
-            const value = await native!.call("session.status");
-            primaryHome(value, nativeConfig!.session, runtime!, post.boot);
-            const action = evidence.actions.findLast((a:any) => a.nativeOperation === "session.status");
-            action.context = { kit:frozen.package, runtime, serial, bootId:post.boot, locale:language };
-            persist();
-            return action.id as number;
-          };
-          const nativeHome = bootPrimaryHomeProof(native !== null, kind, deferred);
-          const beforeHome = nativeHome ? await home() : null;
-          row.screenshot = await screenshot(attempt === 1 ? row.id : `${row.id}-retry-${attempt}`);
-          if (nativeHome) {
-            const captureAction = evidence.actions.findLast((a:any) => a.nativeOperation === "session.screenshot");
-            primaryHomeCaptureBoot(nativeCaptureAction(evidence, captureAction), post.boot);
-            row.homeProof = { before: beforeHome!, capture: captureAction.id, after: await home() };
-          } else {
-            const nodes = await ui.snapshot();
-            if (kind === "installer-1" && nodes.some(node => node.windowRef?.type === 1 && (node.windowRef.active || node.windowRef.inputFocused) && node.windowRef.rootPackage !== "com.qinggan.app.launcher"))
-              throw new Error("first-boot UI foreground owner differs");
-          }
-        } finally {
-          bootTiming("ui-capture-complete", { kind, bootId: post.boot, attempt });
-        }
-      };
-      if (kind === "installer-1") {
-        firstBootCaptureDeadline = captureDeadline;
-        try {
-          await captureFirstBoot(capture, guard, () => performance.now() < captureDeadline - 45000);
-        } finally { firstBootCaptureDeadline = null; }
-      } else { await capture(1); await guard(); }
-      if (deferred) { row.semanticStatus = "passed"; row.status = "unavailable"; row.reason = "Readiness, Enforcing, boot identity and fresh UI hierarchy passed; image capture deferred"; }
-      else { row.status = "passed"; row.reason = native ? "new boot, owned native session readiness, Enforcing and fresh UI capture" : "new boot, exact prepared inventory, Enforcing and fresh UI capture"; }
-    } catch (e) {
-      row.reason = String(e);
-      row.status =
-        e instanceof Unavailable ||
-        /owns the selected device transaction|offline|closed/i.test(String(e)) ||
-        (/^installer-[0-9]+$/.test(kind) && String(e).endsWith("differs: boot"))
-          ? "unavailable"
-          : "failed";
-      if (row.status === "failed") monitorResult = e as Error;
-    } finally {
-      installerRebootCapture = false;
-      firstBootCaptureDeadline = null;
-      row.actions = evidence.actions.slice(first).map((a: any) => a.id);
-      bootTiming("boot-check-complete", { kind, bootId: row.after, status: row.status, reason: row.reason });
-      persist();
-    }
-    return row;
-  };
+  const bootCheck = createBootCheck({ evidence, state: dispatch, bootTiming, native, c, bootObservation, nativeBootObservation,
+    ownership, persist, monitorLive, record, machine, bootTransitions, nativeConfig, frozen, deferred, screenshot });
   const reboot = async () => {
     const pre = await bootObservation();
     const r = native ? await (async () => {
@@ -2846,29 +4242,15 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
           const row = await bootCheck(`installer-${n}`, n === 1 ? before : (previous?.after ?? null));
           monitorLive();
           if (n !== 1) return;
-          if (!row.after) {
-            try { await rejectFailedInstall(acceptance, before, bootObservation, request => ui.call(request)); }
-            catch (error) { throw new Error("install observation failed; negative acceptance unavailable; writer remains bounded by native deadline", { cause: error }); }
-            throw new Error(`install acceptance rejected after failed boot observation: ${row.reason}`);
-          }
-          const request = { ...acceptance, bootId: row.after, rebootCount: 1 as const, decision: row.status === "passed" || (fullSemantic && semanticBoot(row)) ? "accept" as const : "reject" as const };
-          if (row.status !== "passed" && !(fullSemantic && semanticBoot(row))) {
-            try { await ui.call(installAcceptanceAction(request)); } catch {}
-            throw new Error(`install acceptance rejected: ${row.reason}`);
-          }
-          // Status is independently correlated before consumption; command success alone is never acceptance.
-          try {
-            const statusRequest = { ...request, decision: "status" as const };
-            const waiting = installAcceptanceReceipt((await ui.call(installAcceptanceAction(statusRequest))).body, statusRequest);
-            if (waiting.state !== "waiting") throw new Error("install acceptance was not waiting after verification");
-            monitorLive();
-            const accepted = installAcceptanceReceipt((await ui.call(installAcceptanceAction(request))).body, request);
-            if (accepted.state !== "accepted" || accepted.expiresMonotonicMs !== waiting.expiresMonotonicMs) throw new Error("install acceptance consumption differs");
-            bootTiming("install-acceptance-consumed", { bootId: row.after, transactionId: acceptance.transactionId });
-          } catch (error) {
-            if (!installerMonitorStopped) { try { await ui.call(installAcceptanceAction({ ...request, decision: "reject" })); } catch {} }
-            throw error;
-          }
+          await settleFirstInstallAcceptance({
+            acceptance, before, row,
+            observe: bootObservation,
+            call: request => ui.call(request),
+            live: monitorLive,
+            stopped: () => installerMonitorStopped,
+            passed: row => fullSemantic && semanticBoot(row),
+            consumed: event => bootTiming("install-acceptance-consumed", event),
+          });
         });
         // Preserve rejection without an unhandled promise while the install child is completing.
         monitor.catch(error => { monitorResult = error; });
@@ -2885,12 +4267,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       await monitor.catch(() => {});
       installerActive = false;
     }
-    if (monitorResult) {
-      try { resultOk(result); }
-      catch (error) { throw new Error(`${monitorResult}; installer child: ${error}`, { cause: monitorResult }); }
-      throw monitorResult;
-    }
-    resultOk(result);
+    settleInstallChild(monitorResult, () => resultOk(result));
     if (!armed) throw new Error("install acceptance armed receipt absent");
     const rows = preparationReceipts(result, serial, digest(readFileSync(join(c.closure, "voboost.json"))));
     installPreparation.push({ actionId: result.actionId!, rows, artifacts: evidence.actions.find((action: any) => action.id === result.actionId).artifacts.map((artifact: any) => artifact.path) });
@@ -2901,83 +4278,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     )
       throw new Error("install completion identity differs");
     await monitor;
-    const final = await bootCheck("installer-terminal", before);
-    if (final.status !== "passed" && !(fullSemantic && semanticBoot(final))) throw new Error(final.reason);
-    const completed = await bootObservation();
-    if (completed.rebootCount === null || completed.rebootCount < 1 || completed.rebootCount > 16) {
-      evidence.boots.push({
-        id: `boot-${evidence.boots.length + 1}`,
-        caseNumber,
-        kind: "installer-boot-count-unavailable",
-        status: "unavailable",
-        reason: "current durable install document does not expose bounded reboot count",
-        before,
-        after: completed.boot,
-        verifiedBoot: null,
-        actions: [],
-        screenshot: null,
-      });
-    } else
-      for (let n = 1; n <= completed.rebootCount; n++)
-        if (!seen.has(n)) {
-          evidence.boots.push({
-            id: `boot-${evidence.boots.length + 1}`,
-            caseNumber,
-            kind: `installer-${n}`,
-            status: "unavailable",
-            reason:
-              "durable reboot count identifies this boundary, but progress window was not independently captured",
-            before: null,
-            after: null,
-            verifiedBoot: null,
-            actions: [],
-            screenshot: null,
-          });
-        }
-    const readStatus = async () => {
-      const result = await cli(["--status"]);
-      resultOk(result);
-      const status = jsonReceipt(result.stdout);
-      if (status.deviceSerial !== serial || status.installedVersion !== manifest.releaseIdentity || status.contentRelation !== "same") throw new Error("installed status differs");
-      return status;
-    };
-    const initial = await readStatus();
-    if (initial.health === "healthy") return;
-    if (initial.health !== "degraded" || initial.diagnostic !== "resident status: status.json contains an unhealthy selected injection" || initial.daemonStatus !== "running" || initial.startupMode !== startup || !/^[a-f0-9]{64}$/.test(initial.activeGeneration)) throw new Error("installed status differs");
-    const deadline = performance.now() + 10000;
-    for (let attempt = 0; attempt < 20 && performance.now() < deadline; attempt++) {
-      await ownership();
-      const receipt = await ui.call({ action: "resident-status" });
-      const observed = parseResidentStatus(receipt.body);
-      await ownership();
-      if (performance.now() >= deadline) throw new Error("post-install readiness exhausted");
-      if (observed.boot !== completed.boot || !observed.bootCompleted) throw new Error("post-install readiness boot differs");
-      const residentDocument = observed.body.split("\nresident-status:\n/data/voboost/status.json\n")[1];
-      if (!residentDocument || !/^[^\r\n]+\n\n$/.test(residentDocument)) throw new Error("post-install resident status document envelope differs");
-      const resident = inspectionResident(observed.body);
-      residentStatusShape(resident);
-      if (resident.schemaVersion !== 1 || resident.releaseIdentity !== manifest.releaseIdentity || resident.manifestSha256 !== digest(readFileSync(join(c.closure, "voboost.json"))) || resident.generationId !== initial.activeGeneration || resident.catalogSha256 !== digest(readFileSync(join(c.closure, "agents.json"))) || resident.startupMode !== startup || resident.state !== "ready" || resident.killed !== false || resident.panic !== false || !Array.isArray(resident.injections) || !resident.injections.length) throw new Error("post-install resident authority differs");
-      if (!Array.isArray(resident.executors) || resident.executors.length !== 1 || resident.executors.some((row: any) => !row || row.id !== "ui-qinggan" || JSON.stringify(row.processes) !== JSON.stringify([SETTINGS]) || JSON.stringify(row.surfaces) !== JSON.stringify(["settings"]) || Object.keys(row).sort().join(",") !== "id,processes,surfaces")) throw new Error("post-install executors malformed");
-      let pending = false;
-      const identities = new Set<string>();
-      for (const row of resident.injections) {
-        if (!STABLE.includes(row.id) || !/^[A-Za-z][A-Za-z0-9_.:-]{0,254}$/.test(row.process)) throw new Error("post-install injection malformed");
-        const identity = `${row.id}:${row.process}`;
-        if (identities.has(identity)) throw new Error("post-install injection duplicated");
-        identities.add(identity);
-        if (row.state === "active" && row.reason === "ready" || row.state === "waiting" && row.reason === "target-waiting" || row.state === "skipped-coexist" && row.reason === "foreign-footprint") continue;
-        if (row.state === "waiting" && ["owned-worker-waiting", "native-init-pending"].includes(row.reason)) { pending = true; continue; }
-        throw new Error("post-install injection hard fault");
-      }
-      if (pending) continue;
-      const final = await readStatus();
-      const confirmed = await bootObservation();
-      if (confirmed.boot !== completed.boot || !confirmed.bootCompleted) throw new Error("post-install readiness boot differs");
-      if (performance.now() >= deadline) throw new Error("post-install readiness exhausted");
-      if (final.health !== "healthy" || final.activeGeneration !== initial.activeGeneration || final.startupMode !== startup || final.daemonStatus !== "running") throw new Error("installed status differs after readiness");
-      return;
-    }
-    throw new Error("post-install readiness exhausted");
+    await finishInstall({ bootCheck, before, fullSemantic, bootObservation, evidence, state: dispatch, seen, cli, manifest, ownership, c });
   };
   const settingsForeground = async (nodes: UiNode[], operation: string) => {
     try { settingsTab(nodes); }
@@ -2986,182 +4287,10 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       throw new Error(`${operation}: ${String(error)}`);
     }
   };
-  const open = async () => {
-    // One existing snapshot readback budget encloses navigation and recovery.
-    const previousDeadline = settingsNavigationDeadline;
-    const deadline = Math.min(performance.now() + 180000, firstBootCaptureDeadline ?? Infinity, previousDeadline ?? Infinity);
-    settingsNavigationDeadline = deadline;
-    let reads = 0;
-    const snapshot = async () => {
-      if (++reads > 32 || performance.now() >= deadline) throw new Error("Settings navigation read/deadline budget exhausted");
-      return ui.snapshot();
-    };
-    try {
-    const before = await bootObservation();
-    if (!before.bootCompleted) throw new Error("Settings navigation requires completed boot");
-    if (native) {
-      let system;
-      try { system = await native.system({ timeout_ms: 5000 }); }
-      catch { throw new Unavailable("Settings navigation power preflight unavailable"); }
-      const power = system.value?.power;
-      const state = { boot: system.boot_id, valueBoot: system.value?.boot_id,
-        status: power?.status, complete: power?.complete, displayReady: power?.display_ready,
-        wakefulness: power?.wakefulness, display: power?.display_state };
-      if (system.boot_id !== before.boot || system.value?.boot_id !== before.boot ||
-          power?.status !== "ready" || power.complete !== true || power.display_ready !== true ||
-          power.wakefulness !== "Awake" || power.display_state !== "ON") {
-        throw new Unavailable("Settings navigation power preflight rejected: " + JSON.stringify(state));
-      }
-    }
-    let recovered = false;
-    const sameBoot = async () => {
-      await ownership();
-      const current = await bootObservation();
-      if (!current.bootCompleted || current.boot !== before.boot) throw new Error("Settings navigation crossed boot");
-      if (performance.now() >= deadline) throw new Error("Settings navigation deadline expired");
-    };
-    const recoverPrimaryFocus = async (nodes: UiNode[]) => {
-      const selected = nodes.filter(n => n.packageName === SETTINGS && n.text === "Voboost" && n.clickable && n.checked && n.windowRef?.type === 1 && n.windowRef.rootPackage === SETTINGS && !n.windowRef.active && !n.windowRef.inputFocused);
-      if (selected.length !== 1) throw new Error("unfocused selected Voboost pane unavailable");
-      if (recovered) throw new Error("Settings primary focus recovery already consumed");
-      await sameBoot();
-      const owner = await inspect();
-      const focuses = owner.body.split("\n").filter(line => /^  mCurrentFocus=/.test(line));
-      if (owner.boot !== before.boot || !owner.bootCompleted || focuses.length !== 1 || !/^  mCurrentFocus=Window\{[0-9a-f]+ u0 com\.qinggan\.app\.launcher\/com\.qinggan\.secondlauncher\.activity\.SecondMainActivity\}$/.test(focuses[0])) throw new Error("Settings navigation foreground owner is not the known secondary launcher");
-      await sameBoot();
-      recovered = true;
-      await ui.call({ action: "key", key: "home" });
-      await ui.call({ action: "open-settings" });
-      await sameBoot();
-    };
-    let current = await snapshot();
-    if(current.some(n=>n.packageName==="com.qinggan.app.launcher" && n.resource==="com.qinggan.app.launcher:id/force_ev_switcher" && n.visibleToUser===true)) {
-      const target=drawerCloseTarget(current);
-      const closedWindow=target.node.windowRef!.id;
-      await ui.call({action:"gesture",x1:target.x,y1:target.y,x2:target.x2,y2:target.y,milliseconds:target.milliseconds,...ui.gestureAuthority(target.node,true)});
-      const closeDeadline=Math.min(deadline,performance.now()+10000);
-      while(performance.now()<closeDeadline) {
-        current=await ui.snapshot();
-        if(!(current as UiNodes).windowRefs?.some(w=>w.id===closedWindow && w.rootPackage==="com.qinggan.app.launcher")) break;
-      }
-      if((current as UiNodes).windowRefs?.some(w=>w.id===closedWindow && w.rootPackage==="com.qinggan.app.launcher"))
-        throw new Unavailable("Settings navigation drawer did not close after accepted gesture");
-      await sameBoot();
-    }
-    if (selectedSettingsTab(current)) { await sameBoot(); return; }
-    const selectedUnfocused = current.some(n => n.packageName === SETTINGS && n.text === "Voboost" && n.checked && n.windowRef?.type === 1 && !n.windowRef.active && !n.windowRef.inputFocused);
-    if (selectedUnfocused) await recoverPrimaryFocus(current);
-    else await ui.call({ action: "open-settings" });
-    for (let i = 0; i < 32 && reads < 32 && performance.now() < deadline; i++) {
-      // Root boot probes invalidate InstallerUi tokens: guard before the fresh UI read.
-      await sameBoot();
-      const nodes = await snapshot();
-      current = nodes;
-      const hiddenMenu = hiddenVoboostMenuScroll(nodes);
-      if (hiddenMenu) {
-        const [l, t, r, b] = hiddenMenu.bounds;
-        const x = Math.floor((l + r) / 2);
-        await ui.call({ action: "swipe", x1: x, x2: x, y1: Math.floor(t + (b - t) * 0.15), y2: Math.floor(t + (b - t) * 0.85), milliseconds: 400, ...ui.gestureAuthority(hiddenMenu) });
-        await sameBoot();
-        continue;
-      }
-      const tab = nodes.filter(n => n.packageName === SETTINGS && focusedApplication(n) && n.text === "Voboost" && n.clickable && n.visibleToUser === true);
-      if (tab.length === 1) {
-        if (!tab[0].checked) await ui.tap(tab[0]);
-        current = await snapshot();
-        if (selectedSettingsTab(current)) { await sameBoot(); return; }
-        // Input delivery is not selection completion. Allow bounded read-only
-        // readback while the focused pane changes; never replay the tap.
-        while (reads < 32 && performance.now() < deadline && !selectedSettingsTab(current)) {
-          const unfocusedSelection = current.some(n => n.packageName === SETTINGS && n.text === "Voboost" && n.checked && n.windowRef?.type === 1 && !n.windowRef.active && !n.windowRef.inputFocused);
-          if (unfocusedSelection) break;
-          const pendingTab = current.filter(n => n.packageName === SETTINGS && focusedApplication(n) && n.text === "Voboost" && n.clickable);
-          if (pendingTab.length !== 1) throw new Error("Settings selection lost focused Voboost tab");
-          await sameBoot();
-          current = await snapshot();
-        }
-        if (selectedSettingsTab(current)) { await sameBoot(); return; }
-        const unfocusedSelection = current.some(n => n.packageName === SETTINGS && n.text === "Voboost" && n.checked && n.windowRef?.type === 1 && !n.windowRef.active && !n.windowRef.inputFocused);
-        if (!unfocusedSelection) throw new Error("Settings selection not observed within read/deadline budget");
-        await recoverPrimaryFocus(current);
-        current = await snapshot();
-        if (selectedSettingsTab(current)) { await sameBoot(); return; }
-        // A fresh focused unchecked tab after HOME/open is a new navigation target.
-        const freshTab = current.filter(n => n.packageName === SETTINGS && focusedApplication(n) && n.text === "Voboost" && n.clickable && !n.checked);
-        if (freshTab.length !== 1) throw new Error("Settings primary focus recovery did not yield fresh selected or selectable Voboost tab");
-        await ui.tap(freshTab[0]);
-        current = await snapshot();
-        if (!selectedSettingsTab(current)) throw new Error("Settings primary focus recovery failed selected focused readback");
-        await sameBoot();
-        return;
-      }
-
-    }
-    await settingsForeground(current, "open Settings");
-    throw new Error("Voboost tab absent after bounded Settings startup");
-    } finally { settingsNavigationDeadline = previousDeadline; }
-  };
-  const settingsScrollBox = (nodes: UiNode[]) => uniqueNode(nodes, (n) => {
-      if (n.packageName !== SETTINGS || !n.scrollable) return false;
-      let parent = n.parent;
-      while (parent !== null) {
-        if (nodes[parent]?.resource === `${SETTINGS}:id/main_contentView`) return true;
-        parent = nodes[parent]?.parent ?? null;
-      }
-      return false;
-    });
-  const scroll = async (direction: "up" | "down", current?: UiNode[], fraction = 0.70) => {
-    const nodes = current ?? await ui.snapshot();
-    await settingsForeground(nodes, `scroll ${direction}`);
-    const box = settingsScrollBox(nodes);
-    const [l, t, r, b] = box.bounds;
-    const x = Math.floor((l + r) / 2);
-    await ui.call({
-      action: "swipe",
-      x1: x,
-      y1: Math.floor(direction === "down" ? t + (b - t) * (0.5 + fraction / 2) : t + (b - t) * (0.5 - fraction / 2)),
-      x2: x,
-      y2: Math.floor(direction === "down" ? t + (b - t) * (0.5 - fraction / 2) : t + (b - t) * (0.5 + fraction / 2)),
-      milliseconds: 400,
-      ...ui.gestureAuthority(box),
-    });
-  };
-  const seekAgentControl = async (title: string, initial?: UiNode[]) => {
-    let nodes = initial ?? await ui.snapshot(), previous = "", stationary = 0;
-    for (let attempt = 0; attempt < 32; attempt++) {
-      await settingsForeground(nodes, "agent checkbox navigation");
-      if (agentControl(nodes, SETTINGS, title)) return nodes;
-      const box = settingsScrollBox(nodes);
-      const direction = agentScrollDirection(nodes, SETTINGS, title, box);
-      const signature = JSON.stringify(nodes.filter(n => n.packageName === SETTINGS).map(n => [n.text,n.bounds,n.checked]));
-      stationary = signature === previous ? stationary + 1 : 0;
-      if (stationary >= 2) break;
-      previous = signature;
-      await scroll(direction, nodes, 0.25);
-      nodes = await ui.snapshot();
-    }
-    throw new Unavailable("agent checkbox unavailable after bounded target-aware navigation");
-  };
-  const top = async (openFirst = true) => {
-    if (!copy) throw new Unavailable(`source-bound language labels unavailable: ${copyFailure}`);
-    if (openFirst) await open();
-    for (let i = 0; i < 8; i++) {
-      const nodes = await ui.snapshot();
-      await settingsForeground(nodes, "panel top");
-      if (
-        nodes.some(
-          (n) =>
-            n.packageName === SETTINGS && focusedApplication(n) &&
-            Object.values(copy!.languages).some((captions) => captions.startup.some((choice) => choice.label === n.text)) &&
-            n.checkable &&
-            n.bounds[3] - n.bounds[1] >= 50,
-        )
-      )
-        return nodes;
-      await scroll("up", nodes);
-    }
-    throw new Error("startup controls not visible");
-  };
+  const open = () => openSettings({ ui, native, bootObservation, ownership, inspect, settingsForeground, deadlines: dispatch });
+  const scroll = (direction: "up" | "down", current?: UiNode[], fraction?: number) => createSettingsScroll(ui, settingsForeground)(direction, current, fraction);
+  const seekAgentControl = (title: string, initial?: UiNode[]) => createAgentSeek(ui, settingsForeground, scroll)(title, initial);
+  const top = (openFirst = true) => settingsTop({copy, copyFailure, open, ui, settingsForeground, scroll}, openFirst);
   const tapText = async (text: string, packageName = SETTINGS) => {
     const nodes = await ui.snapshot();
     await ui.tap(
@@ -3209,92 +4338,10 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     throw new Error("System menu not found after bounded live scrolling");
   };
   // Language is owned by the OEM Display picker. Voboost has no language radio.
-  const observedLanguage = async (): Promise<Language> => {
-    await top();
-    const current = await observations();
-    let observed: ReturnType<typeof renderLocale>;
-    try { observed = renderLocale(current.logData.diagnostics); }
-    catch (error) { throw new Unavailable(`system locale render observation unavailable: ${error}`); }
-    const actual = observed.fields.effectiveLanguage;
-    const system = observed.fields.defaultLocale?.toLowerCase().replace(/_/g, "-");
-    if (!["en", "ru", "zh"].includes(actual) || !system ||
-        (actual === "zh" ? !/^zh(?:-cn|-hans(?:-cn)?)?$/.test(system) : actual === "ru" ? !/^ru(?:-|$)/.test(system) : /^zh(?:-cn|-hans(?:-cn)?)?$/.test(system)))
-      throw new Unavailable("effective UI language has no matching observed system locale");
-    language = actual as Language;
-    return language;
-  };
+  const observedLanguage = () => readSettingsLanguage({top, observations, state: dispatch});
   let admittedI18n: ReturnType<typeof admitI18nSystemPicker> | null = null;
-  const setLanguage = async (want: Language) => {
-    if (!copy) throw new Unavailable(`source-bound language copy unavailable: ${copyFailure}`);
-    if (want === "ru" && !admittedI18n) throw new Unavailable("OEM Russian picker contribution requires admitted agent-i18n-ru runtime");
-    const baseline = await observations();
-    await ui.call({ action: "open-settings" });
-    let nodes = await ui.snapshot();
-    const menu = uniqueNode(nodes, node => node.packageName === SETTINGS && focusedApplication(node) && node.resource === `${SETTINGS}:id/menu_radio_display` && node.clickable);
-    await ui.tap(menu);
-    const resource = `${SETTINGS}:id/display_language_radio_${want === "zh" ? "chinese" : "english"}`;
-    const choices = (tree: UiNode[]) => {
-      const groups = tree.filter(node => node.packageName === SETTINGS && focusedApplication(node) && node.resource === `${SETTINGS}:id/display_language_radio_group`);
-      if (groups.length > 1) throw new Error("OEM language picker group is ambiguous");
-      const inside = (node: UiNode) => {
-        const seen = new Set<number>(); let parent = node.parent;
-        while (parent !== null) {
-          if (seen.has(parent) || !tree[parent]) return false;
-          if (tree[parent] === groups[0]) return true;
-          seen.add(parent); parent = tree[parent].parent;
-        }
-        return false;
-      };
-      return tree.filter(node => node.packageName === SETTINGS && focusedApplication(node) && inside(node) && node.checkable);
-    };
-    let selected = false;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      nodes = await ui.snapshot();
-      const matches = (node: UiNode) => want === "ru" ? node.text === "Русский" : node.resource === resource;
-      const candidates = choices(nodes).filter(matches);
-      if (candidates.length > 1) throw new Error("OEM language picker identity is ambiguous");
-      if (candidates.length === 1) {
-        if (!candidates[0].checked) await ui.tap(candidates[0]);
-        const checked = choices(await ui.snapshot()).filter(node => node.checked);
-        if (checked.length !== 1 || !matches(checked[0])) throw new Unavailable("OEM language picker selection lacks fresh checked readback");
-        selected = true; break;
-      }
-      await scroll("down", nodes);
-    }
-    if (!selected) throw new Unavailable("proven OEM Display language radio is not exposed");
-    await open();
-    await top(false);
-    const current = await observations();
-    const observed = renderLocale(fresh(baseline, current));
-    const system = observed.fields.defaultLocale?.toLowerCase();
-    if (observed.fields.effectiveLanguage !== want || !system || !new RegExp("^"+want+"(?:[-_]|$)").test(system) || !new RegExp("^"+want+"(?:[-_]|$)").test(String(observed.fields.resourceLocale).toLowerCase()))
-      throw new Unavailable("OEM selection lacks fresh matching process locale and Voboost render readback");
-    language = want;
-  };
-  const selectStartup = async (want: StartupMode) => {
-    if (!copy) unavailable(`source-bound startup labels unavailable: ${copyFailure}`);
-    const baseline = await inspect(), before = baseline.boot, caption = copy.languages[language].startup.find((row) => row.value === want)!.label;
-    await top();
-    const nodes = await ui.snapshot(), radio = uniqueNode(nodes, (node) => node.packageName === SETTINGS && focusedApplication(node) && node.checkable && node.text === caption);
-    if (!radio.checked) await ui.tap(radio);
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const observed = await inspect();
-      if (observed.boot !== before) throw new Error("startup radio mutation crossed a boot");
-      const statuses = observed.body.split("\n").filter((line) => line.startsWith("{")).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } }).filter((row: any) => Array.isArray(row?.injections));
-      if (statuses.length !== 1 || statuses[0].releaseIdentity !== manifest.releaseIdentity || statuses[0].manifestSha256 !== digest(readFileSync(join(c.closure, "voboost.json")))) unavailable("fresh root startup confirmation identity missing");
-      const current = await ui.snapshot(), selected = current.filter((node) => node.packageName === SETTINGS && focusedApplication(node) && node.checkable && node.text === caption && node.checked);
-      const savedResult = await cli(["--status"]); resultOk(savedResult);
-      const saved = jsonReceipt(savedResult.stdout);
-      startupDeferredSelection(baseline, observed, saved, { serial, releaseIdentity: manifest.releaseIdentity, manifestSha256: digest(readFileSync(join(c.closure, "voboost.json"))), want });
-      if (!current.some((node) => node.packageName === SETTINGS && focusedApplication(node) && node.text === "Voboost" && node.checked)) throw new Error("startup radio selection hid the current Voboost tab");
-      if (saved.startupMode === want && selected.length === 1) {
-        startup = want;
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-    throw new Error("startup radio/root selected mode did not confirm");
-  };
+  const setLanguage = (want: Language) => chooseLanguage({copy, copyFailure, state: dispatch, observations, ui, scroll, open, top, fresh}, want);
+  const selectStartup = (want: StartupMode) => selectStartupMode({copy, copyFailure, state: dispatch, inspect, top, ui, manifest, c, cli}, want);
   const returnInterface = async () => {
     resultOk(await cli(["--mode", "interface"]));
     startup = "interface";
@@ -3525,19 +4572,9 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     });
   };
 
-  const unavailable = (reason: string): never => {
-    throw new Unavailable(reason);
-  };
   const window = (observed: Awaited<ReturnType<typeof observations>>) => ({ boot: observed.boot, ...observed.logData });
   const fresh = (baseline: Awaited<ReturnType<typeof observations>>, current: Awaited<ReturnType<typeof observations>>) => freshDiagnostics(window(baseline), window(current));
-  const layoutAuthority = (baseline: Awaited<ReturnType<typeof observations>>, observed: Awaited<ReturnType<typeof observations>>): LayoutAuthority => {
-    const status = inspectionResident(observed.body), catalogSha256 = digest(readFileSync(join(c.closure, "agents.json")));
-    if (status.releaseIdentity !== manifest.releaseIdentity || status.manifestSha256 !== digest(readFileSync(join(c.closure, "voboost.json"))) || status.catalogSha256 !== catalogSha256) throw new Error("independent current layout release or catalog identity differs");
-    const selected = status.injections.filter((row: any) => row.id === "settings" && row.process === SETTINGS && row.state === "active");
-    if (selected.length !== 1 || typeof selected[0].documentGeneration !== "string") unavailable("independent current Settings desired revision missing");
-    const pids = [oemTargetPid(observed.body, SETTINGS)];
-    return { process: SETTINGS, generationId: status.generationId, catalogSha256, documentGeneration: selected[0].documentGeneration, targetPid: pids[0], boot: observed.boot, baselineBoot: baseline.boot, afterSequence: sequence(baseline.logData.records), records: observed.logData.records };
-  };
+  const { layoutAuthority, vehicleAuthority } = authorityReaders(c, manifest, catalog);
   const fontAuthority = (baseline: Awaited<ReturnType<typeof observations>>, observed: Awaited<ReturnType<typeof observations>>): FontAuthority => {
     if (!copy) unavailable(`source-bound font producer unavailable: ${copyFailure}`);
     const process = "com.pateonavi.naviapp", catalogSha256 = digest(readFileSync(join(c.closure, "agents.json")));
@@ -3562,15 +4599,6 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     if (endpoint.targetPid !== pids[0] || endpoint.targetStarttime !== queued.targetStarttime || endpoint.endpointEpoch !== queued.endpointEpoch || endpoint.generationId !== status.generationId || endpoint.catalogSha256 !== catalogSha256) unavailable("independent current font endpoint differs from registration");
     return { process, targetPid: pids[0], targetStarttime: queued.targetStarttime, endpointEpoch: queued.endpointEpoch, generationId: status.generationId, catalogSha256, daemonPid: publisher.daemonPid, daemonStarttime: publisher.daemonStarttime, desiredDocumentGeneration: endpoint.desiredDocumentGeneration, activityClass, boot: observed.boot, baselineBoot: baseline.boot, afterSequence: sequence(baseline.logData.records), records: observed.logData.records };
   };
-  const vehicleAuthority = (baseline: { boot: string }, observed: { boot: string; body: string; logData: ReturnType<typeof parseInstallerLogs> }, vehicle: Vehicle): VehicleAuthority => {
-    const status = inspectionResident(observed.body), catalogSha256 = digest(readFileSync(join(c.closure, "agents.json")));
-    if (status.releaseIdentity !== manifest.releaseIdentity || status.manifestSha256 !== digest(readFileSync(join(c.closure, "voboost.json"))) || status.catalogSha256 !== catalogSha256) throw new Error("vehicle release or signed catalog differs");
-    const selected = vehicleRootTarget(status.injections, catalog, vehicle);
-    const pids = [oemTargetPid(observed.body, selected.process)];
-    const queued = observed.logData.records.filter((record) => record.message === "desired-snapshot-queued").map(queuedSnapshot).findLast((fields) => fields.process === selected.process);
-    if (!queued?.targetStarttime || !queued.endpointEpoch || queued.targetPid !== pids[0] || queued.generationId !== status.generationId || queued.catalogSha256 !== catalogSha256 || (selected.documentGeneration !== undefined && queued.documentGeneration !== selected.documentGeneration)) unavailable("current resident vehicle endpoint, lifetime or desired revision missing");
-    return { boot: observed.boot, baselineBoot: baseline.boot, generationId: queued.generationId, catalogSha256, process: selected.process, targetPid: pids[0], targetStarttime: queued.targetStarttime, endpointEpoch: queued.endpointEpoch, documentGeneration: selected.documentGeneration ?? queued.documentGeneration };
-  };
   const currentVehicle = async (vehicle: Vehicle, want: boolean, baseline: Awaited<ReturnType<typeof observations>>, carryRead = false, armedWant = true) => {
     let observed = baseline, read: boolean | null = null, state = baseline.diagnosticArmed[vehicle];
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -3589,31 +4617,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     throw new Error(`CAN or root armed readback differs for ${vehicle}`);
   };
   let cachedDisablePolicy: Awaited<ReturnType<typeof readDisablePolicy>> | null = null;
-  const disablePolicy = async () => cachedDisablePolicy ??= await readDisablePolicy();
-  const readDisablePolicy = async () => {
-    const root = join(c.workspaceRoot, "voboost-agents"), receiptPath = join(dirname(c.closure), c.localArtifact ? "local-build-evidence.json" : "receipt.json");
-    const receiptBytes = readFileSync(receiptPath), receiptSha256 = digest(receiptBytes);
-    const receipt = JSON.parse(receiptBytes.toString("utf8")), catalogSha256 = digest(readFileSync(join(c.closure, "agents.json")));
-    if (c.localArtifact) {
-      await fullSourceAdmission();
-      assertLocalHostCatalog(receipt, catalogSha256);
-    } else if (receipt.schemaVersion !== 1 || receipt.kind !== "source-build" || receipt.artifacts?.["agents.json"]?.sha256 !== catalogSha256) unavailable("disable policy owning source-build catalog receipt unavailable");
-    const expected = receipt.sources?.find((row: any) => row.name === "agents"), before = await snapshotRepository("agents", root);
-    if (!c.localArtifact && JSON.stringify(before) !== JSON.stringify(expected)) unavailable("disable policy owning sources differ from installed closure");
-    const source: Record<string,string> = {};
-    for (const entry of ["ru.voboost.agents.Agent", "ru.voboost.agents.AgentAsync", "ru.voboost.agents.AgentCacheQuiescence", "ru.voboost.agents.AgentInputObserver", ...Object.values(CLASSES)]) {
-      const file = join(root, "src/main/java", entry.replaceAll(".", "/") + ".java");
-      regular(file); source[entry.startsWith("ru.voboost.agents.Agent") ? entry.split(".").at(-1)! : entry] = readFileSync(file,"utf8");
-    }
-    const admitted = admitStopModes(catalog, source);
-    if (c.localArtifact) await fullSourceAdmission();
-    if (digest(readFileSync(receiptPath)) !== receiptSha256 || digest(readFileSync(join(c.closure, "agents.json"))) !== catalogSha256) throw new Error("disable policy receipt or delivered catalog changed during admission");
-    const after = await snapshotRepository("agents", root);
-    if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error("disable policy owning sources changed during admission");
-    const file = join(c.output, "agent-disable-owning-policy.json");
-    writeFileSync(file, JSON.stringify({schemaVersion:1, sourceAuthority:c.localArtifact ? "local-artifact" : "source-build", sourceReceiptSha256:receiptSha256, source:before, ...admitted},null,2)+"\n", {flag:"wx",mode:0o600});
-    return {...admitted,file};
-  };
+  const disablePolicy = async () => cachedDisablePolicy ??= await readDisablePolicy(product, c, catalog, { fullSourceAdmission });
   const checkboxTargets = (id: string) => {
     const agent = catalog.find((row: any) => row.id === id && row.activation?.type === "checkbox");
     if (!agent || !Array.isArray(agent.targets) || !agent.targets.length) throw new Error("signed checkbox target list missing");
@@ -3686,18 +4690,6 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     await screenshot(`${vehicle}-reenabled-cancellation-restore`);
     return [baseline.archive,armed.archive,before.file,stopped.file,reset.archive,restored.archive];
   };
-  const launcherStockDisabled = async () => {
-    const title = catalog.find((agent: any) => agent.id === "launcher-apps")?.title?.[language];
-    if (!title) unavailable("signed launcher checkbox title unavailable for stock baseline");
-    await top();
-    const nodes = await seekAgentControl(title);
-    const check = agentControl(nodes, SETTINGS, title);
-    if (check) {
-      if (check.checked) unavailable("launcher agent already enabled; preserve original state instead of claiming a stock baseline");
-      return;
-    }
-    unavailable("observed disabled launcher checkbox unavailable for stock baseline");
-  };
   const launcherPage = async () => {
     const nodes = await ui.snapshot();
     const grid = (native?launcherPointerNode:uniqueNode)(nodes, (node) => node.packageName === "com.qinggan.app.launcher" && node.resource === "com.qinggan.app.launcher:id/all_app_view" && node.windowRef?.type === 1);
@@ -3712,226 +4704,23 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     await launcherFirstPage(
     async () => { launcherCurrentPage = await launcherPage(); return launcherCurrentPage.items; },
     async (items) => {
-      const grid = launcherCurrentPage.grid;
-      const [l,t,r,b] = grid.windowRef!.bounds;
-      await ui.call({ action: "gesture", x1: Math.floor(l+(r-l)*0.15), y1: Math.floor((t+b)/2), x2: Math.floor(l+(r-l)*0.85), y2: Math.floor((t+b)/2), milliseconds: 400, ...(native?ui.launcherPointerAuthority(grid):ui.gestureAuthority(grid)) });
+      await moveLauncherPage(ui, !!native, launcherCurrentPage.grid, false);
     },
     async (items) => {
-      const beforeBoot = deferred ? await inspect() : await bootObservation();
-      const before = launcherCurrentPage;
-      const indicator = (native?launcherPointerNode:uniqueNode)(before.nodes, n => n.packageName === "com.qinggan.app.launcher" && n.resource === "com.qinggan.app.launcher:id/home_page_indicator" && n.visibleToUser === true && (native || focusedApplication(n)));
-      const signature = (rows: typeof items) => JSON.stringify(rows.map(row => [row.label,row.node.bounds]));
-      if(indicator.windowRef!.id!==before.grid.windowRef!.id||signature(before.items)!==signature(items)||before.grid.windowRef!.id!==items[0].node.windowRef!.id) throw new Error("launcher page changed before indicator capture");
-      if (deferred) {
-        try {
-          const result = await launcherSemanticBoundary({
-            before, beforeBoot, indicator,
-            query: async () => {
-              const requestId = randomBytes(32).toString("hex");
-              const response = await ui.call({ action: "launcher-page-observe", requestId });
-              return { body: response.body, requestId };
-            },
-            page: launcherPage, boot: () => inspect(),
-            indicatorFor: page => (native?launcherPointerNode:uniqueNode)(page.nodes, n => n.packageName === indicator.packageName && n.resource === indicator.resource && n.visibleToUser === true && (native || focusedApplication(n))),
-          });
-          launcherCurrentPage = result.page;
-          return result.first;
-        } catch (error) {
-          if (error instanceof LauncherPageUnavailable) throw new Unavailable(error.message);
-          throw error;
-        }
-      }
-      const png = await screenshot("launcher-page-boundary");
-      const after = await launcherPage();
-      const afterIndicator = (native?launcherPointerNode:uniqueNode)(after.nodes,n=>n.packageName===indicator.packageName&&n.resource===indicator.resource&&n.visibleToUser===true&&(native || focusedApplication(n)));
-      const afterBoot = await bootObservation();
-      launcherCaptureContinuity(before, after, indicator, afterIndicator, beforeBoot, afterBoot, 180000,!!native);
-      // The boot observation consumes UI authority. Reacquire nodes before any gesture.
-      const fresh = await launcherPage();
-      const freshIndicator = (native?launcherPointerNode:uniqueNode)(fresh.nodes,n=>n.packageName===indicator.packageName&&n.resource===indicator.resource&&n.visibleToUser===true&&(native || focusedApplication(n)));
-      launcherCaptureContinuity(after, fresh, afterIndicator, freshIndicator, afterBoot, afterBoot, 180000,!!native);
-      launcherCurrentPage = fresh;
-      return launcherAppsBeginningPng(readFileSync(png),freshIndicator.bounds);
+      const result = await launcherBoundary({ deferred, native, inspect, bootObservation, screenshot, launcherPage, ui, before: launcherCurrentPage, items });
+      launcherCurrentPage = result.page;
+      return result.first;
     },
   ); return launcherCurrentPage.items; };
-  const launcherGrid = async (firstPage = false, route: "dock" | "home-swipe" = "dock") => {
-    // Select the primary OEM activity without mutating or relying on Home preferences.
-    await ui.call({ action: "open-primary-launcher" });
-    if(native) {
-      const identity=()=>JSON.stringify([nativeInputTree?.session_id,nativeInputTree?.android_pid,nativeInputTree?.source_instance,nativeInputTree?.observer_pid]);
-      const sameBoot=async()=>{await ownership();const observed=await bootObservation();if(!observed.bootCompleted) throw new Error("launcher focus boot incomplete");return observed.boot;};
-      await observePrimaryLauncher(ui,sameBoot,identity,performance.now()+15000);
-    }
-    if (route === "home-swipe") await openLauncherAppsFromHome(ui,!!native);
-    else await ui.openLauncherApps();
-    if(native) {
-      const page=await launcherPage();
-      if(launcherPrimaryPointerWindow(page.nodes)!==page.grid.windowRef || page.grid.windowRef.title!=="module-widget") throw new Error("launcher grid primary window not confirmed after entry");
-    }
-    return firstPage ? launcherBeginning() : (await launcherPage()).items;
-  };
-  const launcherVisibleInventory = async () => {
-    const beforeBoot = await bootObservation();
-    let items = await launcherGrid(true);
-    const seenPages = new Set<string>();
-    const labels = new Set<string>();
-    const signature = (rows: typeof items) =>
-      JSON.stringify(rows.map(row => [row.label, row.node.bounds]));
-    const owner = launcherCurrentPage.grid.windowRef!;
-    for (let page = 0; page < 12; page++) {
-      const key = signature(items);
-      if (seenPages.has(key)) unavailable("launcher inventory repeated a nonterminal page");
-      seenPages.add(key);
-      for (const item of items) labels.add(item.label);
-      const grid = launcherCurrentPage.grid;
-      const window = grid.windowRef!;
-      if (window.id !== owner.id || window.type !== owner.type ||
-          JSON.stringify(window.bounds) !== JSON.stringify(owner.bounds))
-        unavailable("launcher inventory window changed between pages");
-      const [l,t,r,b] = window.bounds;
-      await ui.call({
-        action: "gesture",
-        x1: Math.floor(l+(r-l)*0.85), y1: Math.floor((t+b)/2),
-        x2: Math.floor(l+(r-l)*0.15), y2: Math.floor((t+b)/2),
-        milliseconds: 400,
-        ...(native ? ui.launcherPointerAuthority(grid) : ui.gestureAuthority(grid)),
-      });
-      // Read after SDK completion, allowing page animation without replaying input.
-      const deadline = performance.now() + 1000;
-      let next = await launcherPage();
-      while (signature(next.items) === key && performance.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-        next = await launcherPage();
-      }
-      const nextWindow = next.grid.windowRef!;
-      if (nextWindow.id !== owner.id || nextWindow.type !== owner.type ||
-          JSON.stringify(nextWindow.bounds) !== JSON.stringify(owner.bounds))
-        unavailable("launcher inventory window changed after page gesture");
-      if (signature(next.items) === key) {
-        // Same settled visible page after a completed forward gesture is the
-        // existing case12 endpoint contract. Offscreen nodes are never counted.
-        const afterBoot = await bootObservation();
-        if (beforeBoot.boot !== afterBoot.boot)
-          unavailable("launcher inventory crossed a boot");
-        return [...labels];
-      }
-      items = next.items;
-    }
-    unavailable("launcher inventory exceeded bounded twelve-page traversal");
-  };
+  const launcherGrid = createLauncherGrid({ get ui() { return ui; }, native, state: dispatch, ownership, bootObservation, launcherPage, launcherBeginning });
+  const launcherVisibleInventory = () => visibleLauncherInventory({ bootObservation, launcherGrid, launcherPage,
+    currentPage: () => launcherCurrentPage, ui, native });
   let vehicleNodes: UiNode[] = [];
-  const openVehicleMenu = async (vehicle: Vehicle) => {
-    const deadline = Math.min(performance.now() + 15000, settingsNavigationDeadline ?? Infinity);
-    const owner = "com.qinggan.app.vehiclesetting";
-    const snapshot = async () => {
-      const previousDeadline = settingsNavigationDeadline;
-      settingsNavigationDeadline = deadline;
-      try { for (;;) {
-        if (performance.now() >= deadline) unavailable("OEM vehicle window viewport readiness deadline expired");
-        await ownership();
-        const observed = await ui.snapshot();
-        await ownership();
-        if (performance.now() >= deadline) unavailable("OEM vehicle window viewport readiness deadline expired");
-        if (vehicleLaunchPending(observed as UiNodes)) continue;
-        const focused = (observed as UiNodes).windowRefs?.filter(window => window.active && window.inputFocused) ?? [];
-        const window = focused.length === 1 ? focused[0] : undefined;
-        // Activity launch may publish focus before the window has a viewport.
-        // Empty geometry is not a gesture target; only reread this owned transition.
-        if (!window || window.rootPackage !== owner || window.rootStatus !== "available" || window.scope !== "default-display" ||
-            ![1, 3].includes(window.type) || (window.bounds[2] > window.bounds[0] && window.bounds[3] > window.bounds[1])) return observed;
-        if (performance.now() >= deadline) unavailable("OEM vehicle window viewport readiness deadline expired");
-      } } finally { settingsNavigationDeadline = previousDeadline; }
-    };
-    await ui.call({ action: "open-vehicle-settings" });
-    let nodes = await snapshot();
-    const menu = vehicle === "fev" ? "rb_menu_drive_preference" : "rb_menu_safety_maintenance";
-    // A warm wake can leave the already resumed left activity without input focus.
-    // Start a different OEM left activity once, prove its focus, then reopen this one.
-    // Never dispatch a gesture against an unfocused window or retry an unknown input.
-    const windows = (nodes as UiNodes).windowRefs ?? [];
-    const visibleOwners = new Set(nodes.filter(node => node.packageName === owner && node.visibleToUser === true &&
-      node.windowRef?.rootPackage === owner && node.windowRef.rootStatus === "available" &&
-      [1, 3].includes(node.windowRef.type)).map(node => node.windowRef));
-    const chromeOwner = "com.qinggan.app.launcher";
-    const chromeBounds = new Set<string>();
-    const dockResources = new Set(["", "screen_up_navigation", "screen_up_radio_group", "screen_up_home_icon",
-      "screen_up_icon_1", "screen_up_icon_2", "screen_up_icon_3", "screen_up_icon_4", "screen_up_all_app_icon",
-      "screen_up_temperature_content", "screen_up_temperature_integer_text", "screen_up_temperature_vice_layout",
-      "screen_up_temperature_fraction_text", "temperature_unit"]);
-    const knownLeftWindows = windows.length === 4 && windows.every(window => {
-      const members = nodes.filter(node => node.windowRef === window);
-      if (visibleOwners.has(window)) return members.every(node => node.packageName === owner);
-      if (window.type !== -1 || window.active || window.inputFocused || window.rootStatus !== "available" ||
-        window.rootPackage !== chromeOwner || !members.length || members.some(node => node.packageName !== chromeOwner)) return false;
-      const root = members.find(node => node.parent === null);
-      if (!root || root.className !== "android.widget.FrameLayout" || root.resource !== "") return false;
-      const bounds = window.bounds.join(",");
-      if (chromeBounds.has(bounds)) return false;
-      chromeBounds.add(bounds);
-      if (["0,0,30,720", "145,0,1920,50"].includes(bounds))
-        return members.length === 2 && members[1].resource === `${chromeOwner}:id/line_view` && members[1].className === "android.view.View";
-      if (bounds !== "0,0,145,720") return false;
-      return members.length === 15 && members.some(node => node.resource === `${chromeOwner}:id/screen_up_navigation` && node.className === "android.widget.FrameLayout") &&
-        members.some(node => node.resource === `${chromeOwner}:id/screen_up_radio_group` && node.className === "android.widget.RadioGroup") &&
-        members.every(node => dockResources.has(node.resource.replace(`${chromeOwner}:id/`, "")));
-    });
-    if (knownLeftWindows && !windows.some(window => window.inputFocused) && visibleOwners.size === 1) {
-      await ui.call({ action: "open-settings" });
-      const settingsNodes = await ui.snapshot();
-      if ((settingsNodes as UiNodes).windowRefs?.filter(window => window.inputFocused).length !== 1)
-        unavailable("unique OEM Settings focus acquisition not confirmed");
-      uniqueNode(settingsNodes, node => node.parent === null && node.packageName === SETTINGS &&
-        node.windowRef?.rootPackage === SETTINGS && node.windowRef.rootStatus === "available" &&
-        node.windowRef.active && focusedApplication(node));
-      await ui.call({ action: "open-vehicle-settings" });
-      nodes = await snapshot();
-    }
-    let menus = nodes.filter((node) => node.packageName === owner && focusedApplication(node) && node.resource === `${owner}:id/${menu}` && node.clickable);
-    for (let page = 0; menus.length !== 1 && page < 8; page++) {
-      const box = uniqueNode(nodes, (node) => node.packageName === owner && node.resource === `${owner}:id/menu_container` && node.scrollable);
-      const [l, t, r, b] = box.bounds;
-      await ui.call({ action: "swipe", x1: Math.floor((l + r) / 2), y1: Math.floor(t + (b - t) * 0.85), x2: Math.floor((l + r) / 2), y2: Math.floor(t + (b - t) * 0.15), milliseconds: 400 });
-      nodes = await snapshot();
-      menus = nodes.filter((node) => node.packageName === owner && focusedApplication(node) && node.resource === `${owner}:id/${menu}` && node.clickable);
-    }
-    if (menus.length !== 1) unavailable(`unique OEM ${vehicle} menu not exposed`);
-    if (menus[0].checked || menus[0].selected) {
-      try {
-        const control = oemFeature(nodes, vehicle);
-        if (focusedApplication(control) && control.windowRef && control.windowRef === menus[0].windowRef && control.bounds[3] > control.bounds[1]) {
-          vehicleNodes = nodes;
-          return control;
-        }
-      } catch { /* A selected menu alone does not prove the feature scene. */ }
-    }
-    await ui.tap(menus[0]);
-    return null;
-  };
-  const openVehicle = async (vehicle: Vehicle) => {
-    const owner = "com.qinggan.app.vehiclesetting";
-    try { const selected = await openVehicleMenu(vehicle); if (selected) return selected; }
-    catch (error) {
-      if (!(error instanceof GesturePreInputDrift)) throw error;
-      await ui.call({ action: "open-settings" });
-      const selected = await openVehicleMenu(vehicle); if (selected) return selected;
-    }
-    let nodes: UiNode[];
-    for (let page = 0; page < 8; page++) {
-      nodes = await ui.snapshot();
-      try {
-        const control = oemFeature(nodes, vehicle);
-        if (!focusedApplication(control) || control.bounds[3] <= control.bounds[1]) throw new Error(`OEM ${vehicle} control is outside the visible page`);
-        vehicleNodes = nodes;
-        return control;
-      } catch (error) {
-        const views = nodes.filter((node) => node.packageName === owner && focusedApplication(node) && node.scrollable && node.resource === `${owner}:id/${vehicle === "fev" ? "fragment_drive_preference_scroll" : "fragment_scrollview"}`);
-        if (views.length !== 1) unavailable(String(error));
-        const [l, t, r, b] = views[0].bounds;
-        await ui.call({ action: "swipe", x1: Math.floor((l + r) / 2), y1: Math.floor(t + (b - t) * 0.85), x2: Math.floor((l + r) / 2), y2: Math.floor(t + (b - t) * 0.15), milliseconds: 400 });
-      }
-    }
-    unavailable(`OEM ${vehicle} selected-state control not found after bounded scrolling`);
-  };
+  const openVehicle = (vehicle: Vehicle) => vehicleNavigation({ui, ownership, state:{
+    get settingsNavigationDeadline(){ return settingsNavigationDeadline; },
+    set settingsNavigationDeadline(value){ settingsNavigationDeadline = value; },
+    set vehicleNodes(value){ vehicleNodes = value; },
+  }}).openVehicle(vehicle);
   const oemValue = async (vehicle: Vehicle) => (await openVehicle(vehicle)).checked;
   const selectOem = async (vehicle: Vehicle, want: boolean) => {
     let selected = await openVehicle(vehicle);
@@ -3952,71 +4741,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     if (selected.checked !== want) throw new Error(`OEM ${vehicle} selected-state mutation did not confirm`);
     await screenshot(`${vehicle}-${want ? "on" : "off"}`);
   };
-  const powerCycle = async () => {
-    if (!native) unavailable("warm power transport requires native CAN observation");
-    const boot = (await bootObservation()).boot;
-    const states = ["IVI_SOC_MODESET", "HUM_VSP_FUNCTION_SW"];
-    const readCan = async (fields: Record<string, unknown>) => {
-      try { return await native.can(fields); }
-      catch { unavailable("warm power transport CAN read failed; accepted keys are not replayed"); }
-    };
-    const baseline = await readCan({ states, limit: 32 });
-    if (baseline.status !== "ready" || baseline.boot_id !== boot || typeof baseline.source_instance !== "string" ||
-        baseline.acc?.status !== "observed" || baseline.acc.raw !== 2 || !baseline.history?.next_cursor) {
-      unavailable("warm power transport baseline ACC ON is unavailable");
-    }
-    const source = baseline.source_instance;
-    let cursor = baseline.history.next_cursor;
-    const resets = new Set<string>();
-    const waitAcc = async (raw: number) => {
-      const deadline = performance.now() + 10000;
-      let last: unknown = null;
-      while (performance.now() < deadline) {
-        const current = await readCan({ states, cursor, limit: 32,
-          timeout_ms: Math.max(1, Math.min(1000, Math.ceil(deadline - performance.now()))) });
-        if (current.status !== "ready" || current.boot_id !== boot || current.source_instance !== source) {
-          unavailable("warm power transport CAN boot/source changed or unavailable");
-        }
-        if (current.history?.gap !== null || !current.history?.next_cursor ||
-            current.history.next_cursor.source_instance !== source || !Array.isArray(current.events)) {
-          unavailable("warm power transport CAN history is incomplete");
-        }
-        cursor = current.history.next_cursor;
-        for (const event of current.events) {
-          if (event.source_instance === source && event.kind === "state_applied" &&
-              event.method === "acc_on_reset" && event.raw === 2) resets.add(event.field);
-        }
-        last = current.acc;
-        if (current.acc?.status === "observed" && current.acc.raw === raw && !current.history.has_more) {
-          if (raw === 2 && current.coverage?.vehicle_state_setter === true &&
-              states.some((state) => !resets.has("vehicle_state." + state))) {
-            unavailable("warm power transport ACC ON lacks profile reset history");
-          }
-          return;
-        }
-        if (!current.history.has_more) await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      unavailable("warm power transport ACC " + raw + " edge not observed: " + JSON.stringify(last));
-    };
-    const requirePower = async (wakefulness: string, display: string) => {
-      let system;
-      try { system = await native.system({ timeout_ms: 5000 }); }
-      catch (error) { unavailable("warm power transport Android power read failed: " + String(error)); }
-      const power = system.value?.power;
-      if (system.boot_id !== boot || system.value?.boot_id !== boot || power?.status !== "ready" ||
-          power.complete !== true || power.display_ready !== true ||
-          power.wakefulness !== wakefulness || power.display_state !== display) {
-        unavailable("warm power transport Android power is not confirmed " + wakefulness + "/" + display);
-      }
-    };
-    await ui.call({ action: "key", key: "sleep" });
-    await waitAcc(0);
-    await requirePower("Asleep", "OFF");
-    await native.call("input.key.press", { key: "Power" });
-    await waitAcc(2);
-    await requirePower("Awake", "ON");
-    if ((await bootObservation()).boot !== boot) unavailable("warm power transport changed guest boot");
-  };
+  const powerCycle = () => warmPowerCycle({native,bootObservation,ui});
   const recordVehicleTiming = (vehicle: Vehicle, cycle: "cold" | "warm", baseline: Awaited<ReturnType<typeof observations>>, current: Awaited<ReturnType<typeof observations>>) => {
     const authority = vehicleAuthority(baseline, current, vehicle);
     if (!authority.targetStarttime || !authority.endpointEpoch) unavailable("vehicle timing lifetime missing");
@@ -4075,97 +4800,10 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
 
   const drawerProgram = async () => {
     if (!native) unavailable("FEV drawer requires native UI and CAN");
-    const owner = "com.qinggan.app.launcher";
-    const findSwitch = (nodes: UiNode[]) => uniqueNode(nodes, n => n.packageName === owner &&
-      n.resource === owner + ":id/force_ev_switcher" && n.visibleToUser === true && n.enabled);
-    const openDrawer = async (operationDeadline=Infinity) => {
-      const boot=await probe(true);
-      let nodes = await ui.snapshot();
-      if (nodes.some(n => n.packageName === owner && n.resource === owner + ":id/tv_title" && ["Electric","Hybrid","Save","纯电优先","油电混合","保电模式"].includes(n.text) && n.visibleToUser)) return nodes;
-      const edges = nodes.filter(n => n.packageName === owner && n.resource === owner + ":id/line_view" &&
-        n.className === "android.view.View" && n.visibleToUser === true && n.enabled && n.parent !== null &&
-        n.windowRef?.type === 3 && n.windowRef.rootPackage === owner && n.windowRef.bounds[0] === 0 &&
-        n.windowRef.bounds[3] > n.windowRef.bounds[2] && n.bounds[0] >= 0 &&
-        n.bounds[2] <= n.windowRef.bounds[2] && n.bounds[3]-n.bounds[1] > n.bounds[2]-n.bounds[0]);
-      if (edges.length !== 1) unavailable("unique actual OEM left drawer receiver unavailable");
-      const edge = edges[0], [x,y] = center(edge), screenRight = Math.max(...nodes.map(n => n.windowRef?.bounds[2] ?? n.bounds[2]));
-      const homeSignature=drawerClosedHomeSignature(nodes);
-      const observer={source:nativeInputTree?.source_instance,pid:nativeInputTree?.observer_pid};
-      const dispatchOpen=async(receiver:UiNode)=>ui.call({ action: "gesture", x1:x, y1:y, x2:Math.floor(screenRight/2), y2:y, milliseconds:300, ...ui.gestureAuthority(receiver, true) });
-      if (performance.now() >= operationDeadline) unavailable("drawer preparation deadline expired before gesture");
-      await dispatchOpen(edge);
-      const deadline=Math.min(operationDeadline,performance.now()+5000);
-      try {return await awaitDrawerPowerCard(ui,async()=>nativeInputTree?.boot_id??"",boot,deadline,()=>performance.now(),homeSignature?{
-        afterMs:2000,
-        reopen:async fresh=>{
-          if(performance.now()>=deadline || nativeInputTree?.boot_id!==boot ||
-             !observer.source || !Number.isSafeInteger(observer.pid) || observer.pid<1 ||
-             nativeInputTree?.source_instance!==observer.source || nativeInputTree?.observer_pid!==observer.pid ||
-             drawerClosedHomeSignature(fresh)!==homeSignature)
-            throw new Error("drawer reopen authority changed; gesture not replayed");
-          const receiver=fresh.find(n=>n.resource===edge.resource && n.packageName===edge.packageName &&
-            n.windowRef?.id===edge.windowRef?.id && JSON.stringify(n.bounds)===JSON.stringify(edge.bounds));
-          if(!receiver) throw new Error("drawer reopen receiver changed; gesture not replayed");
-          await dispatchOpen(receiver);
-        }
-      }:undefined);}
-      catch(error) {unavailable(String(error));}
-    };
-
-    const stableDrawer = async () => {
-      // Preparation and settlement share a finite bound; each snapshot independently
-      // fences the owned session, boot and Enforcing state before native UI readback.
-      const boot=await probe(true),settleMs=300,deadline=performance.now()+10000;
-      let previous="",stableSince:number|null=null;
-      let nodes=await openDrawer(deadline);
-      // Baseline belongs to the first accepted owned read, never a preceding UI phase.
-      const sourceInstance=nativeInputTree?.source_instance,observerPid=nativeInputTree?.observer_pid;
-      if(typeof boot!=="string" || !boot || nativeInputTree?.boot_id!==boot ||
-         typeof sourceInstance!=="string" || !sourceInstance ||
-         !Number.isSafeInteger(observerPid) || observerPid<1)
-        unavailable("drawer settlement initial observer identity unavailable");
-      for(let attempt=0;attempt<64 && performance.now()<deadline;attempt++) {
-        const observedAt=performance.now();
-        if(nativeInputTree?.boot_id!==boot || nativeInputTree?.source_instance!==sourceInstance ||
-           nativeInputTree?.observer_pid!==observerPid) unavailable("drawer settlement crossed boot or observer identity");
-        const card=nodes.filter(n=>n.packageName===owner && n.resource===owner+":id/tv_title" &&
-          ["Electric","Hybrid","Save","纯电优先","油电混合","保电模式"].includes(n.text) && n.visibleToUser===true);
-        if(card.length!==1) {
-          previous="";stableSince=null;
-          nodes=await openDrawer(deadline);
-          continue;
-        }
-        const window=card[0].windowRef;
-        if(!window || window.type!==3 || !window.active || !window.inputFocused ||
-           window.rootPackage!==owner || window.rootStatus!=="available" || window.scope!=="default-display")
-          unavailable("drawer settlement lost focused window authority");
-        const relevant=nodes.filter(n=>n.windowRef?.id===window.id && n.windowRef.rootPackage===owner && n.windowRef.type===window.type &&
-          JSON.stringify(n.windowRef.bounds)===JSON.stringify(window.bounds) && n.packageName===owner && n.visibleToUser===true &&
-          [owner+":id/rl_root",owner+":id/tv_title",owner+":id/force_ev_switcher"].includes(n.resource));
-        const signature=JSON.stringify(relevant.map(n=>[n.resource,n.text,n.selected,n.bounds,window.id,window.bounds]));
-        if(signature!==previous || stableSince===null) {previous=signature;stableSince=observedAt;}
-        else if(observedAt-stableSince>=settleMs) return nodes;
-        // Do not re-open a visible drawer or add redundant CLI probes between samples.
-        nodes=await ui.snapshot();
-      }
-      unavailable("drawer target geometry did not settle within bounded preparation/readback");
-    };
-    const tapSwitch = async (control:UiNode) => {
-      // inspect/bootObservation use ui.call and invalidate held UI nodes.
-      // Read the existing root/Enforcing probe directly without replacing the UI observation.
-      const boot=await probe(true);
-      await tapDrawerSwitch(ui,control,async()=>{
-        const fresh=findSwitch(await stableDrawer());
-        if(await probe(true)!==boot) throw new Error("drawer reacquisition crossed boot identity");
-        return fresh;
-      },performance.now()+5000);
-    };
-    const drawerCheck = async (id: string, action: () => Promise<any>) => {
-      await subcheck(id,action);
-      const row=evidence.cases.find((row:Case)=>row.number===13);
-      const check=row?.subchecks.find((check:Subcheck)=>check.id===id);
-      if(check?.status!=="passed") unavailable("dependent drawer chain stopped after "+id+": "+(check?.reason??"missing result"));
-    };
+    const openDrawer = (deadline?:number) => openPowerDrawer({ui,probe,state:dispatch},deadline);
+    const stableDrawer = () => settleDrawer({ui,probe,state:dispatch,openDrawer});
+    const tapSwitch = (control:UiNode) => switchDrawer({ui,probe,stableDrawer,state:dispatch},control);
+    const drawerCheck = (id:string,action:()=>Promise<any>) => dependentDrawerCheck({subcheck,evidence},id,action);
     const drawerState = async (raw: number, armed: boolean) => {
       const deadline = performance.now()+10000;
       while (performance.now()<deadline) {
@@ -4185,50 +4823,8 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       }
       unavailable("drawer CAN and saved intent did not confirm");
     };
-    const cycle = async (raw: number, armed: boolean) => {
-      const boot=await probe(true);
-      const initial=drawerModeCard(await stableDrawer());
-      // Preparation settles separately. The bounded operation includes one reopen and fresh geometry.
-      const deadline=performance.now()+10000;
-      const sourceInstance=nativeInputTree?.source_instance,observerPid=nativeInputTree?.observer_pid;
-      if(typeof sourceInstance!=="string" || !sourceInstance || !Number.isSafeInteger(observerPid) || observerPid<1) throw new Error("drawer mode observer epoch unavailable");
-      await tapDrawerModeCard(ui,initial,async()=>{
-        const fresh=drawerModeCard(await stableDrawer());
-        if(await probe(true)!==boot) throw new Error("drawer mode reacquisition crossed boot identity");
-        if(nativeInputTree?.source_instance!==sourceInstance || nativeInputTree?.observer_pid!==observerPid) throw new Error("drawer mode reacquisition crossed observer epoch");
-        return fresh;
-      },deadline);
-      return drawerState(raw,armed);
-    };
-    await drawerCheck("fev-drawer-arm", async()=>{
-      await toggle(VEHICLE.fev,true);
-      await prepareDrawerHome(ui,()=>probe(true),performance.now()+5000);
-      const boot=(await bootObservation()).boot;
-      const underlyingNodes=await ui.snapshot();
-      const underlyingOwners=[...new Set(underlyingNodes.filter(n=>n.windowRef?.active && n.windowRef.inputFocused).map(n=>n.windowRef!.rootPackage))];
-      const underlyingOwner=underlyingOwners.length===1 && ["com.qinggan.app.setting","com.qinggan.app.vehiclesetting"].includes(underlyingOwners[0]) ? underlyingOwners[0] : undefined;
-      const preconditionPaths:string[]=[];
-      let control=findSwitch(await stableDrawer());
-      if(control.selected) {
-        await tapSwitch(control);
-        preconditionPaths.push(...await drawerState(2,false));
-        control=findSwitch(await stableDrawer());
-        if(control.selected) throw new Error("drawer ARM OFF precondition reactivated FEV");
-      }
-      if(!control.selected) {
-
-        const deadline=performance.now()+10000;
-        await tapSwitch(control);
-        try {await awaitDrawerOn(ui,()=>native.can({states:["IVI_SOC_MODESET"],limit:32}),boot,deadline,()=>performance.now(),async nodes=>{
-          const target=drawerCloseTarget(nodes);
-          await ui.call({action:"gesture",x1:target.x,y1:target.y,x2:target.x2,y2:target.y,milliseconds:target.milliseconds,...ui.gestureAuthority(target.node,true)});
-        },underlyingOwner);}
-        catch(error) {await observations();throw error;}
-      }
-      const paths=await drawerState(5,true);
-      if(!findSwitch(await openDrawer()).selected) throw new Error("drawer FEV ON not selected");
-      return [...preconditionPaths,...paths];
-    });
+    const cycle = (raw:number,armed:boolean) => cycleDrawer({ui,probe,stableDrawer,state:dispatch,drawerState},raw,armed);
+    await drawerCheck("fev-drawer-arm",()=>armDrawer({toggle,ui,probe,bootObservation,stableDrawer,drawerState,native,observations,openDrawer,state:dispatch}));
     await drawerCheck("fev-drawer-hybrid",()=>cycle(3,true));
     await drawerCheck("fev-drawer-save",()=>cycle(4,true));
     await drawerCheck("fev-drawer-electric-restore",async()=>{
@@ -4237,7 +4833,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       return paths;
     });
     await drawerCheck("fev-drawer-explicit-off-hold",async()=>{
-      const source=readFileSync(join(c.workspaceRoot,"voboost-agents/src/main/java/ru/voboost/agents/vehicle/drive/forcedev/VehicleDriveForcedEvAgent.java"),"utf8");
+      const source=readFileSync(join(product,"src/agents/src/main/java/ru/voboost/agents/vehicle/drive/forcedev/VehicleDriveForcedEvAgent.java"),"utf8");
       const attempts=/private static final int RECONCILE_ATTEMPTS = (\d+);/.exec(source);
       const delay=/private static final long RECONCILE_DELAY_MS = (\d+)L;/.exec(source);
       if(!attempts||!delay) unavailable("source-bound reconcile interval unavailable");
@@ -4273,41 +4869,10 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       if(findSwitch(await openDrawer()).selected) throw new Error("drawer OFF circle rearmed FEV");
       return paths;
     });
-    await drawerCheck("fev-drawer-cold-off",async()=>{
-      await reboot();
-      const paths=await drawerState(2,false);
-      await prepareDrawerHome(ui,()=>probe(true),performance.now()+5000);
-      if(findSwitch(await openDrawer()).selected) throw new Error("cold reboot rearmed drawer FEV");
-      return paths;
-    });
+    await drawerCheck("fev-drawer-cold-off",()=>coldDrawerOff({reboot,drawerState,ui,probe,openDrawer}));
   };
 
-  const uninstallDialog = async () => {
-    const first = evidence.actions.length;
-    if (!copy) unavailable("source-bound uninstall copy unavailable");
-    const captions = copy.languages[language].uninstall;
-    await panel(true);
-    await tapText(captions.buttonText);
-    const nodes = await ui.snapshot(), texts = new Set(nodes.filter((node) => node.packageName === SETTINGS && focusedApplication(node)).map((node) => node.text));
-    for (const text of [captions.description, captions.confirmLabel, captions.cancelLabel])
-      if (!texts.has(text)) throw new Error("source-bound uninstall dialog caption missing");
-    await screenshot(`${language}-uninstall-dialog`);
-    await tapText(captions.cancelLabel);
-    const status = await cli(["--status"]); resultOk(status);
-    if (jsonReceipt(status.stdout).installedVersion !== manifest.releaseIdentity) throw new Error("cancelled uninstall changed installed version");
-    await panel(true);
-    return evidence.actions.slice(first).flatMap((action: any) => action.artifacts.map((artifact: any) => artifact.path));
-  };
-  const switchKeyboard = async (want: "ru" | "en") => {
-    const nodes = await ui.snapshot();
-    const labels = want === "en" ? /^(EN|English|英语|Английский)$/ : /^(RU|Русский|Russian|俄语)$/;
-    const editors = nodes.filter(node => node.packageName === "com.pateonavi.naviapp" && node.focused && node.className === "android.widget.EditText" && focusedApplication(node) && node.windowRef?.type === 1);
-    if (editors.length !== 1) unavailable("fresh focused editor required for keyboard layout switch");
-    const keys = nodes.filter((node) => node.visibleToUser === true && node.windowRef?.type === 2 && node.windowRef.capture === editors[0].windowRef?.capture && node.windowRef.rootPackage === node.packageName && /^com.qinggan.app.qgime(?:\.second)?$/.test(node.packageName) && node.clickable && node.enabled && labels.test(node.text || node.description));
-    if (keys.length === 0) { await canvasKey(undefined, want); return; }
-    if (keys.length !== 1) unavailable("requested layout switch is not a unique actual keyboard key");
-    await ui.tap(keys[0]);
-  };
+  const uninstallDialog = () => checkUninstallDialog({ evidence, copy, panel, tapText, ui, screenshot, cli, manifest, state: dispatch });
   // A canvas has no semantic key nodes. Only explicit reviewed live-pixel evidence may supply coordinates.
   const canvasKey = async (character?: string, language?: "en" | "ru", expectedPrefix?: string): Promise<void> => {
     if (!native || !c.reviewedKeyboardMaps) unavailable("canvas keyboard requires explicit reviewedKeyboardMaps evidence");
@@ -4329,26 +4894,16 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       if(digest(bytes)!==row.baselinePngSha256 || digest(Buffer.from(decoded.rgba))!==row.baselineSha256 || decoded.width!==row.width || decoded.height!==row.height) unavailable("reviewed baseline bytes differ");
       baselines.set(row.baselineSha256,decoded.rgba);
     }
-    const canvas = (nodes: UiNode[]) => {
-      const node=keyboardCanvasNode(nodes);
-      if(!node) unavailable("unique unclipped live keyboard canvas/editor unavailable");
-      return node;
-    };
-    let postCaptureEditorNodes: UiNode[] | null = null;
-    let postCaptureDispatch: { nodes: UiNode[]; frame: KeyboardFrame } | null = null;
+    const pair:KeyboardPair={postCaptureEditorNodes:null,postCaptureDispatch:null};
     const take = async (): Promise<KeyboardFrame> => {
-      postCaptureEditorNodes=null;
-      postCaptureDispatch=null;
+      pair.postCaptureEditorNodes=null;pair.postCaptureDispatch=null;
       const before=canvas(await ui.snapshot()), bounds=before.bounds, boot=snapshotBoot;
       if(!boot) unavailable("keyboard capture boot observation absent");
-      const source=join(c.voyemuRoot,".local/build/tmp","keyboard-capture-"+randomUUID());
+      const source=keyboardStage(c.voyemuRoot);
       const beforeAction=evidence.actions.findLast((a:any)=>a.nativeOperation==="session.ui")!;
       const rect={x:bounds[0],y:bounds[1],width:bounds[2]-bounds[0],height:bounds[3]-bounds[1]};
-      keyboardCaptureScope={directory:source,rect};
-      let capture;
       const observedAt=performance.now(); // Conservative start of native capture, after preparation.
-      try { capture=await native!.capture(source,500,["primary"],rect); }
-      finally { keyboardCaptureScope=null; }
+      const capture=await scopedKeyboardCapture(dispatch,native!,source,rect);
       const action=evidence.actions.findLast((a:any)=>a.nativeOperation==="session.screenshot")!;
       const afterNodes=await ui.snapshot(), after=canvas(afterNodes);
       const afterAction=evidence.actions.findLast((a:any)=>a.nativeOperation==="session.ui")!;
@@ -4366,43 +4921,20 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       action.keyboardDiagnostic={before:beforeAction.id,after:afterAction.id};
       keyboardDiagnosticEvidence(evidence,action);
       persist();
-      // Consumed once by the immediately following prefix check; never a timed cache.
-      postCaptureEditorNodes=afterNodes;
-      const frame: KeyboardFrame = {boot:boot,frameBoot:capture.manifest.android_boot_id,session:capture.manifest.session_id,pid:capture.manifest.android_pid,window:after.windowRef!.id,resource:after.resource,bounds:bounds as readonly [number,number,number,number],geometryVerified:true,observedAt,width:decoded.width,height:decoded.height,rgba:decoded.rgba};
-      postCaptureDispatch={nodes:afterNodes,frame};
-      return frame;
-    };
-    const editorCheck = (nodes: UiNode[], expected: string) => {
-      const editors=nodes.filter(n=>n.packageName==="com.pateonavi.naviapp" && focusedApplication(n) && n.className==="android.widget.EditText" && n.focused);
-      if(editors.length!==1) unavailable("unique focused editor absent for canvas control");
-      const n=editors[0];
-      committedPrefix({password:n.password,focused:n.focused,visible:n.visibleToUser===true,enabled:n.enabled,value:editorValue(n),showingHint:n.showingHint,selectionStart:n.selectionStart,selectionEnd:n.selectionEnd},expected);
+      return rememberKeyboardFrame(pair,{afterNodes,boot,capture,after,bounds,observedAt,decoded});
     };
     const initial=await ui.snapshot(), editors=initial.filter(n=>n.packageName==="com.pateonavi.naviapp" && focusedApplication(n) && n.className==="android.widget.EditText" && n.focused);
     if(editors.length!==1) unavailable("focused editor unavailable for canvas transition");
     const prefix=expectedPrefix ?? editorValue(editors[0]);editorCheck(initial,prefix);
     await awaitKeyboardCanvas(()=>ui.snapshot(),performance.now()+5000);
     await reviewedKeyboardRoute(document.layouts as ReviewedLayout[],sha=>{const bytes=baselines.get(sha);if(!bytes)throw new Error("reviewed baseline absent");return bytes;},
-      async()=>[await take(),await take()],async(point,second)=>{
-        // take() already validated the fresh post-image snapshot and owned boot.
-        // Consume its exact frame once; gestureAuthority rejects invalidated nodes.
-        const observation=postCaptureDispatch;
-        postCaptureDispatch=null;
-        if(!observation || observation.frame!==second) unavailable("keyboard post-capture dispatch observation absent");
-        const nodes=observation.nodes, current=canvas(nodes);
-        if(snapshotBoot!==second.boot || current.windowRef!.id!==second.window || current.resource!==second.resource || JSON.stringify(current.bounds)!==JSON.stringify(second.bounds)) unavailable("keyboard identity changed before dispatch");
-        const captureAge=performance.now()-second.observedAt;
-        if(captureAge<0 || captureAge>2000) unavailable("keyboard capture age before dispatch: "+Math.round(captureAge)+"ms");
-        editorCheck(nodes,prefix);
-        await ui.call({action:"gesture",x1:point.x,y1:point.y,x2:point.x,y2:point.y,milliseconds:100,...ui.gestureAuthority(current)});
-      },async()=>{
-        const observed=postCaptureEditorNodes;
-        postCaptureEditorNodes=null;
-        editorCheck(observed ?? await ui.snapshot(),prefix);
-      },
+      async()=>[await take(),await take()],
+      (point,second)=>dispatchKeyboardFrame(pair,{ui,state:dispatch,prefix},point,second),
+      ()=>verifyKeyboardPrefix(pair,ui,prefix),
       {theme:document.theme,sourceRevision:document.sourceRevision,now:()=>performance.now()},
       {language:character==="backspace" ? undefined : language ?? (/[А-Яа-яЁё]/.test(character ?? "")?"ru":"en"),label:character});
   };
+  const keyboard = keyboardCoordinator({get ui() { return ui; }, canvasKey, checkReenable, checkDisable, toggle});
   const input = async (text: string, reuse = false, prefix = "") => {
     let baseline = await observations();
     const firstAction = evidence.actions.length;
@@ -4429,24 +4961,9 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
     );
     if (fields.length !== 1)
       unavailable("Navi focused editor setup not exposed as unique semantic control");
-    const focusValue=editorValue(fields[0]);
-    if (!prefix && (!focusValue || !fields[0].focused || !editorCaretAtEnd(fields[0]))) {
-      // A center tap can move an existing caret into the text. End placement is verified below.
-      const field=fields[0], [left,top,right,bottom]=field.bounds;
-      if(focusValue && (right-left<=16 || bottom<=top || JSON.stringify(field.rawBounds ?? field.bounds)!==JSON.stringify(field.bounds))) unavailable("unclipped editor end-focus geometry unavailable");
-      const [x,y]=focusValue ? [right-8,Math.floor((top+bottom)/2)] : center(field);
-      await ui.call({action:"tap",x,y,...ui.gestureAuthority(field)});
-    }
-    nodes = await ui.snapshot();
-    let editor = nodes.filter(
-      (n) =>
-        n.packageName === "com.pateonavi.naviapp" && focusedApplication(n) &&
-        n.focused &&
-        n.className === "android.widget.EditText",
-    );
-    if (editor.length !== 1) unavailable("fresh focused editor not uniquely observed");
-    if(!prefix && focusValue && (editorValue(editor[0])!==focusValue || !editorCaretAtEnd(editor[0]))) unavailable("editor end-focus did not preserve exact text and observed end caret");
-    if (prefix && editorValue(editor[0]) !== prefix) throw new Error("fresh mixed-input prefix differs");
+    const editorFocus=await focusEditor(ui,fields,prefix);
+    nodes=editorFocus.nodes;
+    let editor=editorFocus.editor;
     if (!prefix && editorValue(editor[0]) !== "") {
       const clear = nodes.filter(
         (n) =>
@@ -4691,15 +5208,8 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
           } catch (error) { admittedI18n=null; if (error instanceof I18nEvidenceUnavailable) unavailable("NOT_RUN: "+error.message); throw error; }
           return [...admittedI18n!.artifacts,current.archive];
         });
-        await subcheck("language-loop-copy-dialog-cancel", async () => {
-          for (const l of ["en", "zh", "ru", "zh", "en"] as Language[]) {
-            const baseline = await observations();
-            await setLanguage(l);
-            await uninstallDialog();
-            localeEndpoints.push({ baseline, current: await observations(), language: l });
-          }
-          return localeEndpoints.flatMap(({ baseline, current }) => [baseline.archive, current.archive]);
-        });
+        await languageDialogLoop({ evidence, copy, panel, tapText, ui, screenshot, cli, manifest,
+          observations, setLanguage, localeEndpoints, subcheck, state: dispatch });
         await subcheck("language-process-resource-locale", async () => {
           if (localeEndpoints.length !== 5) unavailable("full language loop lacks independently collected locale endpoints");
           for (const { baseline, current, language: selected } of localeEndpoints) {
@@ -4732,52 +5242,8 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
           return [current.archive];
         });
   };
-  const cleanupOwnedFixture = async (mode: "removal-and-grid" | "removal-only" = "removal-and-grid") => {
-    if (evidence.fixtureCleanup.owned && evidence.fixtureCleanup.status !== "passed") {
-          await subcheck("owned-fixture-cleanup", async () => {
-            const before = await bootObservation(), first = evidence.actions.length;
-            try {
-              if (!fixtureOemItems?.length || !ownedFixtureCleanupAllowed(evidence.fixtureCleanup)) unavailable("fixture/OEM ownership baseline or completed case12 evidence missing");
-              const current = await ui.call({ action: "fixture-state" });
-              if (current.body === "fixture-present\n") {
-                if (evidence.fixtureCleanup.removalAction !== null || evidence.fixtureCleanup.removalAttempted === true) unavailable("fixture removal already dispatched; refusing a second mutation");
-                evidence.fixtureCleanup.removalAttempted = true;
-                persist();
-                const removed = await ui.call({ action: "remove-fixture", package: plan.fixture.package });
-                if (removed.body.trim() !== "Success") throw new Error("owned fixture removal receipt differs");
-                evidence.fixtureCleanup.removalAction = (ui.records.at(-1)!.result as ProcessResult).actionId;
-                evidence.fixtureCleanup.removalBootId = before.boot;
-              } else if (current.body !== "fixture-absent\n") unavailable("fixture state receipt differs");
-              else if (!Number.isInteger(evidence.fixtureCleanup.removalAction)) unavailable("fixture absent without this cycle acknowledged removal");
-              if (evidence.fixtureCleanup.removalBootId !== before.boot) unavailable("acknowledged fixture removal belongs to another boot");
-              const absent = await ui.call({ action: "fixture-state" });
-              if (absent.body !== "fixture-absent\n") throw new Error("owned fixture remains after removal");
-              const after = await bootObservation();
-              if (before.boot !== after.boot) unavailable("fixture cleanup observation crossed a boot");
-              Object.assign(evidence.fixtureCleanup, { status: "passed", reason: "owned exact fixture removed; fresh same-boot absence verified", bootId: after.boot });
-            } catch (error) {
-              evidence.fixtureCleanup.status = error instanceof Unavailable ? "unavailable" : "failed";
-              evidence.fixtureCleanup.reason = String(error);
-              throw error;
-            } finally {
-              evidence.fixtureCleanup.artifacts = [...new Set([...evidence.fixtureCleanup.artifacts, ...evidence.actions.slice(first).flatMap((action: any) => action.artifacts.map((artifact: any) => artifact.path))])];
-              persist();
-            }
-            return evidence.fixtureCleanup.artifacts;
-          });
-        }
-    if (mode === "removal-and-grid") await subcheck("fixture-oem-grid-retained", async () => {
-      const before = await bootObservation(), first = evidence.actions.length;
-      if (evidence.fixtureCleanup.status !== "passed" || !fixtureOemItems?.length) unavailable("owned removal or OEM baseline unavailable");
-              const retained = await launcherVisibleInventory();
-              for (const label of new Set(fixtureOemItems)) if (retained.filter((item) => item === label).length < fixtureOemItems.filter((item) => item === label).length) throw new Error("observed OEM grid item lost after fixture cleanup");
-              if (retained.some((label) => /Voboost Fixture/i.test(label))) throw new Error("removed fixture remains in fresh OEM grid");
-              await screenshot("fixture-removed-oem-retained");
-      const after = await bootObservation();
-      if (before.boot !== after.boot || after.boot !== evidence.fixtureCleanup.bootId) unavailable("post-cleanup OEM integrity observation crossed a boot");
-      return evidence.actions.slice(first).flatMap((action: any) => action.artifacts.map((artifact: any) => artifact.path));
-    });
-  };
+  const cleanupOwnedFixture = (mode?: "removal-and-grid" | "removal-only") => cleanupLauncherFixture({ evidence,
+    subcheck, bootObservation, fixtureOemItems, ui, launcherVisibleInventory, screenshot, persist }, mode);
   const caseProgram = async (number: number) => {
     switch (number) {
       case 1: {
@@ -4832,18 +5298,8 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
         if (copy) initialLanguage = await observedLanguage();
         break;
       case 6:
-        initialLanguage ??= await observedLanguage();
-        if (initialLanguage !== "en" && initialLanguage !== "zh")
-          unavailable("OEM EN/ZH baseline requires an observed English or Chinese system language; Russian belongs to admitted i18n coverage");
-        await setLanguage(initialLanguage === "en" ? "zh" : "en");
-        await panel(true, false);
-        proof("language-opposite-selected", "passed", "Actual opposite OEM EN/ZH system selection and source-bound panel readback completed", deferred ? [(await observations()).archive] : []);
-        break;
       case 7:
-        if (!initialLanguage) unavailable("initial confirmed language unavailable; no return language is assumed");
-        await setLanguage(initialLanguage);
-        await panel(true, false);
-        proof("language-original-restored", "passed", "Actual original OEM system language restored with source-bound panel readback", deferred ? [(await observations()).archive] : []);
+        await oemLanguageCase(number, {state:dispatch, observedLanguage, setLanguage, panel, proof, deferred, observations});
         break;
       case 8: {
         const baselineObservation = await inspect(), baseline = baselineObservation.body;
@@ -4866,14 +5322,9 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
         admittedStopModes = policy.modes;
         proof("owning-source-stop-policy", "passed", "Exact six signed checkbox entry classes and owning Java default/overrides are bound to installed source receipt", [policy.file]);
         for (const agent of catalog.filter((row: any) => row.activation?.type === "checkbox")) {
-          await checkReenable(agent.id, "re-enable-before");
-          await checkDisable(agent.id, policy.modes[agent.id], () => toggle(agent.id, false));
-          await checkReenable(agent.id, "re-enable-after");
+          await cycleAgent(agent.id, policy.modes[agent.id], {checkReenable, checkDisable, toggle});
         }
-        for (const id of ["keyboard-ru", "keyboard-en"]) {
-          const other = id === "keyboard-ru" ? "keyboard-en" : "keyboard-ru";
-          await checkReenable(other, "re-enable-conflict-prepare");
-          await checkDisable(other, policy.modes[other], () => toggle(id, true), "keyboard-conflict");
+        await keyboard.checkConflicts(policy.modes, async (id, other) => {
           const currentKeyboard = await toggleObservation(checkboxTargets(id));
           for (const result of reenabledTargets(id, checkboxTargets(id), currentKeyboard)) proof(`keyboard-conflict-active-${id}-${result.process}`, result.status, result.reason, [currentKeyboard.file]);
           const title = catalog.find((a: any) => a.id === other).title[language];
@@ -4881,27 +5332,14 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
           const label = uniqueNode(nodes, (n) => n.packageName === SETTINGS && focusedApplication(n) && n.text === title);
           if (uniqueNode(nodes, (n) => n.parent === label.parent && n.checkable).checked)
             throw new Error("keyboard agents coexist");
-        }
+        });
         const current = await observations();
         const statusResult = await cli(["--status"]);
         resultOk(statusResult);
         const health = jsonReceipt(statusResult.stdout);
         if (health.health !== "healthy" || health.deviceSerial !== serial)
           throw new Error("agent cycle status not healthy for exact serial");
-        const beforeCrashes = new Set(
-          (baseline.split("android-crash-tail:")[1]?.split("profile-inputs:")[0] ?? "").split("\n"),
-        );
-        const newCrashes = (
-          current.body.split("android-crash-tail:")[1]?.split("profile-inputs:")[0] ?? ""
-        )
-          .split("\n")
-          .filter(
-            (l) =>
-              !beforeCrashes.has(l) &&
-              /FATAL EXCEPTION|Fatal signal|Caused by:.*(IllegalStateException|NullPointerException)/.test(
-                l,
-              ),
-          );
+        const newCrashes = newAgentCrashes(baseline, current.body);
         if (newCrashes.length) {
           const failure = new Error("new crash during agent cycle: " + newCrashes.join(" "));
           if (native && crashEpoch && newCrashes.some(line => /Fatal signal/.test(line))) {
@@ -4940,38 +5378,16 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       case 11:
         await toggle("keyboard-ru", true);
         await input("Москва");
-        await switchKeyboard("en");
+        await keyboard.selectKeyboardLayout("en");
         { const actual = await input("moscow", true, "Москва"); proof("actual-mixed-layout-input", "passed", "Actual RU/EN keys retained exact focused Navi prefix and committed Latin suffix", actual.artifacts); }
         break;
       case 12: {
-        if (c.fixture === null)
-          unavailable("approved Voboost Fixture APK not supplied; no fabricated fixture");
-        const fixture = await ui.call({ action: "fixture-state" });
-        evidence.fixtureCleanup.originalAbsenceAction = (ui.records.at(-1)!.result as ProcessResult).actionId;
-        if (fixture.body !== "fixture-absent\n") {
-          evidence.fixtureCleanup.status = "unavailable";
-          evidence.fixtureCleanup.reason = "fixture preexists; this cycle has no removal authority; prior-cycle obligation requires its original ownership evidence";
-          unavailable("fixture already present; preserve initial state rather than overwrite");
-        }
-        const stockPolicy = await disablePolicy();
-        admittedStopModes = stockPolicy.modes;
-        const stockTitle = catalog.find((agent: any) => agent.id === "launcher-apps")?.title?.[language];
-        if (!stockTitle) unavailable("signed launcher stock preparation title missing");
-        await top();
-        const stockBeforeNodes = await seekAgentControl(stockTitle);
-        const stockBeforeCheck = agentControl(stockBeforeNodes, SETTINGS, stockTitle);
-        if (!stockBeforeCheck) unavailable("initial launcher checkbox unavailable");
-        const launcherPreviouslyEnabled = stockBeforeCheck.checked;
-        proof("launcher-stock-prior-state", "passed", `Observed launcher checkbox before stock preparation: ${launcherPreviouslyEnabled}`);
-        if (launcherPreviouslyEnabled) await checkDisable("launcher-apps", stockPolicy.modes["launcher-apps"], () => toggle("launcher-apps", false), "stock-disable", true);
-        await launcherStockDisabled();
-        const stockUnhooked = await toggleObservation(checkboxTargets("launcher-apps"));
-        if (stockUnhooked.injections.some(row => row.id === "launcher-apps")) unavailable("launcher injection remains during stock preparation");
-        proof("launcher-stock-unhooked", "passed", "Unchecked launcher and independently observed omitted injection after source-admitted stop", [stockUnhooked.file, stockPolicy.file]);
-        fixtureOemItems = (await launcherGrid(true)).map((item) => item.label).filter(Boolean);
-        const cacheBaseline = await observations();
-        if (inspectionResident(cacheBaseline.body).injections.some((row: any) => row.id === "launcher-apps")) unavailable("launcher runtime injection remains selected during stock baseline");
-        await toggle("launcher-apps", true);
+        const fixture = await prepareStock12({ c, ui, evidence, disablePolicy, catalog, top, seekAgentControl, proof,
+          checkDisable, toggle, toggleObservation, checkboxTargets, launcherGrid, observations, state: {
+            get language() { return language; },
+            set admittedStopModes(value) { admittedStopModes = value; },
+            set fixtureOemItems(value) { fixtureOemItems = value; },
+          } });
         const installCacheBaseline = await observations();
         evidence.fixtureCleanup.status = "unavailable";
         evidence.fixtureCleanup.reason = "fixture installation attempted; actual successful receipt and ownership are pending";
@@ -5007,16 +5423,12 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
           const key = JSON.stringify(children.map(item => item.label));
           if (seenPages.has(key) || page >= 11) unavailable("fixture absent from bounded unique launcher pages");
           seenPages.add(key);
-          const grid = launcherCurrentPage.grid;
-          const bounds = grid.windowRef!.bounds;
-          await ui.call({ action: "gesture", x1: Math.floor(bounds[0] + (bounds[2] - bounds[0]) * 0.85), y1: Math.floor((bounds[1] + bounds[3]) / 2), x2: Math.floor(bounds[0] + (bounds[2] - bounds[0]) * 0.15), y2: Math.floor((bounds[1] + bounds[3]) / 2), milliseconds: 400, ...(native?ui.launcherPointerAuthority(grid):ui.gestureAuthority(grid)) });
+          await moveLauncherPage(ui, !!native, launcherCurrentPage.grid, true);
           children = (await launcherPage()).items;
           page++;
         }
         const lastPageKey = JSON.stringify(children.map(item => item.label));
-        const pageGrid = launcherCurrentPage.grid;
-        const pageBounds = pageGrid.windowRef!.bounds;
-        await ui.call({ action: "gesture", x1: Math.floor(pageBounds[0] + (pageBounds[2] - pageBounds[0]) * 0.85), y1: Math.floor((pageBounds[1] + pageBounds[3]) / 2), x2: Math.floor(pageBounds[0] + (pageBounds[2] - pageBounds[0]) * 0.15), y2: Math.floor((pageBounds[1] + pageBounds[3]) / 2), milliseconds: 400, ...(native?ui.launcherPointerAuthority(pageGrid):ui.gestureAuthority(pageGrid)) });
+        await moveLauncherPage(ui, !!native, launcherCurrentPage.grid, true);
         children = (await launcherPage()).items;
         if (JSON.stringify(children.map(item => item.label)) !== lastPageKey) throw new Error("fixture is not on the final launcher page");
         const fm = children.filter((n) => /Voboost Fixture/i.test(n.label));
@@ -5028,20 +5440,16 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
         if (installCacheBaseline.boot !== firstPublishedObservation.launcherLifetime.boot) unavailable("first published installation crossed boot");
         try { firstPublishedFixture = launcherFirstPublished(firstPublishedObservation.logData.diagnostics, cacheAuthority(firstPublishedObservation, installCacheBaseline), plan.fixture.package); }
         catch (error) { if (error instanceof CacheEvidenceUnavailable) unavailable(error.message); throw error; }
-        if (!evidence.fixtureCleanup.owned || !fixtureOwned(fixture.body, installed.body, plan.fixture.package, plan.fixture.package)) unavailable("first published fixture ownership missing");
+        requirePublishedOwnership(evidence.fixtureCleanup.owned,fixture.body,installed.body);
         firstPublishedFixtureArtifact = join(c.output, "launcher-first-published-fixture.json");
         writeFileSync(firstPublishedFixtureArtifact, JSON.stringify({ ...firstPublishedFixture, fixtureSource:plan.fixture.source, hostInstallOperation:{startedAtUtc:new Date(installStartedAtHostMs).toISOString(),finishedAtUtc:new Date(installFinishedAtHostMs).toISOString(),durationMs:installFinishedAtHostMs-installStartedAtHostMs,clock:"host Date.now; operation interval, not Android presentation"}, originalAbsenceAction:evidence.fixtureCleanup.originalAbsenceAction, installAction:evidence.fixtureCleanup.installAction, archives:[installCacheBaseline.archive,...firstPublishedObservation.canonicalArchives] }, null, 2)+"\n", {flag:"wx",mode:0o600});
         // Secondary observations consume primary UI authority. Reacquire the real fixture page.
         children=await launcherGrid(true);
         for(let currentPage=0;currentPage<page;currentPage++) {
-          const grid=launcherCurrentPage.grid,[l,t,r,b]=grid.windowRef!.bounds;
-          await ui.call({action:"gesture",x1:Math.floor(l+(r-l)*0.85),y1:Math.floor((t+b)/2),x2:Math.floor(l+(r-l)*0.15),y2:Math.floor((t+b)/2),milliseconds:400,...(native?ui.launcherPointerAuthority(grid):ui.gestureAuthority(grid))});
+          await moveLauncherPage(ui, !!native, launcherCurrentPage.grid, true);
           children=(await launcherPage()).items;
         }
-        const freshFm=children.filter(item=>/Voboost Fixture/i.test(item.label));
-        if(freshFm.length!==1 || children.at(-1)!==freshFm[0]) unavailable("fresh primary fixture last-slot authority unavailable after secondary navigation");
-        const points = launcherPageDrag(page, freshFm[0].node.bounds, children[0].node.bounds, launcherCurrentPage.grid.bounds);
-        await ui.call({ action: "drag", points, ...(native?ui.launcherPointerAuthority(freshFm[0].node):ui.gestureAuthority(freshFm[0].node)) });
+        await dragLauncherFixture(ui, !!native, page, children, launcherCurrentPage.grid);
         const movedItems = await launcherBeginning();
         if (!/Voboost Fixture/i.test(movedItems[0]?.label ?? ""))
           throw new Error("fixture first-slot drag readback differs");
@@ -5130,7 +5538,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
             if (!sharedColorProofs.length) throw new CacheEvidenceUnavailable("shared color Speedy Dash observation missing");
           } catch (error) { primaryFailure = error; throw error; }
           finally {
-            if (launcherThemeRestoreAllowed({ activeOperation: evidence.activeOperation, installerActive, faultLive: faultLive !== null, monitorHealthy: !monitorResult, leaseStatus: evidence.leaseStatus })) {
+            if (canRestoreTheme(evidence,installerActive,faultLive,monitorResult)) {
               try { await selectLauncherTheme(originalLabel); }
               catch (error) { throw new AggregateError(primaryFailure === null ? [error] : [primaryFailure,error], "native theme restore failed"); }
             } else { proof("launcher-theme-restore-pending", "unavailable", "Native theme restoration requires resolved operation and healthy monitor"); persist(); }
@@ -5253,11 +5661,8 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
         let stockBaseline: Awaited<ReturnType<typeof observations>> | null = null;
         proof("oem-stock-baseline", originalOemCapture.length ? "passed" : "unavailable", "Actual pre-install stock grid PNG and hierarchy are retained independently of token/icon provenance", originalOemCapture);
         await subcheck("fresh-package-classification", async () => {
-          if (!firstPublishedFixture || !firstPublishedFixtureArtifact || firstPublishedFixture.packageName !== plan.fixture.package || !evidence.fixtureCleanup.owned) unavailable("original first-published installed-fixture proof missing; later catalog scan cannot replace it");
-          const baseline = await observations();
-          stockBaseline = baseline;
-          await toggle("launcher-apps", false);
-          await toggle("launcher-apps", true);
+          const baseline = await beginLauncherClassification({firstPublishedFixture,firstPublishedFixtureArtifact,evidence,
+            observations,saveBaseline:(value)=>{stockBaseline=value;},toggle});
           let current = baseline;
           for (let attempt = 0; attempt < 8; attempt++) {
             current = await observations();
@@ -5273,8 +5678,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
           const first = evidence.actions.length;
           if (!originalOemItems?.length) unavailable("initial OEM grid baseline unavailable");
           const current = await launcherVisibleInventory();
-          const missing = originalOemItems.filter(label => !current.includes(label));
-          if (missing.length) throw new Error("observed original OEM grid items disappeared: " + JSON.stringify(missing));
+          assertInventoryRetained(originalOemItems, current);
           await screenshot("oem-grid-classification");
           return evidence.actions.slice(first).flatMap((action: any) => action.artifacts.filter((artifact: any) => artifact.kind === "png" || artifact.kind === "stdout").map((artifact: any) => artifact.path));
         });
@@ -5297,9 +5701,9 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
         await inputFont("yo-font-provenance", await input("Ёё"));
         proof("moscow-and-yo-codepoints", "passed", "Real RU keyboard input and exact editor codepoints observed independently of PNG spacing", [(await observations()).archive]);
         await inputFont("mixed-prefix-font-provenance", await input("Москва"));
-        await switchKeyboard("en");
+        await keyboard.selectKeyboardLayout("en");
         await inputFont("mixed-latin-font-provenance", await input("moscow", true, "Москва"));
-        await switchKeyboard("ru");
+        await keyboard.selectKeyboardLayout("ru");
         await inputFont("mixed-yo-font-provenance", await input("ё", true, "Москваmoscow"));
         proof("mixed-ru-en-codepoints", "passed", "Continuous real-key mixed-layout input preserved the focused exact prefix and committed exact codepoints without inserted spaces", [(await observations()).archive]);
         for (const check of visualChecks(19)) proof(check.id, "unavailable", "Actual source-bound Navi PNGs await authenticated typography and spacing observations");
@@ -5398,12 +5802,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
             writeFileSync(path, JSON.stringify({ measurement: "window-draw-traversal", latencySla: null, ...measured }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
             return [path, startupBaseline.archive, current.archive];
           });
-          await subcheck(`startup-${mode}-description-${l}`, async () => {
-            const first = evidence.actions.length;
-            if (!copy) unavailable(`source-bound startup copy unavailable: ${copyFailure}`);
-            await startupDescriptionCapture(() => top(false), () => screenshot(`${l}-${mode}-startup-description`), copy, l, mode);
-            return evidence.actions.slice(first).flatMap((action: any) => action.artifacts.map((artifact: any) => artifact.path));
-          });
+          await checkStartupDescription({ subcheck, top, screenshot, copy, copyFailure, evidence }, l, mode);
         }, returnInterface);
         await subcheck("cancel-does-not-uninstall", uninstallDialog);
         if (regression) proof("fault-rejection-excluded", "unavailable", "Partial regression excludes fault/error-copy acceptance");
@@ -5451,62 +5850,8 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
         break;
       }
       case 27:
-        await subcheck("vehicle-startup-current-receipts", async () => {
-          // Prepare retained user intent before the dedicated boot. The typed
-          // receipt validator remains generic over every enabled vehicle member.
-          for (const vehicle of ["fev", "pw"] as Vehicle[]) {
-            await toggle(VEHICLE[vehicle], true);
-            const baseline = await observations();
-            await selectOem(vehicle, vehicle === "fev");
-            await currentVehicle(vehicle, vehicle === "fev", baseline, true);
-          }
-          const before = await observations(), previous = inspectionResident(before.body);
-          residentStatusShape(previous);
-          const enabledIds = [...enabled.entries()].filter(([,value]) => value).map(([id]) => id);
-          if (!enabledIds.length) unavailable("independent enabled checkbox inventory missing");
-          const startupDeadline = performance.now() + bootReadinessBudgetMs();
-          await reboot();
-          let observed = await observations(), resident = inspectionResident(observed.body);
-          residentStatusShape(resident);
-          if (observed.boot === before.boot || resident.releaseIdentity !== manifest.releaseIdentity ||
-              resident.manifestSha256 !== digest(readFileSync(join(c.closure,"voboost.json"))) ||
-              resident.generationId !== previous.generationId || resident.catalogSha256 !== digest(readFileSync(join(c.closure,"agents.json"))))
-            throw new Error("startup fresh boot or installed identity differs");
-          const accepted = resident.injections.map((row:any) => row.currentEndpoint?.acceptedStatus?.receipt).find((row:any) => row?.bootId === observed.boot);
-          if (!accepted || !/^[1-9][0-9]*$/.test(accepted.daemonPid) || !Number.isSafeInteger(Number(accepted.daemonPid))) unavailable("current daemon accepted status receipt absent");
-          const authority = {
-            bootId:observed.boot, daemonPid:Number(accepted.daemonPid), daemonStarttime:accepted.daemonStarttime,
-            manifestSha256:resident.manifestSha256, generationId:resident.generationId, catalogSha256:resident.catalogSha256,
-          };
-          let result = startupMilestoneEvidence(resident, authority, catalog, enabledIds);
-          // API reads already consume time; no arbitrary sleep or latency SLA.
-          while (result.status === "unavailable" && performance.now() < startupDeadline) {
-            observed = await observations(); resident = inspectionResident(observed.body);
-            residentStatusShape(resident);
-            if (observed.boot !== authority.bootId || resident.releaseIdentity !== manifest.releaseIdentity) throw new Error("startup receipt observation crossed boot or release");
-            result = startupMilestoneEvidence(resident, authority, catalog, enabledIds);
-          }
-          if (result.status !== "passed") unavailable(result.reason);
-          const processes = new Set(result.intervals.map(row=>row.process));
-          const preparation = startupPreparationEvidence(observed.logData.records, authority,
-            resident.startupMilestones.targets.filter((target:any)=>processes.has(target.process)));
-          if (preparation.status !== "passed") unavailable(preparation.reason);
-          if (!native || !runtime) unavailable("independent startup CAN requires the owned native session");
-          const canSample = await native.can({states:["IVI_SOC_MODESET","HUM_VSP_FUNCTION_SW"],timeout_ms:5000});
-          const canAction = evidence.actions.at(-1);
-          if (!canAction) throw new Error("startup CAN action correlation missing");
-          canAction.nativeOperation = "vehicle.can.get";
-          canAction.context = {kit:frozen.package,runtime,serial,bootId:authority.bootId,locale:language};
-          const independentCan = startupVehicleCanEvidence(canSample,{
-            bootId:authority.bootId,sessionId:runtime.sessionId,
-            afterBootMs:Math.max(...result.intervals.map(row=>row.androidObservedAtBootMs)),
-          });
-          if (independentCan.status !== "passed") unavailable(independentCan.reason);
-          const path = join(c.output,"vehicle-startup-current-receipts.json");
-          writeFileSync(path,JSON.stringify({schemaVersion:1,measurement:"daemon-receipt-intervals",latencySla:null,
-            backendExecutionLatency:"not measured",authority,bootId:observed.boot,archiveSha256:digest(readFileSync(observed.archive)),preparation,independentCan,canSample,canActionId:canAction.id,...result},null,2)+"\n",{flag:"wx",mode:0o600});
-          return [before.archive,observed.archive,path];
-        });
+        await subcheck("vehicle-startup-current-receipts", () => collectVehicleStartup({ toggle, observations, selectOem,
+          currentVehicle, enabled, bootReadinessBudgetMs, reboot, manifest, c, catalog, native, state: dispatch, evidence, frozen }));
         proof("host-passive-acc-listener-contract", hostArtifacts.length ? "passed" : "unavailable", hostArtifacts.length ? "Fresh source-bound public ACC lifecycle host tests preserve the owning listener contract; this is not su/runtime preparation proof" : hostFailure, hostArtifacts);
         if (regression === "vehicle-startup") break;
         await subcheck("prepared-root-enforcing-package", async () => {
@@ -5545,8 +5890,8 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       !verification.stdout.includes(`${manifest.releaseIdentity}: exact offline closure verified`)
     )
       throw new Error("package verification identity differs");
-    hostArtifacts = await agentHostGates(c.workspaceRoot, c.closure, c.output, record, c.localArtifact ? { dmg: c.dmg, verificationDelta: c.localArtifact.verificationDelta } : undefined);
-    copy = settingsCopy(join(c.workspaceRoot, "voboost-agents"), c.closure);
+    hostArtifacts = await agentHostGates(c.workspaceRoot, c.closure, c.output, record, c.localArtifact ? { dmg: c.dmg, verificationDelta: c.localArtifact.verificationDelta } : undefined, product);
+    copy = settingsCopy(join(product, "src/agents"), c.closure);
     runtime = native ? await native.status() : parseVoyemuStatus(await record(voyemuInvocation(c, "status")), c.voyemuProfile);
     serial = `emulator-${runtime.port}`;
     evidence.runtime = { ...runtime, serial };
@@ -5556,40 +5901,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       join(c.output, "ui"),
       uiAdapter,
       ownership,
-      native ? async () => {
-        // Keep independent root/Enforcing boot inspection; the tree is UI evidence only.
-        // ownedPrimaryObservation always invokes sameEpoch before the multimedia UI read.
-        // Reuse only expected identity; sameEpoch still performs a fresh root/Enforcing probe.
-        const ownerBoot = currentBoot ?? await probe(true);
-        currentBoot = ownerBoot;
-        const deadline = Math.min(performance.now() + 15000, firstBootCaptureDeadline ?? Infinity, settingsNavigationDeadline ?? Infinity);
-        const sameEpoch = async () => {
-          await ownership();
-          if (await probe(true) !== ownerBoot) throw new Error("native primary observation condition crossed a boot");
-        };
-        const nodes = await ownedPrimaryObservation(async remainingMs => {
-            let result: any;
-            const actionCount = evidence.actions.length;
-            let completed = false;
-            try { result = await native.primaryMultimediaUi(remainingMs); completed = true; }
-            finally {
-              // A guard can reject before record() creates an action. Preserve that
-              // original failure instead of correlating an unrelated preceding read.
-              if (completed || evidence.actions.length !== actionCount) {
-                const action = evidence.actions.at(-1);
-                if (evidence.actions.length !== actionCount + 1 || action?.nativeOperation !== "session.ui") throw new Error("native tree action correlation differs");
-                action.context = { kit: frozen.package, runtime, serial, bootId: ownerBoot, locale: language };
-                persist(); // Failed native reads remain failed actions with their raw JSON.
-              }
-            }
-            const nodes = nativeTree(result, { sessionId: runtime!.sessionId, pid: runtime!.pid, bootId: ownerBoot, profile: c.voyemuProfile });
-            nativeInputTree = result;
-            return nodes;
-        }, sameEpoch, { sessionId: runtime!.sessionId, pid: runtime!.pid, bootId: ownerBoot, profile: c.voyemuProfile },
-          initialObservation, bootTransitions, deadline, () => performance.now(), firstBootCaptureDeadline ?? undefined);
-        snapshotBoot = ownerBoot;
-        return nodes;
-      } : undefined,
+      native ? nativePrimaryReader({ state: dispatch, native, ownership, probe, frozen, c, evidence, persist, initialObservation, bootTransitions }) : undefined,
       native ? async request => {
         if (installerActive || evidence.activeOperation) throw new Error("active transaction lease retained; native UI mutation forbidden");
         currentBoot = await probe(true);
@@ -5661,24 +5973,7 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       if ((await bootObservation()).boot !== before.boot) throw new Error("regression admission crossed boot");
       evidence.preparation.reason = "Installed-kit regression: absence/install preparation intentionally not executed";
       // Panel navigation and checkbox reads follow current root/package admission.
-      await open(); language = await observedLanguage(); initialLanguage = language;
-      // Default radio/vehicle inventory remains complete. PW needs only its signed
-      // control and exclusions; enabled-map consumers exist only in cases 6/15.
-      // Launcher case12 retains its own ordinary checkbox mutation/ACK/readback.
-      if (regression !== "launcher") {
-        const requiredInventory = vehiclePart
-          ? [VEHICLE[vehiclePart === "pw" ? "pw" : "fev"], ...(catalog.find((agent: any) => agent.id === VEHICLE[vehiclePart === "pw" ? "pw" : "fev"])?.disables ?? [])]
-          : STABLE.filter(id => id !== "settings");
-        let nodes = await top();
-        for (let page = 0; page < 12; page++) {
-          for (const [id, checked] of visibleAgentChecks(nodes, catalog, language))
-            enabled.set(id, checked);
-          if (requiredInventory.every(id => enabled.has(id))) break;
-          await scroll("down", nodes);
-          nodes = await ui.snapshot();
-        }
-        await top();
-      }
+      await preparePanelInventory({open, observedLanguage, state: dispatch, regression, vehiclePart, catalog, enabled, top, ui, scroll});
     } else {
     const firstPreparationAction = evidence.actions.length;
     evidence.preparation.status = "unavailable";
@@ -5705,10 +6000,10 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
       persist();
     }
     }
-    for (const number of regression ? (settingsPart === "postboot" ? [22, 23] : vehiclePart === "pw" ? [14] : vehiclePart === "fev-drawer" ? [13] : REGRESSION_ORDER[regression]) : EXECUTION_ORDER) {
+    for (const number of fixedOrder(regression, vehiclePart, settingsPart)) {
       caseNumber = number;
       const row = evidence.cases.find((x: Case) => x.number === number);
-      try {
+      const decision = await runCase(row, { fullSemantic, deferred, regression }, async () => {
         if (number === 17 && review) {
           let reviewBoot: string | null = null;
           await consumeVisualReview(evidence, c.output, copy ? [copy.path, join(c.closure, "agents.json"), join(c.closure, "voboost.json")] : [], review, async () => {
@@ -5724,28 +6019,8 @@ async function executeGate(c: GateConfig, adapter: ProcessAdapter, review?: Revi
           persist();
         }
         await caseProgram(number);
-        if (fullSemantic) proof("full-case-program-completed", "passed", "Original full case program reached its terminal boundary");
-        if (deferred && regression === "launcher") proof("launcher-visual-pending", "unavailable", "Images deferred by this partial regression mode; icon geometry, rounding, frame lighting and inversion remain pending");
-        if (deferred && regression === "settings-radio") proof("settings-radio-visual-pending", "unavailable", "Images deferred by this partial regression mode; image, animation and visual acceptance remain pending");
-        if (deferred && regression && installedSemanticRequired(regression)) proof("installed-visual-pending", "unavailable", "Images deferred by this partial regression mode; actual codepoint/state/lifecycle checks do not prove visible appearance");
-        row.status = fullSemantic ? "unavailable" : row.subchecks.some((check: Subcheck) => check.status === "unavailable") ? "unavailable" : "passed";
-        row.reason = row.status === "passed" ? "required implemented observations passed" : "one or more required independent observations unavailable";
-        if (!row.subchecks.length) row.subchecks.push({ id: "runtime-observations", status: "passed", reason: row.reason, artifacts: [] });
-      } catch (e) {
-        row.status = e instanceof Unavailable ? "unavailable" : "failed";
-        row.reason = String(e);
-        const stackBytes = JSON.stringify({ caseNumber: number, frames: caseFailureFrames(e) }, null, 2) + "\n";
-        const stackSha = createHash("sha256").update(stackBytes).digest("hex");
-        const stackPath = join(c.output, `case-${number}-stack-${stackSha}.json`);
-        writeFileSync(stackPath, stackBytes, { flag: "wx", mode: 0o600 });
-        row.subchecks.push({
-          id: e instanceof Unavailable ? "missing-observable" : "runtime-observations",
-          status: row.status,
-          reason: row.reason,
-          artifacts: [stackPath],
-        });
-        if (row.status === "failed") break;
-      }
+      }, proof, c.output);
+      if (decision === "stop") break;
       if (number === 17 && (row.status === "passed" || (fullSemantic && fullFunctionalCase(row))) && copy) {
         const artifacts = actionCoverage(evidence, copy, normalAbsence, fullSemantic);
         if (artifacts) {

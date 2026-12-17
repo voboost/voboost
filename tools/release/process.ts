@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 // Process runner for release orchestration. argv is always an array — no
 // shell string concatenation anywhere. Captured output is bounded and honest:
 // exceeding the cap kills the process group and fails with an explicit
@@ -11,6 +12,7 @@ import { basename } from "node:path";
 export type RunOptions = {
   cwd?: string;
   env?: Record<string, string>;
+  unset?: readonly string[];
   timeoutMs?: number;
   /** Values redacted from all rendered output (secret file contents, paths). */
   secrets?: readonly string[];
@@ -71,6 +73,10 @@ export class ProcessError extends Error {
   }
 }
 
+// A detached group can outlive its leader and close both pipes. The checkout
+// owner must not silently free a producer path in that case.
+export const producerGroups = new AsyncLocalStorage<Set<number>>();
+
 export async function runProcess(
   executable: string,
   args: readonly string[],
@@ -83,9 +89,11 @@ export async function runProcess(
   return new Promise<RunResult>((resolve, reject) => {
     let child: ChildProcess;
     try {
+      const env = { ...process.env, ...options.env };
+      for (const key of options.unset ?? []) delete env[key];
       child = spawn(executable, [...args], {
         cwd: options.cwd,
-        env: { ...process.env, ...options.env },
+        env,
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
       });
@@ -102,6 +110,8 @@ export async function runProcess(
       );
       return;
     }
+    const groups = producerGroups.getStore();
+    if (child.pid) groups?.add(child.pid);
     options.onSpawn?.(child);
 
     const chunks: [Buffer[], Buffer[]] = [[], []];
@@ -194,7 +204,13 @@ export async function runProcess(
       );
     });
 
-    child.on("close", (status) => {
+    child.on("close", (status, signal) => {
+      if (groups && child.pid && !signal && !timedOut && !overflowed) {
+        const pid = child.pid;
+        try { process.kill(-pid, 0); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") groups.delete(pid);
+        }
+      }
       if (overflowed) {
         finish(
           new ProcessError({

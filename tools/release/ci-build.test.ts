@@ -4,17 +4,22 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { decodeSecret, materializeAuthority, ROLES, sourcePins, validatePublicRoots } from "./ci-build.ts";
+import { decodeSecret, materializeAuthority, ROLES, sourceOutputs, validatePublicRoots } from "./ci-build.ts";
 
-const definition = readFileSync("release/1.0.0-beta1.toml", "utf8");
-test("build pins come only from the version definition plus explicit codestyle commit", () => {
-    const pins = sourcePins(definition, "a".repeat(40));
-    assert.equal(Object.keys(pins).length, 6);
-    assert.equal(pins.license, undefined);
-    assert.equal(pins.codestyle, "a".repeat(40));
-    assert.throws(() => sourcePins(definition, "main"), /source pin/u);
-    assert.throws(() => sourcePins(definition.replace('release = "1.0.0-beta1"', 'release = "2.0.0"'), "a".repeat(40)), /source definition/u);
-    assert.throws(() => sourcePins(definition.replace(/^app = .+$/mu, 'app = "main"'), "a".repeat(40)), /source pin: app/u);
+import { productFixture } from "./product-fixture.ts";
+
+test("sources admit only one clean product commit and the first matching dispatch", t => {
+    const { root, git } = productFixture(t);
+    const commit = git("rev-parse", "HEAD");
+    const env = { GITHUB_SHA: commit, GITHUB_WORKFLOW_SHA: commit, GITHUB_REF: "refs/heads/main", GITHUB_RUN_ID: "15",
+        GITHUB_RUN_ATTEMPT: "1", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REPOSITORY: "voboost/voboost" };
+    const outputs = sourceOutputs(env, root);
+    assert.deepEqual(Object.keys(outputs), ["product", "tree", "definition_sha256"]);
+    assert.equal(outputs.product, commit);
+    assert.equal(outputs.tree, git("rev-parse", "HEAD^{tree}"));
+    for (const key of Object.keys(env)) assert.throws(() => sourceOutputs({ ...env, [key]: "foreign" }, root));
+    writeFileSync(join(root, "src/app/dirty"), "untracked");
+    assert.throws(() => sourceOutputs(env, root), /dirty/);
 });
 test("private authority import refuses malformed, empty or wrong-size secrets", () => {
     for (const value of [undefined, "", "garbage!", "YQ=="]) assert.throws(() => decodeSecret(value, "seed", 32));
@@ -57,49 +62,9 @@ test("authority import protects keys and derives only matching public roots", ()
         assert.equal(existsSync(join(root, "incomplete")), false);
     } finally { rmSync(root, { recursive: true }); }
 });
-test("build-only workflow isolates signing from three secretless packaging jobs", () => {
-    const workflow = readFileSync(".github/workflows/beta1-build.yml", "utf8");
-    assert.match(workflow, /environment: beta1-build/u);
-    const contract = readFileSync(".github/actions/checkout-release-contract/action.yml", "utf8");
-    for (const body of [workflow, contract]) {
-        for (const match of body.matchAll(/uses: ([^\n]+)/gu)) {
-            if (match[1] === "./.github/actions/checkout-release-contract") continue;
-            assert.match(match[1], /^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+@[0-9a-f]{40}$/u);
-        }
-    }
-    assert.match(workflow, /permissions: \{contents: read\}/u);
-    assert.match(workflow, /sourceMode: 'exact-source'/u);
-    assert.match(workflow, /profile: 'machine'/u);
-    const releaseToolBuild = workflow.indexOf("cargo build --release --locked --manifest-path voboost/release/Cargo.toml --bin voboost-release");
-    const authorityImport = workflow.indexOf("Admit and materialize CI-only beta signing authority");
-    assert.ok(releaseToolBuild >= 0 && releaseToolBuild < authorityImport);
-    assert.match(workflow, /if: always\(\)[\s\S]*?rm -rf "\$GITHUB_WORKSPACE\/\.ci\/authority"/u);
-    const packaging = workflow.split("\n  package:\n")[1];
-    for (const platform of ["macos", "windows", "linux"]) assert.match(packaging, new RegExp(`platform: ${platform}`));
-    assert.doesNotMatch(packaging, /SIGNING_KEY|KEYSTORE|environment: beta1-build/u);
-    assert.doesNotMatch(workflow, /contents: write|gh release|local_evidence_artifact_id|check-trust-roots|voyemu|vehicle.*gate/u);
-    const uploads = [...workflow.matchAll(/path: \|\n([\s\S]*?)          if-no-files-found/gu)].map((match) => match[1]).join("");
-    assert.doesNotMatch(uploads, /authority|\.key|\.jks|\.ci\//u);
-    for (const required of ["closure/", "public-inputs/", "receipt.json"]) assert.ok(uploads.includes(required));
-});
-
-test("CI verifies internal macOS source inputs without exporting a source companion", () => {
-    const workflow = readFileSync(".github/workflows/beta1-build.yml", "utf8");
-    const legacy = readFileSync(".github/workflows/beta1-ci.yml", "utf8").split("\n  package-macos:\n")[1].split("\n  package-aggregate:\n")[0];
-    for (const name of ["product", "app", "agents", "inject", "installer", "logo", "codestyle"]) {
-        assert.ok(legacy.includes(`inputs.${name}_sha`));
-        assert.ok(legacy.includes(`path: ${name}, submodules: recursive`));
-    }
-    assert.doesNotMatch(legacy, /corresponding-source\.ts create/u);
-    assert.match(legacy, /offline-package\.ts build-mac-dmg[^\n]+"\$dmg" "\$architecture"/u);
-    for (const source of [workflow, legacy]) {
-        assert.doesNotMatch(source, /name: beta1-corresponding-source/u);
-    }
-});
-
 test("local macOS output keeps source archives in internal build inputs", () => {
-    mkdirSync("build", { recursive: true });
-    const root = mkdtempSync("build/local-source-companion-test-");
+    mkdirSync("build/unit-fixtures", { recursive: true });
+    const root = mkdtempSync("build/unit-fixtures/local-source-companion-test-");
     try {
         const work = join(root, "work");
         const output = join(root, "output");
@@ -110,14 +75,16 @@ test("local macOS output keeps source archives in internal build inputs", () => 
         const dmg = join(work, "voboost-installer-1.0.0-beta1.dmg");
         writeFileSync(dmg, "immutable DMG fixture");
         for (const file of sourceFiles) writeFileSync(join(work, "corresponding-source", file), `exact ${file} bytes`);
-        const constructor = readFileSync("release/build-local-beta1.sh", "utf8");
-        const start = constructor.indexOf('mkdir "$output"\n');
-        const end = constructor.indexOf('cp "$work/snapshot-before.tsv"');
-        assert.ok(start >= 0 && end > start, "local constructor export block must remain identifiable");
-        const result = spawnSync("bash", ["-euo", "pipefail", "-c", constructor.slice(start, end)], {
-            encoding: "utf8", env: { ...process.env, work, output, dmg, product_version: "1.0.0-beta1" },
-        });
+        const copy = (destination: string, image: string) => spawnSync("/bin/bash", [
+            "-euo", "pipefail", "-c", 'source release/local-build-paths.sh; exportLocalPayload "$@"',
+            "export", work, destination, image,
+        ], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+        const result = copy(output, dmg);
         assert.equal(result.status, 0, result.stderr);
+        assert.equal(copy(output, dmg).status, 1);
+        assert.equal(copy(join(root, "incomplete"), join(work, "missing")).status, 1);
+        assert.deepEqual(readdirSync(join(output, "closure")), ["voboost.json"]);
+        assert.equal(readFileSync(join(output, "closure", "voboost.json"), "utf8"), "manifest fixture");
         assert.deepEqual(readdirSync(output).sort(), ["closure", "voboost-installer-1.0.0-beta1.dmg"]);
         for (const file of sourceFiles) {
             assert.equal(existsSync(join(output, file)), false);

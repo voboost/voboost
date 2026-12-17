@@ -25,7 +25,7 @@ test("UI XML refuses entity declarations duplicate attributes invalid bounds and
 test("agent selection scrolls past the cycle69 clipped row before tapping", async () => {
     const { readFileSync } = await import("node:fs");
     const { agentControl } = await import("./installer-ui.ts");
-    const nodes = parseUi(readFileSync(new URL("../../testdata/emulator/cycle69-clipped-agent.xml", import.meta.url), "utf8"));
+    const nodes = parseUi(readFileSync(new URL("../tests/fixtures/emulator/cycle69-clipped-agent.xml", import.meta.url), "utf8"));
     const checkbox = nodes.find(n => n.checkable && n.bounds[1] === 710)!;
     const title = nodes.find(n => n.parent === checkbox.parent && n.text)!;
     deepStrictEqual(checkbox.bounds, [515, 710, 600, 720]);
@@ -113,21 +113,18 @@ test("agentControl requires scrolling when actual window clips the raw checkbox 
 test("gesture durations match packaged installer contract and reject retained cycle123 drag", async () => {
   const { readFileSync } = await import("node:fs");
   const { launcherDragDuration } = await import("./installer-ui.ts");
-  const request = JSON.parse(readFileSync(new URL("../../testdata/emulator/cycle123-rejected-drag.json", import.meta.url), "utf8"));
+  const request = JSON.parse(readFileSync(new URL("../tests/fixtures/emulator/cycle123-rejected-drag.json", import.meta.url), "utf8"));
   strictEqual(request.milliseconds, 3000);
   for (const milliseconds of [99, 2001, 3000, 5000])
     throws(() => validateRequest({ ...request, milliseconds }), /invalid gesture duration/);
   for (const milliseconds of [100, 2000]) validateRequest({ ...request, milliseconds });
   for (const page of [0, 1]) validateRequest({ ...request, milliseconds: launcherDragDuration(page) });
   for (const page of [-1, 2, 0.5]) throws(() => launcherDragDuration(page));
-  const producer = readFileSync(new URL("../../release/emulator-gate.ts", import.meta.url), "utf8");
-  strictEqual(producer.includes("launcherPageDrag(page, freshFm[0].node.bounds, children[0].node.bounds, launcherCurrentPage.grid.bounds)"), true);
-  strictEqual(producer.includes('action: "drag", points, ...(native?ui.launcherPointerAuthority(freshFm[0].node):ui.gestureAuthority(freshFm[0].node))'), true);
 });
 
  test("native complete slow capture and thirty-second boundary preserve strict scope", async () => {
     const { readFileSync } = await import("node:fs");
-    const retained = readFileSync(new URL("../../testdata/emulator/cycle132-valid-slow-windows.xml", import.meta.url), "utf8");
+    const retained = readFileSync(new URL("../tests/fixtures/emulator/cycle132-valid-slow-windows.xml", import.meta.url), "utf8");
     const actual = parseUi(retained);
     strictEqual(actual.windowRefs?.[0].captureStart, 254811);
     strictEqual(actual.windowRefs?.[0].captureEnd, 270218);
@@ -469,12 +466,6 @@ test("launcher paging geometry does not claim AX scroll capability", async () =>
   throws(()=>nativePointerRequest({...request,action:"swipe"},tree,fence),/target is unavailable/);
   throws(()=>nativePointerRequest(request,{...tree,revision:""},fence),/source fence/);
   throws(()=>nativePointerRequest(request,{...tree,screens:[{...tree.screens[0],nodes:[{...node,visible:false}]}]},fence),/target is unavailable/);
-  const producer=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
-  const routes=producer.split("\n").filter(line=>line.includes("await ui.call({")&& /gestureAuthority\((grid|pageGrid)\)/.test(line)&&line.includes("milliseconds: 400"));
-  strictEqual(routes.length,3);
-  strictEqual(routes.every(line=>line.includes('action: "gesture"')),true);
-  // Actual Settings scrolling keeps the strict scroll intent and AX capability contract.
-  strictEqual(producer.includes('action: "swipe"'),true);
 });
 
 // OEM AllAppBarView returns zero after smoothPrePage: each edge MOVE can

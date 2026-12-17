@@ -2,33 +2,69 @@
 
 [English](build.md) | **Русский**
 
-Каждый production repository владеет toolchain, lockfiles, canonical checks и финальной release build. `voboost/release` фиксирует точные commits и вызывает документированные entry points, но не повторяет внутренние шаги компонентов.
+Выполняйте команды из корня одного репозитория Voboost. Подготовьте Git, GNU Make, Node 24.13.0 и npm 11.6.2. Для сборок компонентов нужны также Rust 1.98.0, JDK 17, Android SDK 34 и [инструменты системной части](native.ru.md).
 
-## Entry points компонентов
+## Подготовка
 
-| Репозиторий | Host check | Release output |
-| --- | --- | --- |
-| `voboost-app` | корневой Gradle `check` | `voboost-app.apk` из `buildRelease` |
-| `voboost-agents` | корневой Gradle `check` | `agents.json`, signature, `agent-common.dex`, target `agent-*.dex` из `buildRelease` |
-| `voboost-inject` | Cargo/Make checks | `voboost-daemon`, системные программы, плоские ABI libraries, init и SELinux inputs |
-| `voboost-installer` | frontend и Rust checks | platform package из одного проверенного product closure |
-| `voboost` | Cargo release tests и независимые docs checks | canonical schemas, manifest, channel document, checksums и publication evidence |
+```sh
+make init
+```
 
-В `voboost-app` и `voboost-agents` нет Node package. OpenSpec предоставляет pinned CI environment. Форматирование документации предоставляет `voboost-codestyle`, а rendering сайта принадлежит `voboost-site`.
+Одна [команда](../Makefile) проверяет адреса и закреплённые ревизии нативных подмодулей, получает их, готовит [эталоны модульных тестов](../tools/unit-references.ts) и устанавливает зависимости по трём файлам блокировки: `tools`, `src/inject`, `src/installer`. При первом запуске нужен доступ к сети. В случае ошибки устраните причину и повторите команду. `init-native` выполняет только первый этап. Это не дополнительный шаг.
 
-## Финальные байты
+`make init` не устанавливает Android SDK. Перед `make test` установите Android SDK Platform 34 и Build Tools 34.0.0. [Тестам ресурсов](../src/agents/build.gradle.kts) нужны `android.jar` и `aapt2` из этого SDK. Системные библиотеки и кэши Gradle и Cargo тоже подготовьте отдельно.
 
-Product compositor получает финальные component bytes, evidence каталога агентов и source definition. Он независимо запускает pinned Android tools над точным подписанным APK, требует совпадения `versionCode` с source-pinned `android.versionCode` и вычисляет хеш того же файла; сохранённый APK evidence остаётся только compare-only audit output. Одинаковые component bytes переиспользуются; неожиданные другие байты при том же commit владельца останавливают выпуск.
+Чтобы [выбрать SDK для тестов](../tests/build.gradle.kts), укажите путь к нему в `ANDROID_SDK_ROOT` или `ANDROID_HOME`. Достаточно одной переменной. Если заданы обе, укажите один и тот же SDK. Приоритет у `ANDROID_SDK_ROOT`.
 
-`restore.json` связывает Product SemVer, digest точных байтов source definition и canonical digest restorable closure без restore pair. Его raw Ed25519 signature проверяется до composition manifest. Installer packages собираются заново, потому что содержат новый manifest, release identity и license binding.
+Для отдельной проверки документации нужен [внешний репозиторий компонентов](repository.ru.md). В модульных тестах продукта его заменяют закреплённые эталоны.
 
-## Граница воспроизводимости
+## Выберите действие
 
-Host build компонента доказывает только указанную сборку. App adapter выполняет две clean minified builds одного commit и toolchain identity и требует byte-identical unsigned APK. Затем protected signing создаёт один точный signed APK; pinned Android tools извлекают и связывают package, `versionCode`, signer certificate, size и SHA-256 до создания `voboost.json`. После vehicle-gate байты выпуска не пересобираются и не переподписываются.
+| Команда | Результат |
+|---|---|
+| `make lint` | Проверяет код без исправлений и тестов |
+| `make lint-fix` | Меняет исходники и повторяет проверку |
+| `make test` | Запускает модульные тесты через `tests/gradlew -p tests --offline unitTest` |
+| `make test-e2e` | Запускает [сценарии Voyemu](testing.ru.md) на подготовленной машине macOS |
+| `make test-candidate` | Проверяет кандидата по этапам, включая эмулятор |
+| `make clean` | Удаляет `build/` и `tests/build/`, включая отчёты. Сначала сохраните нужные результаты |
+
+Для документации выполните `npm --prefix tools run docs:check`. Расширенная проверка `npm --prefix tools run check` также проверяет требования и инструменты. Ни одна из этих команд не публикует выпуск.
+
+## Локальная сборка на macOS
+
+```sh
+make build WORKSPACE=/absolute/parent AUTHORITY=/absolute/local-keys OUTPUT=/absolute/new-output
+```
+
+Путь к репозиторию выбирайте без пробелов. На этапе `make -C src/inject build-android` проверяется абсолютный путь к `CARGO_TARGET_DIR` ещё до создания каталога. По умолчанию он включает весь путь к репозиторию и `src/inject/target`. См. [ограничения системной сборки](native.ru.md).
+
+Укажите в `WORKSPACE` родительский каталог репозитория, в `AUTHORITY` — существующий закрытый каталог тестовых ключей с правами `0700`, в `OUTPUT` — новый постоянный путь вне исходников, временных каталогов, сборок и кэшей. Соседний путь `<OUTPUT>.work` тоже должен быть свободен.
+
+[Сборщик](../tools/release/build-closure.ts) держит одну блокировку рабочего дерева до конца упаковки. Промежуточный комплект создаётся внутри репозитория в `build/local-<UUID>/local.bundle`, а `OUTPUT` предназначен для DMG и результатов проверки. См. [как проверить локальную сборку](build-modified.ru.md).
+
+## Результаты компонентов
+
+| Каталог | Проверка из каталога компонента | Что входит в сборку |
+|---|---|---|
+| `src/app` | `./gradlew check` | `voboost-app.apk` из `buildRelease` |
+| `src/agents` | `./gradlew check` | `buildRelease`: `agents.json`, `agent-common.dex` и один `agent-*.dex` на модуль Android. Подпись нужна для выпуска |
+| `src/inject` | Cargo и Make | `voboost-daemon`, `voboost-inject`, системные программы и библиотеки, правила запуска и SELinux |
+| `src/installer` | Проверки интерфейса и Rust | Пакет для выбранной платформы |
+
+## Проверка готовых файлов
+
+Сборщик проверяет итоговый подписанный APK закреплёнными инструментами Android. Значение `versionCode` должно совпасть с `android.versionCode` в описании выпуска. Сохранённый отчёт служит только для сравнения. Неизменённые файлы используются повторно. При прежнем ключе производителя неожиданные отличия байтов останавливают выпуск.
+
+В `restore.json` связаны версия продукта, хеш снимка входных данных и хеш восстанавливаемого комплекта. Из расчёта исключают сам документ и его подпись, чтобы не получить циклическую зависимость. Подпись Ed25519 проверяют до создания манифеста. Пакеты установщика собирают заново с новым манифестом, данными выпуска и уведомлениями о лицензиях.
+
+## Воспроизводимость
+
+Сборка одного компонента не подтверждает всю поставку. Для приложения сверяют два неподписанных APK из чистых сборок с одинаковыми исходниками и инструментами. После защищённой подписи проверяют один итоговый APK: имя пакета, `versionCode`, сертификат, размер и SHA-256. После приёмки в автомобиле нельзя пересобирать или переподписывать эти файлы.
 
 ## Связанные страницы
 
-- [Репозитории](repository.ru.md)
+- [Репозиторий](repository.ru.md)
 - [Выпуск](release.ru.md)
-- [Тестирование](testing.ru.md)
+- [Проверки](testing.ru.md)
 - [Безопасность](security.ru.md)

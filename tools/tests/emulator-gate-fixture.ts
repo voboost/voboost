@@ -1,13 +1,15 @@
-import { copyReadableLicenses, MAC_LICENSE_NAMES } from "../../../voboost-installer/src/build/readable-licenses.ts";
+import { copyReadableLicenses, MAC_LICENSE_NAMES } from "../../src/installer/src/build/readable-licenses.ts";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { AGENT_TESTS, AGENT_HOST_ARGS } from "../emulator/host-gates.ts";
 import { deflateSync } from "node:zlib";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from "node:fs";
 import { after } from "node:test";
 
-import { join } from "node:path";
+import { deriveIdentity } from "../release/release-identity.ts";
+import { PRODUCT } from "../release/product-source.ts";
+import { basename, join } from "node:path";
 import type { GateConfig, ProcessResult } from "../../release/emulator-gate.ts";
 
 const roots = new Set<string>();
@@ -47,6 +49,7 @@ export function fixture(): GateConfig {
   copyReadableLicenses(join(c.package, "Voboost Installer.app/Contents/Resources"), MAC_LICENSE_NAMES);
   writeFileSync(c.dmg, "host fixture");
   // Missing approved APK is an explicit unavailable runtime prerequisite, not a fake fixture.
+  for (const file of MAC_LICENSE_NAMES) chmodSync(join(c.package, "Voboost Installer.app/Contents/Resources", file), 0o644);
   c.fixture = null;
   const manifest = JSON.stringify({ releaseIdentity: "1.0.0-beta1" });
   const agents = [
@@ -158,29 +161,36 @@ export function png(rgb = [17, 51, 85]): Buffer {
 }
 
 const sha = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
+export const fixtureProduct = (c: GateConfig) => join(c.workspaceRoot, basename(PRODUCT));
 function owningHostFixture(c: GateConfig) {
-  const root = join(c.workspaceRoot, "voboost-agents");
+  const product = fixtureProduct(c), root = join(product, "src/agents");
+  for (const path of ["config", "src/app", "src/inject", "src/installer", "release"]) {
+    mkdirSync(join(product, path), {recursive:true});
+    writeFileSync(join(product, path, "input"), path);
+  }
+  writeFileSync(join(product, "release/version.toml"), readFileSync(join(PRODUCT, "release/version.toml")));
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "gradlew"), "unit mock wrapper; never spawned\n");
   writeFileSync(join(root, ".gitignore"), "build/\n");
   const env = { ...process.env, AISUITE_ALLOW_GIT: "1", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid", GIT_AUTHOR_DATE: "2026-10-04T20:53:00+03:00", GIT_COMMITTER_DATE: "2026-10-04T20:53:00+03:00" };
-  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { env, encoding: "utf8" }).trim();
+  const git = (...args: string[]) => execFileSync("git", ["-C", product, "-c", "commit.gpgSign=false", ...args], { env, encoding: "utf8" }).trim();
   mkdirSync(join(root, "src/main/java"), { recursive: true });
   writeFileSync(join(root, "src/main/java/Policy.java"), "unit production API stand-in\n");
   writeFileSync(join(c.closure, "agent-common.dex"), "unit DEX stand-in");
   writeFileSync(join(c.package, "Voboost Installer.app/Contents/Resources/agent-common.dex"), "unit DEX stand-in");
   git("init", "-q"); git("add", "."); git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "unit owning source");
-  const source = { name: "agents", head: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}"), statusDigest: sha(""), clean: true, submodules: [] };
-  writeFileSync(join(c.closure, "../receipt.json"), JSON.stringify({ schemaVersion: 1, kind: "source-build", artifacts: { "agents.json": { sha256: sha(readFileSync(join(c.closure, "agents.json"))) } }, sources: [source] }));
+  const identity = deriveIdentity(product);
+  const source = { name: "product", head: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}"), statusDigest: sha(""), workingComponents:Object.fromEntries(Object.entries(identity.source.components).map(([name,row])=>[name,row.tree])), clean: true, submodules: [] };
+  writeFileSync(join(c.closure, "../receipt.json"), JSON.stringify({ schemaVersion: 2, kind: "source-build", sourceMode:"exact-source", source:identity.source, definitionSha256:identity.sha256, artifacts: { "agents.json": { sha256: sha(readFileSync(join(c.closure, "agents.json"))) } }, sources: [source] }));
 }
 /** Emits mock JUnit only when the real gate invokes its exact owning command. */
 export function owningHostReply(c: GateConfig, inv: import("../../release/emulator-gate.ts").Invocation): ProcessResult | null {
   if (!inv.host) return null;
   assert.equal(inv.host, "agents");
-  assert.equal(inv.executable, join(c.workspaceRoot, "voboost-agents/gradlew"));
+  assert.equal(inv.executable, join(fixtureProduct(c), "src/agents/gradlew"));
   assert.deepEqual(inv.args, AGENT_HOST_ARGS);
   for (const { name, task } of [...AGENT_TESTS.map(name => ({ name, task: "test" })), { name: "ru.voboost.agents.settings.SettingsCopyEvidenceTest", task: "generateSettingsCopyEvidence" }]) {
-    const directory = join(c.workspaceRoot, "voboost-agents/build/test-results", task);
+    const directory = join(fixtureProduct(c), "src/agents/build/test-results", task);
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, `TEST-${name}.xml`), `<testsuite name="${name}" tests="1" failures="0" errors="0" skipped="0"><testcase name="unit-mock" classname="${name}"/></testsuite>`);
   }
@@ -189,7 +199,7 @@ export function owningHostReply(c: GateConfig, inv: import("../../release/emulat
 }
 
 function writeMockSettingsCopy(c: GateConfig) {
-  const root = join(c.workspaceRoot, "voboost-agents"), catalog = readFileSync(join(c.closure, "agents.json"));
+  const root = join(fixtureProduct(c), "src/agents"), catalog = readFileSync(join(c.closure, "agents.json"));
   const agents = JSON.parse(catalog.toString()).agents.filter((agent: any) => agent.id !== "settings" && agent.status === "stable");
   const languages = Object.fromEntries(["en", "ru", "zh"].map(locale => [locale, {
     layoutTopology: { sections: ["startup", "interface", "uninstall"], sectionBodies: ["startup", "interface", "uninstall"].map((key,index) => ({key,index})), checkboxSwitches: agents.map((agent: any) => ({ key: agent.id, section: "interface" })), panelTargets: [{role:"startup",value:"interface",class:"com.pateo.material.widgets.BoldRadioButton"}], dialogTargets: ["cancel","confirm"].map(value => ({role:`dialog.${value}`,value,class:"com.pateo.material.widgets.BoldTextView"})) },

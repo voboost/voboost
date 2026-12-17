@@ -845,6 +845,18 @@ public final class VoyemuClient {
         } catch (IOException | RuntimeException e) { return new Reply(State.UNKNOWN, a, null, null, "unproven admission: " + e); }
     }
     public static VoyemuClient process(Path executable, Path work) { return new VoyemuClient(new ProcessTransport(executable, work)); }
+    // Public `check` is a human CLI command, not a voyemu.test operation. Its exit
+    // status gates new sessions only; never gate reconciliation or an owned stop.
+    void checkMachine(Path machine) throws IOException, InterruptedException {
+        if (!(transport instanceof ProcessTransport process)) return;
+        Path log = Files.createTempFile(process.work, "machine-check-", ".log");
+        var result = ru.voboost.tests.HostProcess.run(log,
+                List.of(process.executable.toString(), "check", machine.toString()), 120_000);
+        if (result.output().contains("ASSET_UNPUBLISHED:"))
+            throw new IOException("BLOCKED: ASSET_UNPUBLISHED: rebuild the machine after publication; " + log);
+        if (result.exit() != 0 || result.output().isBlank())
+            throw new IOException("BLOCKED: Voyemu check did not confirm the prepared machine; " + log);
+    }
     /** CLI request and output files live in the caller-owned work directory. */
     private static final class ProcessTransport implements Transport {
         private final Path executable, work;

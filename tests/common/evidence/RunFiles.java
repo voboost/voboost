@@ -27,6 +27,11 @@ public final class RunFiles {
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     private RunFiles() {}
 
+    public static Path componentsRoot() {
+        return Path.of(System.getProperty("componentsRoot", "../voboost-components"))
+                .toAbsolutePath().normalize();
+    }
+
     public static Path directory(Path path) throws IOException {
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
             try {

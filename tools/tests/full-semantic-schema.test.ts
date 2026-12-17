@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-const require=createRequire(process.env.PRODUCT_PACKAGE_JSON ?? new URL("../../package.json",import.meta.url));
+const require=createRequire(process.env.PRODUCT_PACKAGE_JSON ?? new URL("../package.json",import.meta.url));
 const Ajv=require("ajv/dist/2020.js");
 const schema=JSON.parse(readFileSync(new URL("../../release/emulator-runtime-evidence.schema.json",import.meta.url),"utf8"));
 test("strict full evidence schema compiles and actual source-admission return shape validates",()=>{

@@ -52,8 +52,10 @@ jobs:
           test "$CONFIRM" = true
           test "$ENABLED" = true
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: {ref: "${{ github.workflow_sha }}", fetch-depth: 0, persist-credentials: false}
+        with: {submodules: false, ref: "${{ github.workflow_sha }}", fetch-depth: 0, persist-credentials: false}
       - uses: ./.github/actions/checkout-release-contract
+      - run: (cd tools && npm ci --ignore-scripts)
+        env: {npm_config_replace_registry_host: always}
       - id: verify
         name: Verify CI identity, exact artifacts, and trusted clean vehicle evidence
         env:
@@ -81,8 +83,7 @@ jobs:
           product_sha=$GITHUB_WORKFLOW_SHA
           check_build_run "$RUNNER_TEMP/ci-run.json" "$CI_RUN_ID" "$product_sha" "$GITHUB_REPOSITORY"
           workflow_blob=$(git rev-parse "$product_sha:.github/workflows/beta1-build.yml")
-          cmp release/version.toml release/1.0.0-beta1.toml
-          source_definition_sha=$(sha256sum release/1.0.0-beta1.toml | cut -d ' ' -f1)
+          resolve_product_definition
           cargo run --manifest-path release/Cargo.toml --locked -- check-trust-roots release/1.0.0-beta1-trust.json
           check_publication_roots
           trust_document_sha=$(sha256sum release/1.0.0-beta1-trust.json | cut -d ' ' -f1)
@@ -118,7 +119,7 @@ jobs:
           jq -cS 'del(.producer)' "$evidence" > "$RUNNER_TEMP/payload.json"
           printf '%s' "$EVIDENCE_PUBLIC_KEY_HEX" | xxd -r -p > "$RUNNER_TEMP/evidence.pub"
           cargo run --manifest-path release/Cargo.toml --locked -- verify-file "$RUNNER_TEMP/evidence.pub" "$RUNNER_TEMP/payload.json" "$signature"
-          jq -cn --arg workflowCommitSha "$product_sha" --arg workflowBlobSha "$(git rev-parse "$product_sha:.github/workflows/beta1-evidence-ingest.yml")" --arg runId "$ingest_run" --arg runAttempt "$(jq -r .run_attempt "$RUNNER_TEMP/ingest-run.json")" --arg commit "$product_sha" --arg ciWorkflowBlob "$workflow_blob" --arg definition "$source_definition_sha" --arg trust "$trust_document_sha" --arg ciRun "$CI_RUN_ID" --arg ciAttempt "$(jq -r .run_attempt "$RUNNER_TEMP/ci-run.json")" --arg closureId "$CLOSURE_ID" --arg closureDigest "$CLOSURE_DIGEST" --arg closurePayload "$CLOSURE_PAYLOAD" --arg packagesId "$PACKAGES_ID" --arg packagesDigest "$PACKAGES_DIGEST" --arg packagesPayload "$PACKAGES_PAYLOAD" --slurpfile inventory "$RUNNER_TEMP/artifact-set.json" '{producer:{workflowCommitSha:$workflowCommitSha,workflowBlobSha:$workflowBlobSha,runId:$runId,runAttempt:$runAttempt},product:{commit:$commit,workflowBlobSha:$ciWorkflowBlob,sourceDefinitionSha256:$definition,trustDocumentSha256:$trust},ci:{runId:$ciRun,runAttempt:$ciAttempt,finalClosure:{id:$closureId,digest:$closureDigest,payloadSha256:$closurePayload},installerPackages:{id:$packagesId,digest:$packagesDigest,payloadSha256:$packagesPayload}},artifactSet:$inventory[0]}' > "$RUNNER_TEMP/expected.json"
+          jq -cn --arg workflowCommitSha "$product_sha" --arg workflowBlobSha "$(git rev-parse "$product_sha:.github/workflows/beta1-evidence-ingest.yml")" --arg runId "$ingest_run" --arg runAttempt "$(jq -r .run_attempt "$RUNNER_TEMP/ingest-run.json")" --arg commit "$product_sha" --arg ciWorkflowBlob "$workflow_blob" --arg definition "$source_definition_sha" --slurpfile resolved "$RUNNER_TEMP/resolved.json" --arg trust "$trust_document_sha" --arg ciRun "$CI_RUN_ID" --arg ciAttempt "$(jq -r .run_attempt "$RUNNER_TEMP/ci-run.json")" --arg closureId "$CLOSURE_ID" --arg closureDigest "$CLOSURE_DIGEST" --arg closurePayload "$CLOSURE_PAYLOAD" --arg packagesId "$PACKAGES_ID" --arg packagesDigest "$PACKAGES_DIGEST" --arg packagesPayload "$PACKAGES_PAYLOAD" --slurpfile inventory "$RUNNER_TEMP/artifact-set.json" '{producer:{workflowCommitSha:$workflowCommitSha,workflowBlobSha:$workflowBlobSha,runId:$runId,runAttempt:$runAttempt},sources:$resolved[0].source.components,product:{commit:$commit,tree:$resolved[0].source.tree,workflowBlobSha:$ciWorkflowBlob,sourceDefinitionSha256:$definition,trustDocumentSha256:$trust},ci:{runId:$ciRun,runAttempt:$ciAttempt,finalClosure:{id:$closureId,digest:$closureDigest,payloadSha256:$closurePayload},installerPackages:{id:$packagesId,digest:$packagesDigest,payloadSha256:$packagesPayload}},artifactSet:$inventory[0]}' > "$RUNNER_TEMP/expected.json"
           node tools/beta1-evidence.ts ci "$evidence" "$RUNNER_TEMP/expected.json"
           manifest_sha=$(sha256sum "$RUNNER_TEMP/closure/voboost.json" | cut -d ' ' -f1)
           manifest_size=$(stat -c '%s' "$RUNNER_TEMP/closure/voboost.json")
@@ -139,7 +140,7 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with: {node-version: '24.13.0'}
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: {ref: "${{ needs.admission.outputs.product_sha }}", fetch-depth: 0, persist-credentials: false}
+        with: {submodules: false, ref: "${{ needs.admission.outputs.product_sha }}", fetch-depth: 0, persist-credentials: false}
       - uses: ./.github/actions/checkout-release-contract
       - name: Prove checkout clean before external bytes are downloaded
         run: test -z "$(git status --porcelain)"
@@ -239,7 +240,7 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with: {node-version: '24.13.0'}
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: {ref: "${{ needs.admission.outputs.product_sha }}", persist-credentials: false}
+        with: {submodules: false, ref: "${{ needs.admission.outputs.product_sha }}", persist-credentials: false}
       - uses: ./.github/actions/checkout-release-contract
       - name: Accept only an already-published exact signed channel after ambiguous success
         env:

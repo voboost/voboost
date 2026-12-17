@@ -28,9 +28,9 @@ class EmulatorCatalogPlanningTest {
 
     @Test void catalogFixtureMirrorsTheAgentReleaseProfile() throws IOException {
         // catalog() is a hand-written roster: a profile change otherwise surfaces only as an opaque
-        // case diff, and only for agents that own cases. The sibling checkout is resolved from the
+        // case diff, and only for agents that own cases. The agent profile is resolved from the
         // Gradle test working directory.
-        var profile = JsonParser.parseString(Files.readString(Path.of("../voboost-agents/release-profile.json")))
+        var profile = JsonParser.parseString(Files.readString(Path.of("src/agents/release-profile.json")))
                 .getAsJsonObject();
         var stable = profileIds(profile, "stableAgents");
         var candidates = profileIds(profile, "developmentCandidates");
@@ -215,7 +215,7 @@ class EmulatorCatalogPlanningTest {
 
     private static JsonObject catalog(boolean development) {
         // The projection of a verified schema-2 catalog read by the planner.
-        // Stable IDs mirror ../voboost-agents/release-profile.json; development adds its candidates.
+        // Stable IDs mirror src/agents/release-profile.json; development adds its candidates.
         // catalogFixtureMirrorsTheAgentReleaseProfile fails when that hand-written mirror drifts.
         var catalog = JsonParser.parseString("""
                 {"schemaVersion":2,"agents":[

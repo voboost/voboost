@@ -288,7 +288,9 @@ export function actionCoverage(evidence: any, copy: SettingsCopy, normalAbsence:
   const observer = evidence.actions.find((action: any) => removal.actions.includes(action.id) && action.caseNumber === 17 && action.artifacts.some((item: any) => item.kind === "request" && item.path === action.args[1]) && captureRequest(action, undefined, evidence)?.action === "observe-settings-uninstall");
   if (!observer) return null;
   const tapped = (number: number, locale: string, caption: string) => {
-    const actions = evidence.actions.filter((action: any) => action.caseNumber === number && action.context?.locale === locale && retainedRequest(action)).map((action: any) => ({ action, request: captureRequest(action, undefined, evidence) }));
+    // Membership is the case's own action list; a caseNumber alone must never substitute for it.
+    const members = evidence.cases.find((row: any) => row.number === number)?.actions ?? [];
+    const actions = evidence.actions.filter((action: any) => action.caseNumber === number && members.includes(action.id) && action.context?.locale === locale && retainedRequest(action)).map((action: any) => ({ action, request: captureRequest(action, undefined, evidence) }));
     return actions.filter((item: any) => (item.request?.action === "tap" || item.request?.op === "input.tap")).find((item: any) => {
       const previous = actions.findLast((candidate: any) => candidate.action.id < item.action.id && isObservation(candidate.request) && candidate.action.context.bootId === item.action.context.bootId);
       const stdout = previous?.action.artifacts.find((artifact: any) => artifact.kind === "stdout");

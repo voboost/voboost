@@ -4,13 +4,15 @@
 
 [English](component-hint.md) | **Русский**
 
+Для подсказки с собственным переносом строк используйте `Hint`. Если нужен обычный `TextView` со стилем библиотеки, см. [Text](component-text.ru.md).
+
 ## Архитектура
 
-- **[Hint.java](../../voboost-components/src/main/java/ru/voboost/components/hint/Hint.java)** — Java Custom View: рендеринг текста на canvas с ручным переносом строк
+- **[Hint.java](../../voboost-components/src/main/java/ru/voboost/components/hint/Hint.java)** — отрисовка текста на `Canvas` с ручным переносом строк
 
-`Hint extends View` и реализует `IThemable` + `ILocalizable`. Весь рендеринг выполняется в `onDraw` на `Canvas`; XML-разметки и отдельного класса-примитива нет. `HintTheme` — хранилище констант на уровне пакета (`final class HintTheme`), доступ к нему имеет только `Hint`.
+`Hint extends View` и реализует `IThemable` + `ILocalizable`. Отрисовка выполняется в `onDraw` на `Canvas`; XML-разметки и отдельного класса-примитива нет. `HintTheme` — хранилище констант на уровне пакета (`final class HintTheme`), доступ к нему имеет только `Hint`.
 
-Обёртки для Compose нет (нет `Hint.kt`). При необходимости используйте Java Custom View напрямую из Compose через `AndroidView`.
+Отдельной обёртки Compose нет. Используйте Java View через `AndroidView`.
 
 ## Использование
 
@@ -22,7 +24,7 @@ hint.setTheme(Theme.FREE_DARK);
 hint.setLanguage(Language.EN);
 hint.setText(Map.of(
     "en", "Stop all running applications to free memory.",
-    "ru", "Остановить все запущенные приложения."
+    "ru", "Остановите все запущенные приложения, чтобы освободить память."
 ));
 section.addView(hint);
 ```
@@ -35,7 +37,7 @@ val hint = Hint(context).apply {
     setLanguage(Language.EN)
     setText(mapOf(
         "en" to "Stop all running applications to free memory.",
-        "ru" to "Остановить все запущенные приложения."
+        "ru" to "Остановите все запущенные приложения, чтобы освободить память."
     ))
 }
 section.addView(hint)
@@ -65,47 +67,47 @@ void propagateLanguage(Language language)   // делегирует в setLangua
 Примечания:
 
 - `setText` принимает `Map<String, String>` с ключами в виде **строковых кодов языка** (`"en"`, `"ru"`), а не `Map<Language, String>`. Ключ сопоставляется с `Language.getCode()`
-- Здесь нет `getCurrentTheme()` и нет `setMargin()` — `Hint` это листовой текстовый блок, который заполняет ширину, заданную родителем, и применяет собственные отступы сверху и снизу
+- У `Hint` нет `getCurrentTheme()` и `setMargin()`. Ширину задаёт родитель, внутренние отступы сверху и снизу — сам компонент
 
 ## Темы
 
-Цвет текста приглушённый (50% alpha от основного текста) и зависит только от того, тёмная тема или светлая. Определено в [HintTheme.java](../../voboost-components/src/main/java/ru/voboost/components/hint/HintTheme.java).
+Текст зависит от того, светлая тема или тёмная. Непрозрачность — около 50%. Цвета заданы в [HintTheme.java](../../voboost-components/src/main/java/ru/voboost/components/hint/HintTheme.java).
 
 | Группа тем | Цвет текста |
 |------------|-------------|
-| Тёмные темы (значение заканчивается на `-dark`: `FREE_DARK`, `DREAMER_DARK`) | `#80ffffff` (белый 50% alpha) |
-| Светлые темы (`FREE_LIGHT`, `DREAMER_LIGHT`) и `null` | `#801a1e28` (тёмный 50% alpha) |
+| Тёмные темы (`FREE_DARK`, `DREAMER_DARK`) | `#80ffffff` (полупрозрачный белый) |
+| Светлые темы (`FREE_LIGHT`, `DREAMER_LIGHT`) и `null` | `#801a1e28` (полупрозрачный тёмный) |
 
-Тема задаётся через `setTheme(Theme.FREE_DARK)` и т.д. `null` допустим и трактуется как светлая.
+Тему задаёт `setTheme()`. Значение `null` соответствует светлой теме.
 
 ## Локализация
 
-Внешняя, через `Map<String, String>` — нет общей системы i18n:
+Передайте переводы явно. Для предсказуемого выбора запасной строки используйте словарь с порядком вставки. `Map.of` не гарантирует порядок обхода.
 
 ```java
 hint.setText(Map.of("en", "Stop all apps", "ru", "Остановить все приложения"));
 ```
 
-Язык задаётся через `setLanguage(Language.EN)` / `setLanguage(Language.RU)`. Разрешение (`resolveText`):
+Задайте язык через `setLanguage(Language.EN)` или `setLanguage(Language.RU)`. Метод `resolveText()` выбирает строку так:
 
-1. Поиск `currentLanguage.getCode()` (например `"en"`) в map
-2. Если ключ отсутствует (или язык ещё не задан), используется первое non-null значение в сохранённом порядке итерации map; неявного приоритета английского нет
-3. Если map пустая или `null`, `displayText` становится `""`, и компонент схлопывается до **0 высоты**
+1. Ищет в словаре ключ `currentLanguage.getCode()`, например `"en"`
+2. Если ключа нет или язык не задан, берёт первое значение, отличное от `null`, в сохранённом порядке обхода. У английского нет приоритета
+3. Если словарь пуст или равен `null`, `displayText` становится пустой строкой, а высота — нулевой
 
-`setText` сохраняет защитный снимок с исходным порядком. `setText(null)` очищает map, resolved text, кэш строк и вклад текста в высоту. `setLanguage(null)` выбрасывает `IllegalArgumentException`.
+Метод `setText` копирует словарь с сохранением порядка. `setText(null)` очищает словарь, выбранный текст и кеш строк. Текст больше не занимает места. `setLanguage(null)` вызывает `IllegalArgumentException`.
 
 ## Детали реализации
 
 ### Рендеринг
 
-На canvas, с единственным paint (`textPaint`, anti-aliased):
+Для отрисовки на `Canvas` служит один объект `textPaint` со сглаживанием:
 
 1. `init()` задаёт размер текста (`TEXT_SIZE_PX`) и цвет по умолчанию
-2. `setText` / `setLanguage` вызывают `resolveText()`, который выбирает локализованную строку и подгружает `Font.getRegular(...)` как typeface, затем `invalidate()` + `requestLayout()`
-3. `onMeasure` строит word-aware список перенесённых строк и вычисляет высоту из этого же списка:
+2. `setText` и `setLanguage` вызывают `resolveText()` для выбора строки и шрифта `Font.getRegular(...)`, затем запрашивают перерисовку и перерасчёт размеров
+3. `onMeasure` переносит текст по словам и вычисляет высоту по полученному списку строк:
    - Пустой текст → высота `0`
-   - Иначе: `height = PADDING_TOP_PX + wrappedLines.size * lineHeight + PADDING_BOTTOM_PX`, где `lineHeight = TEXT_SIZE_PX * 1.3f`
-4. `onDraw` использует тот же кэшированный список и не переносит текст повторно
+   - Иначе `height = PADDING_TOP_PX + (int) (wrappedLines.size * lineHeight) + PADDING_BOTTOM_PX`, где `lineHeight = TEXT_SIZE_PX * 1.3f`
+4. `onDraw` использует тот же список, не перенося текст повторно
 
 Явные границы `\n`, пустые строки и последняя завершающая строка сохраняются. Каждый непустой абзац переносится через `Paint.breakText` с откатом к пробелу, когда это возможно.
 
@@ -135,9 +137,11 @@ hint/
 
 ## Тестирование
 
-- **Unit**: `Hint.test/HintTestUnit.java` — инициализация, состояние по умолчанию, `setText` (null, пустая, unicode), переключение языка + откат, `setTheme` (все enum + null) и инварианты `onMeasure` (формула высоты для одной строки, учёт отступов, схлопывание пустого текста в 0, ширина равна spec, идемпотентность повторного measure). Запускается на Robolectric, SDK 33
-- **Visual**: `Hint.test/HintTestVisual.java` — скриншоты Roborazzi для всех комбинаций тема/язык в `1920x720` landscape, включая короткий текст, обёрнутый (многострочный) текст, пустую map и явный многострочный текст через `\n`. Скриншоты сохраняются в `Hint.screenshots/`
+- **Модульные тесты** `Hint.test/HintTestUnit.java` на Robolectric с SDK 33 проверяют начальное состояние, пустой текст, `null`, Юникод, выбор языка и запасной строки, все темы и `null`, высоту строки с отступами, нулевую высоту без текста, заданную ширину и повторное измерение
+- **Визуальные тесты** `Hint.test/HintTestVisual.java` сохраняют снимки Roborazzi в `Hint.screenshots/`. Для сочетаний тем и языков проверяются короткий текст, переносы, пустой словарь и явные разрывы `\n` в альбомной ориентации 1920 × 720
+
+Из корня закреплённого репозитория компонентов, а не продукта:
 
 ```bash
-./gradlew test --tests "*HintTest*"   # Все тесты Hint
+./gradlew :testJava --tests "*HintTest*"
 ```

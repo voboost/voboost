@@ -1,19 +1,14 @@
 # Voboost Components
 
-UI component library for Voyah Free and Voyah Dreamer vehicles running
-Android 9 and 11. Not compatible with Voyah Passion / Courage or HarmonyOS-based
-vehicles. Pixel-perfect components matching the native vehicle settings
-appearance, exposed through three layers: Java core + Kotlin factory +
-Compose wrapper.
+This separate library targets the settings UI of Voyah Free and Dreamer on Android 9 and 11. It does not target Passion, Courage or HarmonyOS. It provides a Java core, Kotlin helpers and Compose wrappers.
 
 **English** | [Русский](components.ru.md)
 
+This section describes the separate `voboost-components` library, not installer contents. Source links and demo commands refer to the library’s [pinned revision](repository.md). Product `make init` prepares only unit reference data. Checking all documentation requires a complete clean library checkout.
+
 ## Why
 
-The vehicle's native settings UI is fixed (1920x720, Android 9/11). This
-library replicates it exactly so apps feel "at home" in the system. No
-responsive design, no accessibility, no state persistence — the screen is
-fixed and the fleet is known.
+The reference settings layout is fixed at 1920 × 720 pixels. Components follow those measurements rather than a responsive layout. A screenshot comparison does not establish an exact match on every car or verify accessibility. Restore application state in the caller.
 
 ## Architecture
 
@@ -27,18 +22,16 @@ Layer 1 — Java        Component.java          Component.create(...).build()
 
 - **Layer 1 (Java core + Builder)**: rendering, touch, animation, theme,
   localization. The public API for Java apps.
-- **Layer 2 (Kotlin factory)**: wraps the Builder so Kotlin apps never call
-  `.create()` or `.build()`. Lives inside each component as
-  `ComponentFactory.kt`.
+- **Layer 2 (Kotlin)**: factories and extensions wrap Java builders. The available helpers vary by component; for example, `Section.kt` provides `addSelect`.
 - **Layer 3 (Compose wrapper)**: `@Composable` + `AndroidView` bridge for
   reactive Compose apps. Lives as `Component.compose.kt`.
 
 All layers share one Java core; they do not fork it. Each component is
-self-contained — there is no shared base implementation or global theme/language store. Thin
-shared contracts and stateless utilities (`IThemable`, `ILocalizable`, `Theme`, `Language`,
+self-contained — there is no shared base implementation or global theme/language store. Shared
+contracts and utilities (`IThemable`, `ILocalizable`, `Theme`, `Language`,
 `Font`, `I18nUtils`) keep cross-component behavior consistent.
 
-See [docs/architecture-decisions.md](components-architecture-decisions.md) for the
+See [Architecture decisions](components-architecture-decisions.md) for the
 rationale behind key architectural choices.
 
 ## Components
@@ -57,7 +50,7 @@ rationale behind key architectural choices.
 | Text | Text rendering with role-based weight and color | [Text.md](component-text.md) |
 | Hint | Hint text block | [Hint.md](component-hint.md) |
 | Dialog | Modal dialog with title, message, buttons | [Dialog.md](component-dialog.md) |
-| Popup | Info popup with title and body text | [Popup.md](component-popup.md) |
+| Popup | Overlay container for custom content | [Popup.md](component-popup.md) |
 | Toast | Toast notification with duration and close button | [Toast.md](component-toast.md) |
 | Font | Typeface loader (Regular, Bold ASCII, Bold Unicode) | [Font.md](component-font.md) |
 | Theme | Theme enum (Free/Dreamer x Light/Dark) | [Theme.md](component-theme.md) |
@@ -73,6 +66,8 @@ rationale behind key architectural choices.
 
 ### Build
 
+Run from the pinned library root in a development checkout, not the monorepo. `format` edits sources. Use a clean checkout for product documentation validation.
+
 ```bash
 ./gradlew build          # Assemble, lint, test (release-only)
 ./gradlew format         # Auto-fix style (ktlint + Spotless)
@@ -81,10 +76,12 @@ rationale behind key architectural choices.
 
 ### Use in your app
 
+In the library demos the library is the root Gradle project. This is not a dependency declaration for the product checkout.
+
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation(project(":voboost-components"))
+    implementation(project(":"))
 }
 ```
 
@@ -105,7 +102,7 @@ val panel = panel(context, Theme.FREE_DARK, Language.EN) {
 
 Layer 3 (Compose):
 ```kotlin
-Button(text = "OK", theme = Theme.FREE_LIGHT, language = Language.EN, boldText = true)
+Button(text = "OK", theme = Theme.FREE_LIGHT, language = Language.EN, boldText = true, onClick = {})
 ```
 
 ## Demos
@@ -119,6 +116,8 @@ Button(text = "OK", theme = Theme.FREE_LIGHT, language = Language.EN, boldText =
 | [demo-java-cunba](../../voboost-components/src/demo-java-cunba) | Java | CunBA 3 activation flow (Java integration) |
 | [demo-kotlin-cunba](../../voboost-components/src/demo-kotlin-cunba) | Kotlin | CunBA 3 activation flow (Kotlin integration) |
 | [demo-shared](../../voboost-components/src/demo-shared) | Java | Shared content, state, helpers for all demos |
+
+The last two commands change or start software on the selected device. Use only an authorized test target.
 
 ```bash
 ./gradlew demos           # Build all demos
@@ -139,20 +138,16 @@ Co-located BEM tests: `Component.test/ComponentTestUnit.java` (logic) and
 ./gradlew :demo-pixel:demoPixelVerify                 # Pixel regression vs hardware
 ```
 
-Pixel tests compare against `_1original.png` reference images from real
-vehicle hardware. They fail on regression — any drop in match percentage
-from the recorded baseline. Never modify `_1original.png`.
+The pixel test compares a configured region with a vehicle screenshot (`_1original.png`) using a per-channel tolerance. A lower match percentage than the stored baseline fails. Inspect the reports too: a missing reference is reported and skipped, while a missing baseline can cause the current result to be saved. Neither result proves a match. Never replace the original images.
 
 ## Contributing
 
 1. Read [AGENTS.md](../../voboost-components/AGENTS.md) — project rules and constraints
-2. Each component is self-contained: Java core + Kotlin factory + Compose
-   wrapper + tests in one source directory; usage guides live in product `docs-dev`
+2. Keep the Java core, available Kotlin helpers, Compose wrappers and tests together. Usage guides live in the product’s `docs-dev`.
 3. All sizes in pixels (not dp), all hex colors lowercase
 4. Run `./gradlew :demo-pixel:demoPixelVerify` after any visual change
 5. Run `./gradlew format` before committing
-6. See [docs/architecture-decisions.md](components-architecture-decisions.md)
-   for settled design decisions (do not relitigate)
+6. Check the [architecture decisions](components-architecture-decisions.md) before proposing a change.
 
 ## Build Versions
 

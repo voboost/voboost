@@ -66,8 +66,8 @@ test("hidden clipped node rectangles retain raw data without target authority", 
 test("clean cycle106 Settings captures renumber owner91 to106 without stable fingerprint drift", async () => {
   const { readFileSync } = await import("node:fs");
   const { execFileSync } = await import("node:child_process");
-  const firstXml = readFileSync(new URL("../../testdata/emulator/cycle106-action411.xml", import.meta.url), "utf8");
-  const nextXml = readFileSync(new URL("../../testdata/emulator/cycle106-action415.xml", import.meta.url), "utf8");
+  const firstXml = readFileSync(new URL("./fixtures/emulator/cycle106-action411.xml", import.meta.url), "utf8");
+  const nextXml = readFileSync(new URL("./fixtures/emulator/cycle106-action415.xml", import.meta.url), "utf8");
   const normalize = (xml: string) => xml.replace(/(?:window-id|id)="[0-9]+"/g, 'id="capture-local"').replace(/capture-(?:start|end)-uptime-ms="[0-9]+"/g, 'capture-time="local"');
   strictEqual(normalize(firstXml), normalize(nextXml));
   const owner = (xml: string) => parseUi(xml).find(node => node.windowRef?.active && node.windowRef.inputFocused)!.windowRef!;
@@ -84,7 +84,7 @@ public class GuardFixture {
  }
 }`;
     writeFileSync(join(work, "GuardFixture.java"), java);
-    execFileSync(process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin/javac") : "javac", ["--release", "8", "-d", work, fileURLToPath(new URL("../../../voboost-installer/observation/src/ru/voboost/installer/observation/WindowMetadata.java", import.meta.url)), join(work, "GuardFixture.java")]);
+    execFileSync(process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin/javac") : "javac", ["--release", "8", "-d", work, fileURLToPath(new URL("../../src/installer/observation/src/ru/voboost/installer/observation/WindowMetadata.java", import.meta.url)), join(work, "GuardFixture.java")]);
     const bounds = (v: readonly number[]) => `[${v[0]},${v[1]}][${v[2]},${v[3]}]`;
     const args = [String(after.id), String(after.type), bounds(after.bounds), after.title, after.rootPackage, String(before.type), bounds(before.bounds), before.title, before.rootPackage];
     const run = (values: string[], accepted: boolean) => execFileSync(process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin/java") : "java", ["-cp", work, "GuardFixture", ...values, String(accepted)]);

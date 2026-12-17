@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
 /** Host serializer output is synthetic protocol evidence, never OEM runtime proof. */
-export const serializedWindows = readFileSync(new URL("../../testdata/emulator/windows-v1.xml", import.meta.url), "utf8");
+export const serializedWindows = readFileSync(new URL("../tests/fixtures/emulator/windows-v1.xml", import.meta.url), "utf8");
 export function windowModel(): string {
   const template = /<node [^>]*><\/node>/u.exec(serializedWindows)![0];
   const node = (id: number, pkg: string, text: string, focused: boolean, clickable: boolean) => template

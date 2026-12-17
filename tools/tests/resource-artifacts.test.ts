@@ -19,7 +19,7 @@ test('paths, unmatched ledger and duplicate pair rejected', () => {
   assert.throws(() => parse(index([pair,pair])));
 });
 function fixture() {
-  const base = fileURLToPath(new URL('../../../.build-cache/i18n-en-native-20261103/product-resource-tests/', import.meta.url));
+  const base = fileURLToPath(new URL('../../.build-cache/i18n-en-native-20261103/product-resource-tests/', import.meta.url));
   mkdirSync(base, { recursive: true });
   const root = mkdtempSync(join(base, 'resource-artifacts-')); const bundle=join(root,'bundle'), closure=join(root,'closure');mkdirSync(bundle);mkdirSync(closure);
   writeFileSync(join(bundle,'agents.json'), catalog);writeFileSync(join(bundle,'resource-artifacts.json'),JSON.stringify(index()));

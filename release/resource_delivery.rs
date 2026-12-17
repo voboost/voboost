@@ -26,12 +26,20 @@ pub fn inspect(
     );
     let doc: Value = serde_json::from_slice(&ledger_bytes)?;
     let basename = |path: &Path| -> Result<String> {
-        Ok(path.file_name().and_then(|name| name.to_str()).context("resource basename")?.into())
+        Ok(path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("resource basename")?
+            .into())
     };
     let (resource, ui_names) = validate_ledger(
         &doc,
         &basename(apk)?,
-        ResourceFile { file: basename(ledger)?, size: ledger_size, sha256: ledger_hash.clone() },
+        ResourceFile {
+            file: basename(ledger)?,
+            size: ledger_size,
+            sha256: ledger_hash.clone(),
+        },
     )?;
     let observed = crate::verify::inspect_apk_identity(apk, sdk, source_commit)?;
     ensure!(
@@ -52,7 +60,7 @@ pub fn inspect(
     let mut arsc_count = 0;
     for i in 0..archive.len() {
         let e = archive.by_index(i)?;
-        let n = e.name();
+        let n = e.name()?.into_owned();
         ensure!(entries.insert(n.to_owned()), "duplicate resource ZIP entry");
         ensure!(
             !n.starts_with('/')
@@ -97,16 +105,27 @@ fn validate_ledger<'a>(
     apk_file: &str,
     ledger: ResourceFile,
 ) -> Result<(ResourceMetadata, BTreeSet<&'a str>)> {
-    let stem = apk_file.strip_suffix(".apk").context("resource APK suffix")?;
-    ensure!(ledger.file.strip_suffix(".json") == Some(stem), "resource ledger basename differs");
+    let stem = apk_file
+        .strip_suffix(".apk")
+        .context("resource APK suffix")?;
+    ensure!(
+        ledger.file.strip_suffix(".json") == Some(stem),
+        "resource ledger basename differs"
+    );
     let english_packages = crate::manifest::english_resource_packages(apk_file);
     let (owner, locale, scope) = if english_packages.is_some() {
         ("i18n-en", "en", "english-delta")
     } else {
-        ensure!(stem.starts_with("resource-i18n-ru-"), "resource APK owner unsupported");
+        ensure!(
+            stem.starts_with("resource-i18n-ru-"),
+            "resource APK owner unsupported"
+        );
         ("i18n-ru", "ru", "complete-ui-owner")
     };
-    ensure!(doc["schema"] == 1 && doc["scope"] == scope, "resource ledger unsupported coverage");
+    ensure!(
+        doc["schema"] == 1 && doc["scope"] == scope,
+        "resource ledger unsupported coverage"
+    );
     let target = doc["targetPackage"]
         .as_str()
         .context("ledger target missing")?;
@@ -114,7 +133,10 @@ fn validate_ledger<'a>(
         .as_str()
         .context("ledger package missing")?;
     if let Some((expected_target, expected_overlay)) = english_packages {
-        ensure!((target, package) == (expected_target, expected_overlay), "English resource tuple differs");
+        ensure!(
+            (target, package) == (expected_target, expected_overlay),
+            "English resource tuple differs"
+        );
     }
     let resources = doc["resources"]
         .as_array()
@@ -140,7 +162,10 @@ fn validate_ledger<'a>(
     }
     let ui_names = names.clone();
     if english_packages.is_some() {
-        ensure!(ru == 0 && en <= 64, "English resource ledger must contain only bounded correction rows");
+        ensure!(
+            ru == 0 && en <= 64,
+            "English resource ledger must contain only bounded correction rows"
+        );
         let readback_keys_match = |value: &Value| {
             value.as_object().is_some_and(|map| {
                 map.keys().map(String::as_str).eq(ui_names.iter().copied())
@@ -153,8 +178,12 @@ fn validate_ledger<'a>(
                 && doc["expectedEnglishReadback"] == doc["expectedReadback"],
             "English resource readback keys differ"
         );
-        voboost_contract_core::resource_compatibility::validate(&doc["compatibility"], target, &ui_names)
-            .map_err(anyhow::Error::msg)?;
+        voboost_contract_core::resource_compatibility::validate(
+            &doc["compatibility"],
+            target,
+            &ui_names,
+        )
+        .map_err(anyhow::Error::msg)?;
     } else {
         validate_probe_contract(&doc["compatibility"], target, &ui_names)?;
     }

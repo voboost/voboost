@@ -86,8 +86,8 @@ test("canonical transport errors are classified by the error message without acc
 });
 
 test("actual canonical pre-input drift gets one typed rejection and malformed protocol remains terminal", async () => {
-  const diagnostic = readFileSync(new URL("../../testdata/emulator/drift141/stderr.txt", import.meta.url), "utf8");
-  const request = JSON.parse(readFileSync(new URL("../../testdata/emulator/drift141/request.json", import.meta.url), "utf8"));
+  const diagnostic = readFileSync(new URL("../tests/fixtures/emulator/drift141/stderr.txt", import.meta.url), "utf8");
+  const request = JSON.parse(readFileSync(new URL("../tests/fixtures/emulator/drift141/request.json", import.meta.url), "utf8"));
   const fixtureRoot = join(process.cwd(), "build/unit-fixtures");
   mkdirSync(fixtureRoot, { recursive: true });
   const output = mkdtempSync(join(fixtureRoot, "canonical-drift-"));

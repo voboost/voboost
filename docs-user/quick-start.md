@@ -1,50 +1,31 @@
-# Quick Start
+# Quick start
 
 **English** | [Русский](quick-start.ru.md)
 
-You need a computer and a USB data cable for the first Voboost installation. After installation, features are configured in the vehicle.
+Use this guide for a first installation on a compatible Voyah Free or Dreamer running Android 9 or 11. You need a computer and a [USB data cable](https://voyahchat.ru/cable).
+
+**Already using Voboost?** [Update](updates.md) to keep your settings. If you just updated the vehicle's stock firmware, [restore Voboost](restore.md) instead. A clean installation erases your previous Voboost settings.
 
 ## What to download
 
-Download the `1.0.0-beta1` package for your computer:
+[Check the requirements](install.md#requirements) first. A clean installation that includes the QNX instrument cluster on a Chinese-market Voyah Free with Qualcomm 8155 and Android 9 requires macOS.
 
-- **Windows 10/11 x86-64** — [`voboost-installer-1.0.0-beta1.exe`](https://voboost.ru/voboost-installer-1.0.0-beta1.exe)
-- **macOS Apple Silicon or Intel** — universal [`voboost-installer-1.0.0-beta1.dmg`](https://voboost.ru/voboost-installer-1.0.0-beta1.dmg)
-- **Linux x86-64** — [`voboost-installer-1.0.0-beta1.tar.bz2`](https://voboost.ru/voboost-installer-1.0.0-beta1.tar.bz2)
-
-Windows ships as one portable EXE. Its graphical interface requires Microsoft Edge WebView2 Runtime to be installed; the command-line interface works without WebView2. The installer extracts only `adb.exe`, `AdbWinApi.dll`, and `AdbWinUsbApi.dll` into its private temporary directory.
-
-The macOS disk image contains `Voboost Installer.app` and a root `voboost-installer` link to the same universal executable. It includes one universal ADB binary.
-
-The macOS and Windows packages may show a warning because the release is not signed by an operating-system-trusted publisher. Check that you downloaded the package from the official Voboost page and follow the [detailed instructions](install.md).
-
-The Linux archive contains one headless `voboost-installer` executable. It does not include ADB. Install the system ADB package and make sure `adb version` works before starting it.
-
-Use a USB cable that supports data transfer with the vehicle. A USB 2.0 Type-A to Type-A cable is the most reliable option; see the [cable selection guide](https://voyahchat.ru/cable) for recommendations for different computers.
+On the release page, look for the package for your computer: an EXE for Windows, an Apple Silicon or Intel DMG for macOS, or a `tar.bz2` archive for Linux. Stop if the package is missing or you cannot verify its source.
 
 ## How to install
 
-1. [Enable USB debugging](https://voyahchat.ru/usb) in the vehicle settings
-2. Connect the computer to the vehicle
-3. Start `voboost-installer` and select **Start Installation**
-4. Read the short notice and the full license text
-5. Accept the license and confirm installation
-6. Follow the installer's instructions and wait for it to report success
+1. [Enable USB debugging](https://voyahchat.ru/usb) in the vehicle and connect your computer. Authorize debugging on the vehicle display if prompted.
+2. On Windows or macOS, open the installer, select **Continue** and let it check the vehicle. For a first installation, select **Start Installation**. On Linux, use the [command line](install.md#installing-from-the-command-line).
+3. Keep the vehicle powered on and the cable connected until the installer reports success.
 
-The connection will temporarily drop during infotainment-system reboots. If the cable is disconnected, reconnect it and do not start installation again: the installer will continue the existing operation.
+The connection drops briefly when the infotainment system reboots. If the cable comes loose, reconnect it and [check the operation](install.md#if-installation-is-interrupted) rather than starting over.
 
 ## How to enable a feature
 
-1. Open the Voboost tab in the vehicle settings
-2. Find the feature under Interface or Vehicle
-3. Turn on the switch
-4. Wait for confirmation
+Open the Voboost tab in the vehicle settings. First turn on the switch in the section header, then check the feature you want. A check mark shows your choice, not whether the feature is running. Wait for confirmation that your choice was saved, then check that the feature works. [What to do if confirmation does not arrive](usage.md#turning-features-on-and-off).
 
-If the feature is incompatible with the vehicle or firmware, it remains off and displays the reason.
+## How to uninstall
 
-## Next steps
+In the Voboost tab, go to the uninstall section, select **Uninstall** and confirm. Do not interact with the infotainment system during cleanup: the tab disappears before removal finishes. To verify the result on your computer, follow the [uninstall guide](uninstall.md).
 
-- [detailed installation guide](install.md)
-- [managing modes and features](usage.md)
-- [updates](updates.md)
-- [complete removal](uninstall.md)
+[All guides](index.md) · [Download logs](logs.md).

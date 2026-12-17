@@ -1,0 +1,89 @@
+[[permission]]
+identifier = "allow-accept-license-for-session"
+description = "Allow the accept_license_for_session command"
+commands.allow = ["accept_license_for_session"]
+
+[[permission]]
+identifier = "allow-request-app-exit"
+description = "Allow graceful exit only while no privileged transaction is active"
+commands.allow = ["request_app_exit"]
+
+[[permission]]
+identifier = "allow-get-platform-override"
+description = "Allow the get_platform_override command"
+commands.allow = ["get_platform_override"]
+
+[[permission]]
+identifier = "allow-has-usb-type-c"
+description = "Allow the has_usb_type_c command"
+commands.allow = ["has_usb_type_c"]
+
+[[permission]]
+identifier = "allow-start-adb-server"
+description = "Allow the start_adb_server command"
+commands.allow = ["start_adb_server"]
+
+[[permission]]
+identifier = "allow-get-devices"
+description = "Allow the get_devices command"
+commands.allow = ["get_devices"]
+
+[[permission]]
+identifier = "allow-inspect-device-compatibility"
+description = "Allow bounded read-only OEM compatibility inspection"
+commands.allow = ["inspect_device_compatibility"]
+
+[[permission]]
+identifier = "allow-run-device-install"
+description = "Allow one GUI request for the signed device install workflow"
+commands.allow = ["run_device_install"]
+
+[[permission]]
+identifier = "allow-run-device-update"
+description = "Allow one GUI request to update using the signed embedded package"
+commands.allow = ["run_device_update"]
+
+[[permission]]
+identifier = "allow-run-device-restore"
+description = "Allow one GUI request for the signed device restore workflow"
+commands.allow = ["run_device_restore"]
+
+[[permission]]
+identifier = "allow-run-device-uninstall"
+description = "Allow one GUI request for the signed device uninstall workflow"
+commands.allow = ["run_device_uninstall"]
+
+[[permission]]
+identifier = "allow-inspect-installer-startup"
+description = "Allow one bounded device-first startup inspection"
+commands.allow = ["inspect_installer_startup"]
+
+[[permission]]
+identifier = "allow-retry-current-operation"
+description = "Allow explicit retry of the observed failed device operation"
+commands.allow = ["retry_current_operation"]
+
+[[permission]]
+identifier = "allow-set-startup-mode"
+description = "Allow one typed installed-daemon startup mode request"
+commands.allow = ["set_startup_mode"]
+
+[[permission]]
+identifier = "allow-download-logs"
+description = "Allow bounded logs export through the backend-owned folder picker"
+commands.allow = ["download_logs"]
+
+[[permission]]
+identifier = "allow-read-license-document"
+description = "Allow reading a verified document from the packaged license allowlist"
+commands.allow = ["read_license_document"]
+
+[[permission]]
+identifier = "allow-gui-test-open-licenses"
+description = "Allow the GUI-test build to exercise the native license-menu handler in the background"
+commands.allow = ["gui_test_open_licenses"]
+
+[[permission]]
+identifier = "allow-copy-text"
+description = "Allow copying plain text to the clipboard"
+commands.allow = ["copy_text"]

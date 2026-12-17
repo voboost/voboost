@@ -4,7 +4,7 @@ import type { Invocation } from "../../release/emulator-gate.ts";
 
 export function driverExecutable(): string {
   return process.env.VOBOOST_EMULATOR_DRIVER ??
-    fileURLToPath(new URL("../../../.build-cache/installer-desktop-cargo/aarch64-apple-darwin/release/emulator-driver", import.meta.url));
+    fileURLToPath(new URL("../../.build-cache/installer-desktop-cargo/aarch64-apple-darwin/release/emulator-driver", import.meta.url));
 }
 
 export function driverInvocation(candidate: string, request: string, serial: string,

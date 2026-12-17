@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+import { deriveIdentity } from "../release/release-identity.ts";
+import { productRoot } from "../release/product-source.ts";
+
 import { admitLocalArtifact, type VerificationDelta } from "../release/local-source-admission.ts";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -97,9 +101,19 @@ export function assertFreshHostExecutions(stdout: string): void {
   }
 }
 
+export async function admitSourceReceipt(product: string, receipt: any) {
+  const actual = await snapshotRepository("product", product);
+  if (receipt.schemaVersion !== 2 || receipt.kind !== "source-build" || receipt.sourceMode !== "exact-source" ||
+      !actual.clean || !isDeepStrictEqual([actual], receipt.sources)) throw new HostSourceMismatch();
+  const { source, sha256 } = deriveIdentity(product);
+  if (actual.tree !== source.tree || actual.head !== source.commit || !isDeepStrictEqual(source, receipt.source) ||
+      sha256 !== receipt.definitionSha256) throw new HostSourceMismatch();
+  return actual;
+}
+
 /** Fixed owning-repository tests, never caller-authored commands or an imported pass receipt. */
-export async function agentHostGates(workspace: string, closure: string, output: string, invoke: (invocation: Invocation) => Promise<ProcessResult>, localArtifact?: { dmg: string; verificationDelta: VerificationDelta[] }): Promise<string[]> {
-  const root = join(workspace, "voboost-agents"), sourceReceipt = join(dirname(closure), "receipt.json");
+export async function agentHostGates(workspace: string, closure: string, output: string, invoke: (invocation: Invocation) => Promise<ProcessResult>, localArtifact?: { dmg: string; verificationDelta: VerificationDelta[] }, product = productRoot(workspace)): Promise<string[]> {
+  const root = join(product, "src/agents"), sourceReceipt = join(dirname(closure), "receipt.json");
   if ((!localArtifact && !existsSync(sourceReceipt)) || !existsSync(join(root, "gradlew"))) throw new Error("source-build receipt or owning host wrapper unavailable");
   const receiptPath = localArtifact ? join(dirname(closure), "local-build-evidence.json") : sourceReceipt;
   const receiptSha256 = hash(readFileSync(receiptPath));
@@ -108,15 +122,14 @@ export async function agentHostGates(workspace: string, closure: string, output:
     admitLocalArtifact(workspace, closure, localArtifact.dmg, localArtifact.verificationDelta);
     assertLocalHostCatalog(receipt, hash(readFileSync(join(closure, "agents.json"))));
   }
-  if (!localArtifact && (receipt.schemaVersion !== 1 || receipt.kind !== "source-build" || receipt.artifacts?.["agents.json"]?.sha256 !== hash(readFileSync(join(closure, "agents.json"))))) throw new Error("host gate source-build receipt differs from delivered catalog");
-  const before = await snapshotRepository("agents", root), expected = receipt.sources?.find((row: any) => row.name === "agents");
-  if (!localArtifact && JSON.stringify(before) !== JSON.stringify(expected)) throw new HostSourceMismatch();
+  if (!localArtifact && (receipt.schemaVersion !== 2 || receipt.kind !== "source-build" || receipt.artifacts?.["agents.json"]?.sha256 !== hash(readFileSync(join(closure, "agents.json"))))) throw new Error("host gate source-build receipt differs from delivered catalog");
+  const before = localArtifact ? await snapshotRepository("product", product) : await admitSourceReceipt(product, receipt);
   const result = await invoke({ executable: join(root, "gradlew"), args: [...AGENT_HOST_ARGS], timeoutMs: 1800000, host: "agents" });
   if (result.exitCode !== 0 || result.timedOut || result.signal || result.overflow) throw new Error("fixed owning host gates did not complete successfully");
   assertFreshHostExecutions(result.stdout);
   if (localArtifact) admitLocalArtifact(workspace, closure, localArtifact.dmg, localArtifact.verificationDelta);
   if (hash(readFileSync(receiptPath)) !== receiptSha256) throw new Error("host source receipt changed during tests");
-  const after = await snapshotRepository("agents", root);
+  const after = await snapshotRepository("product", product);
   if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error("owning host source changed during tests");
   const directory = join(output, "host-gates"); mkdirSync(directory, { mode: 0o700 });
   const artifacts: string[] = [];
@@ -136,5 +149,5 @@ export async function agentHostGates(workspace: string, closure: string, output:
 
 export function assertLocalHostCatalog(receipt: any, catalogSha256: string): void {
  const rows = receipt.artifactSet?.artifacts?.filter((row:any) => row.component === "agents" && row.file === "agents.json");
- if(receipt.schemaVersion !== 1 || receipt.authority !== "persistent-local-test-only" || receipt.publication !== "forbidden" || !Array.isArray(rows) || rows.length !== 1 || rows[0].sha256 !== catalogSha256) throw new Error("local host catalog differs from delivered catalog");
+ if(receipt.schemaVersion !== 2 || receipt.authority !== "persistent-local-test-only" || receipt.publication !== "forbidden" || !Array.isArray(rows) || rows.length !== 1 || rows[0].sha256 !== catalogSha256) throw new Error("local host catalog differs from delivered catalog");
 }

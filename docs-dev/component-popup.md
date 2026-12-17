@@ -4,6 +4,8 @@
 
 **English** | [Русский](component-popup.ru.md)
 
+`Popup` manages an overlay window. See [Dialog](component-dialog.md) for a dialog with actions and [Select](component-select.md) for a list picker.
+
 ## Architecture
 
 - **[Popup.java](../../voboost-components/src/main/java/ru/voboost/components/popup/Popup.java)** — A subclass of `android.app.Dialog` providing the overlay container with animations
@@ -17,7 +19,7 @@ Popup is an **overlay container** providing:
 - Scale + fade animations (300ms enter, 150ms exit)
 - Dismiss on touch outside (configurable)
 
-Dialog and Select aggregate Popup as their container, injecting their own content.
+`Dialog` and `Select` supply the content of their own `Popup`.
 
 ## API
 
@@ -29,14 +31,13 @@ popup.setPopupContentView(myView);
 popup.setDismissOnTouchOutside(true);
 popup.setAnimationDuration(300);   // -1 restores the default
 popup.setOnDismissAction(() -> { /* cleanup */ });
-popup.clearOnDismissAction();
+// To remove the action instead, call popup.clearOnDismissAction().
 popup.show();
 popup.dismissWithAnimation();
 popup.getOverlayViewForTest();     // test-only: full overlay view
 ```
 
-Animation duration accepts `-1` or a positive millisecond value. Zero and values below
-`-1` throw `IllegalArgumentException`.
+`setAnimationDuration` sets the enter duration in milliseconds. Exit uses half that value, rounded down. `-1` restores 300/150 ms. Zero and values below `-1` throw `IllegalArgumentException`.
 
 ### Lifecycle Management
 
@@ -53,9 +54,9 @@ platform listener overload. The action runs once per dismissed show session.
 
 ### Best Practices
 
-- Always call `dismissWithAnimation()` instead of `dismiss()` for consistent UX
-- The popup manages its own lifecycle - don't keep references after showing
-- Content view is added to the popup container - don't add it to other parent views
+- Use `dismissWithAnimation()` for an ordinary close. Repeating it during exit has no effect. `dismiss()` cancels the animation and closes immediately.
+- Without a lifecycle owner, arrange explicit dismissal. Release references after closing.
+- Do not attach the content view to another parent.
 
 ## Dimensions
 

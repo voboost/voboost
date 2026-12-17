@@ -4,13 +4,13 @@
 
 **English** | [Русский](component-panel.ru.md)
 
+A `Panel` stacks [sections](component-section.md) vertically. Within [Screen](component-screen.md) it holds a tab’s content.
+
 ## Architecture
 
 - **[Panel.java](../../voboost-components/src/main/java/ru/voboost/components/panel/Panel.java)** — Java ViewGroup: vertical `LinearLayout` container for Section components
 - **[Panel.compose.kt](../../voboost-components/src/main/java/ru/voboost/components/panel/Panel.compose.kt)** — Kotlin Compose wrapper
 - **[Panel.kt](../../voboost-components/src/main/java/ru/voboost/components/panel/Panel.kt)** — Kotlin DSL extensions (`addSection`)
-
-Java handles all logic. Kotlin wrapper only bridges to Compose.
 
 ## Purpose
 
@@ -37,15 +37,11 @@ section.setTitle(titleMap);
 section.addView(radio);
 panel.addView(section);
 
-// Complex case (multiple Sections)
-Panel panel = new Panel(context);
-for (int i = 0; i < sectionCount; i++) {
-    Section section = new Section(context);
-    section.setTitle(titleMap);
-    section.addView(radio);
-    panel.addView(section);
+// Add more sections, each with its own child views.
+for (Section extra : additionalSections) {
+    panel.addView(extra);
 }
-// Place the Panel inside a ScreenView; scrolling is handled by ScreenView, not Panel.
+// Supply the panel to Screen.setPanels(); Screen manages the scrolling wrapper.
 ```
 
 ### Java Builder (preferred for new Java code)
@@ -68,19 +64,15 @@ A second `build()` on the same Builder throws `IllegalStateException`.
 
 ### Kotlin (recommended — DSL)
 
-The receiver-lambda extension `addSection(theme, language, title) { }` defined in `Panel.kt`
-wraps the Java `Section.Builder` so Kotlin callers never write `.create()`/`.build()`. The
-lambda runs against `Section.Builder`, so optional properties are set as Builder method calls
-(`titleCheckbox(true)`, `infoText(map)`). Inside the built Section, add children with the
-Section DSL overloads (`addButton(...) { }`, `addRadio(...) { }`, ...).
+The theme-first `addSection` overload configures `Section.Builder`, not `Section`. Supply a nonempty title map even though the parameter is nullable. Add controls to the returned section. In the title-first overload the lambda receives the section itself. The panel’s existing theme and language take precedence on attachment.
 
 ```kotlin
 val panel = Panel(context).apply { setTheme(Theme.FREE_LIGHT) }
 
-panel.addSection(Theme.FREE_DARK, Language.EN, mapOf("en" to "Settings")) {
+val settings = panel.addSection(Theme.FREE_LIGHT, Language.EN, mapOf("en" to "Settings")) {
     titleCheckbox(true)
-    addRadio(Theme.FREE_DARK, Language.EN, buttons, "en") { /* ... */ }
 }
+settings.addRadio(Theme.FREE_LIGHT, Language.EN, buttons, "en") { /* ... */ }
 ```
 
 For standalone construction, use the `panel()` factory from `PanelFactory.kt`:
@@ -135,10 +127,7 @@ boolean isCompact()
 void setCompact(boolean compact)
 ```
 
-`addView`, `removeView`, `removeViewAt` are overridden to call `updateChildMargins()` after the
-super call; `removeAllViews` is overridden without it. `updateChildMargins()` sets the
-`includeBottomMargin` flag on Section children so that only the last Section omits its bottom
-margin (Panel.java:82-119).
+After addition or removal, `updateChildMargins()` leaves only the last `Section` without a bottom margin. The panel still has its own bottom padding.
 
 ### Compose Wrapper
 
@@ -147,7 +136,7 @@ margin (Panel.java:82-119).
 fun Panel(theme: Theme, language: Language = Language.EN)
 ```
 
-Kotlin extensions (Panel.kt):
+The Compose wrapper accepts theme and language only. To supply children, use the view API and these Kotlin extensions from `Panel.kt`:
 
 ```kotlin
 // DSL (recommended): build a Section via Section.Builder, apply config, add to Panel
@@ -174,7 +163,7 @@ fun Panel.addSection(section: Section): Section
 
 ### Container Architecture
 
-- Panel extends `LinearLayout` (orientation `VERTICAL`) — Panel.java:19, 77
+- `Panel` is a vertical `LinearLayout`.
 - Children are added directly to the Panel; there is no intermediate container
 - Panel has no visual styling — background and border colors are `TRANSPARENT`
 - Scrolling is provided by the surrounding `ScreenView` in `Screen`, not by Panel
@@ -198,7 +187,7 @@ A child added after Panel state is set immediately inherits every current non-nu
 Panel intentionally has no visual styling:
 
 - `CORNER_RADIUS`, `PADDING`, `ELEVATION`, `BORDER_WIDTH` are 0
-- All background and border colors are `TRANSPARENT` (PanelTheme.java:66-99)
+- All background and border colors are `TRANSPARENT`.
 - Visual presentation is handled by child `Section` components
 
 Panel **does** define nonzero layout constants used by compact mode and the background image

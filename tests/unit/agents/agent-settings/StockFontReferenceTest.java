@@ -20,7 +20,7 @@ import ru.voboost.tests.RunFiles;
 class StockFontReferenceTest {
     private static final String CAPTION="恢复出厂设置",ID="host-fixture",PROFILE="profile",SESSION="a".repeat(32);
     @TempDir Path product;
-    private Path font(){return Path.of("../voboost-components/src/main/java/ru/voboost/components/font/Font_bold_ascii.ttf").toAbsolutePath().normalize();}
+    private Path font(){return RunFiles.componentsRoot().resolve("src/main/java/ru/voboost/components/font/Font_bold_ascii.ttf");}
     Path directory(){return product.resolve("tests/emulator/agents/agent-settings/reference/"+ID);}
     Path captureDirectory(){return directory().resolve("capture");}
     Map<String,Path> inputs(){return Map.of("owning-dfp",font());}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {stripTypeScriptTypes} from "node:module";
+import { launcherBoundary, moveLauncherPage, dragLauncherFixture, createLauncherGrid } from "../../release/emulator-gate.ts";
 import {readFileSync} from "node:fs";
 import {launcherItems} from "../../release/emulator-gate.ts";
 import {InstallerUi,parseUi,launcherDock,validateRequest} from "../emulator/installer-ui.ts";
@@ -20,44 +20,52 @@ test("explicit authority rejects foreign clones, consumed captures, disabled and
  value.observed=new WeakSet();assert.throws(()=>value.gestureAuthority(grid),/stale or foreign/);
  for(const patch of [{enabled:false},{visibleToUser:false}]){const changed={...grid,...patch};const owner=ui();owner.observed=new WeakSet([changed]);assert.throws(()=>owner.gestureAuthority(changed),/stale or foreign/);}
 });
-test("all launcher page swipes and drag bind their fresh observed target",()=>{
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const beginning=source.slice(source.indexOf("  const launcherBeginning ="),source.indexOf("  const launcherGrid ="));
- assert.match(beginning,/milliseconds: 400, \.\.\.\(native\?ui.launcherPointerAuthority\(grid\):ui.gestureAuthority\(grid\)\)/);
- const part=source.slice(source.indexOf("      case 12:"),source.indexOf("      case 13:"));
- assert.equal((part.match(/action:\s*"gesture"/g)||[]).length,3);
- assert.match(part,/milliseconds: 400, \.\.\.\(native\?ui.launcherPointerAuthority\(grid\):ui.gestureAuthority\(grid\)\)/);
- assert.match(part,/milliseconds: 400, \.\.\.\(native\?ui.launcherPointerAuthority\(pageGrid\):ui.gestureAuthority\(pageGrid\)\)/);
- assert.match(part,/launcherPageDrag\(page, freshFm\[0\].node.bounds/);
- assert.match(part,/action: "drag", points, \.\.\.\(native\?ui.launcherPointerAuthority\(freshFm\[0\].node\):ui.gestureAuthority\(freshFm\[0\].node\)\)/);
+for (const native of [true, false]) test(`launcher gestures bind the fresh grid and final fixture node (native=${native})`, async () => {
+  const calls: any[] = [];
+  const authority = (target: any) => ({target});
+  const driver: any = {call: async request => calls.push(request), [native ? "launcherPointerAuthority" : "gestureAuthority"]: authority};
+  await moveLauncherPage(driver, native, grid, true);
+  await moveLauncherPage(driver, native, grid, false);
+  assert.equal(calls[0].target, grid); assert.equal(calls[1].target, grid);
+  assert.ok(calls[0].x1 > calls[0].x2 && calls[1].x1 < calls[1].x2);
+  assert.ok(calls.every(r => r.action === "gesture" && r.milliseconds === 400));
+  const items = launcherItems(nodes, grid);
+  items.at(-1)!.label = "Voboost Fixture";
+  await dragLauncherFixture(driver, native, 1, items, grid);
+  assert.equal(calls[2].action, "drag"); assert.equal(calls[2].target, items.at(-1)!.node);
+  assert.ok(calls[2].points.length > 2);
+  await assert.rejects(dragLauncherFixture(driver, native, 1, items.slice().reverse(), grid), /last-slot/);
+  assert.equal(calls.length,3);
 });
 
-test("production boundary flow reacquires authority after read-only boot consumes nodes",async()=>{
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const start=source.indexOf("      const beforeBoot =",source.indexOf("  const launcherBeginning ="));
- const end=source.indexOf("\n    },",start);
- const body=stripTypeScriptTypes("async function boundary(){"+source.slice(start,end)+"}").slice("async function boundary(){".length,-1).replace("(rows: typeof items)","(rows)").replaceAll("windowRef!.","windowRef.");
- const value=ui();let serial=0;let current;
- const page=()=>{const ns=parseUi(xml);const g=ns.find(n=>n.resource===grid.resource&&n.windowRef?.type===1)!;value.nodes=ns;value.observed=new WeakSet(ns);return {grid:g,nodes:ns,items:[{label:"Music",node:g}]};};
- current=page();const initial=current;const states=[];
- const bootObservation=async()=>{value.observed=new WeakSet();states.push("boot");return {boot:"same",bootCompleted:true};};
- const launcherPage=async()=>{serial++;current=page();states.push("snapshot");return current;};
- const uniqueNode=(ns,p)=>{const found=ns.filter(p);assert.equal(found.length,1);return found[0];};
- const continuity=(a,b)=>{assert.notEqual(a.grid,b.grid);assert.equal(a.grid.resource,b.grid.resource);states.push("continuity");};
- const fn=new (Object.getPrototypeOf(async function(){}).constructor)("items","bootObservation","launcherPage","uniqueNode","focusedApplication","screenshot","launcherCaptureContinuity","launcherAppsBeginningPng","readFileSync","initial",`const deferred=false,native=false; let launcherCurrentPage=initial;${body.replace("return launcherAppsBeginningPng(readFileSync(png),freshIndicator.bounds);","return {result:launcherAppsBeginningPng(readFileSync(png),freshIndicator.bounds),page:launcherCurrentPage};")}`);
- const result=await fn(initial.items,bootObservation,launcherPage,uniqueNode,()=>true,async()=>"png",continuity,()=>true,()=>Buffer.alloc(0),initial);
- assert.equal(result.result,true);assert.equal(result.page,current);assert.equal(value.gestureAuthority(result.page.grid).expectedTarget.resource,grid.resource);
- assert.deepEqual(states,["boot","snapshot","boot","continuity","snapshot","continuity"]);
+test("production boundary reacquires authority after read-only boot consumes nodes",async()=>{
+  const value = ui(), events:string[] = [];
+  let serial=0;
+  const page=()=>{
+    serial++;
+    const ns=parseUi(xml.replace('233459',String(serial*100)).replace('233488',String(serial*100+29)));
+    const g=ns.find(n=>n.resource===grid.resource&&n.windowRef?.type===1)!;
+    value.nodes=ns; value.observed=new WeakSet(ns);
+    return { grid:g,nodes:ns,items:launcherItems(ns,g) };
+  };
+  const before=page();
+  const result=await launcherBoundary({before, items:before.items, native:false, deferred:false,
+    bootObservation:async()=>{value.observed=new WeakSet(); events.push("boot");return {boot:"same",bootCompleted:true};},
+    launcherPage:async()=>{events.push("snapshot");return page();},
+    screenshot:async()=>new URL("fixtures/launcher132-first-apps-page.png",import.meta.url),
+  });
+  assert.equal(result.first,true);
+  assert.equal(value.gestureAuthority(result.page.grid).expectedTarget.resource,grid.resource);
+  assert.throws(()=>value.gestureAuthority(before.grid));
+  assert.deepEqual(events,["boot","snapshot","boot","snapshot"]);
 });
 
 test("launcher navigation opens fixed primary without implicit Home resolution",async()=>{
- const source=readFileSync(new URL("../../release/emulator-gate.ts",import.meta.url),"utf8");
- const body=stripTypeScriptTypes(source.slice(source.indexOf("  const launcherGrid ="),source.indexOf("  let vehicleNodes:")));
- const calls=[];
- const ui={call:async request=>calls.push(request.action),openLauncherApps:async()=>calls.push("dock")};
- const fn=new (Object.getPrototypeOf(async function(){}).constructor)("ui","launcherBeginning","launcherPage",`const native=false;${body}; return launcherGrid(true);`);
- assert.deepEqual(await fn(ui,async()=>["stock"],async()=>({items:[]})),["stock"]);
- assert.deepEqual(calls,["open-primary-launcher","dock"]);
+  const calls=[];
+  const ui={call:async request=>calls.push(request.action),openLauncherApps:async()=>calls.push("dock")};
+  const open=createLauncherGrid({ui,native:null,launcherBeginning:async()=>["stock"]});
+  assert.deepEqual(await open(true),["stock"]);
+  assert.deepEqual(calls,["open-primary-launcher","dock"]);
 });
 
 test("captured Home resolver is rejected without a gesture",async()=>{

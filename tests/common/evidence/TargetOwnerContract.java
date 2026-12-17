@@ -12,22 +12,22 @@ public final class TargetOwnerContract {
     private static final String STEERING = "com.qinggan.keymanager.service";
     private static final Map<AcceptancePlan.Key, Owner> OWNERS = Map.of(
         new AcceptancePlan.Key("agent/media-popup-external-apps", "android:" + ISLAND),
-        new Owner(ISLAND, "voboost-agents/src/main/java/ru/voboost/agents/media/popupexternalapps/MediaPopupExternalAppsAgent.java"),
+        new Owner(ISLAND, "src/agents/src/main/java/ru/voboost/agents/media/popupexternalapps/MediaPopupExternalAppsAgent.java"),
         new AcceptancePlan.Key("agent/steering-media-app-switcher", "android:" + STEERING),
-        new Owner(STEERING, "voboost-agents/src/main/java/ru/voboost/agents/steering/SteeringKeyManagerProfile.java"),
+        new Owner(STEERING, "src/agents/src/main/java/ru/voboost/agents/steering/SteeringKeyManagerProfile.java"),
         new AcceptancePlan.Key("agent/steering-media-session", "android:" + STEERING),
-        new Owner(STEERING, "voboost-agents/src/main/java/ru/voboost/agents/steering/SteeringKeyManagerProfile.java"),
+        new Owner(STEERING, "src/agents/src/main/java/ru/voboost/agents/steering/SteeringKeyManagerProfile.java"),
         new AcceptancePlan.Key("agent/media-apps", "android:com.qinggan.app.launcher"),
-        new Owner("com.qinggan.app.launcher", "voboost-agents/src/main/java/ru/voboost/agents/media/apps/MediaAppsSourceRuntime.java"),
+        new Owner("com.qinggan.app.launcher", "src/agents/src/main/java/ru/voboost/agents/media/apps/MediaAppsSourceRuntime.java"),
         new AcceptancePlan.Key("agent/media-apps", "android:com.qinggan.media"),
-        new Owner("com.qinggan.media", "voboost-agents/src/main/java/ru/voboost/agents/media/apps/MediaAppsWindowRuntime.java"),
+        new Owner("com.qinggan.media", "src/agents/src/main/java/ru/voboost/agents/media/apps/MediaAppsWindowRuntime.java"),
         new AcceptancePlan.Key("agent/login-activation-skip", "android:com.qinggan.app.login"),
-        new Owner("com.qinggan.app.login", "voboost-agents/src/main/java/ru/voboost/agents/login/activationskip/LoginActivationSkipProfilePolicy.java"),
+        new Owner("com.qinggan.app.login", "src/agents/src/main/java/ru/voboost/agents/login/activationskip/LoginActivationSkipProfilePolicy.java"),
         new AcceptancePlan.Key("agent/vehicle-drive-outing", "android:com.qinggan.app.vehicle"),
-        new Owner("com.qinggan.app.vehicle", "voboost-agents/src/main/java/ru/voboost/agents/vehicle/drive/outing/VehicleDriveOutingPolicyProfile.java"),
+        new Owner("com.qinggan.app.vehicle", "src/agents/src/main/java/ru/voboost/agents/vehicle/drive/outing/VehicleDriveOutingPolicyProfile.java"),
         new AcceptancePlan.Key("agent/vehicle-drive-outing", "android:com.qinggan.app.vehiclesetting"),
-        new Owner("com.qinggan.app.vehiclesetting", "voboost-agents/src/main/java/ru/voboost/agents/vehicle/drive/outing/VehicleDriveOutingPolicySettingsProfile.java"));
-    private static final String I18N_SOURCE = "voboost-agents/src/main/java/ru/voboost/agents/i18n/ru/I18nRuAdmission.java";
+        new Owner("com.qinggan.app.vehiclesetting", "src/agents/src/main/java/ru/voboost/agents/vehicle/drive/outing/VehicleDriveOutingPolicySettingsProfile.java"));
+    private static final String I18N_SOURCE = "src/agents/src/main/java/ru/voboost/agents/i18n/ru/I18nRuAdmission.java";
     private static final Set<String> I18N_OWNERS = Set.of(
         "com.qinggan.app.setting", "com.qinggan.app.launcher", "com.qinggan.app.vehiclesetting",
         "com.qinggan.app.settingnewwork", "com.qinggan.systemui", "com.qinggan.bluetoothphone", "com.qinggan.media");

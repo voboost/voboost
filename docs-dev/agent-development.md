@@ -2,7 +2,7 @@
 
 **English** | [Русский](agent-development.ru.md)
 
-An agent is an independent module for one feature. It runs inside a selected stock process, verifies an available Java contract, and only then installs its hooks.
+An agent owns one feature. This guide describes the Java path: check the target stock process and its capabilities before installing hooks. [Native agents](native.md) have their own entry points and lifecycle. A catalog row alone never proves either path works on a device.
 
 ## One feature per agent
 
@@ -17,17 +17,19 @@ An agent owns:
 - restoration of recorded original state
 - documentation and tests for that feature
 
-One agent's failure must not stop other agents. An agent receives no configuration or state belonging to another feature.
+A failure must not stop unrelated agents. Use only your own state and the explicitly shared interfaces. For example, a steering-wheel action can read the current media selection but does not own it.
 
 ## Status
 
-The [release profile](../../voboost-agents/release-profile.json) controls which agents ship. Every build is a release build and includes `stableAgents` only: `developmentCandidates` stay declarative and never enter the package, and a build configuration with `agentSet: "development"` is rejected. Planned entries describe future work. The generated [agent status page](agents-status.md) lists targets, applicability, documentation, and open checks. Each target still needs to match the agent's runtime contract.
+The [release profile](../src/agents/release-profile.json) lists the agents that ship in `stableAgents`. The `developmentCandidates` do not ship. Gradle accepts only `voboostAgentSet=release`. A `stable` status does not prove behavior in a vehicle.
 
-The internal `ui-qinggan` executor ships in every build and starts in Setting and VehicleSetting. It renders UI supplied by agents and has no user toggle. See the [Qinggan executor documentation](../../voboost-agents/src/main/java/ru/voboost/ui/qinggan/QingganExecutor.md).
+The [status page](agents-status.md) includes both groups. The agent name links to the feature explanation; “What to verify” links to a separate section of the same guide. For example, a visible checkbox, a saved choice and the effect on the vehicle require separate observations.
+
+The internal `ui-qinggan` executor ships in every build and starts in Setting and VehicleSetting. It renders UI supplied by agents and has no user toggle. See the [Qinggan executor documentation](../src/agents/src/main/java/ru/voboost/ui/qinggan/QingganExecutor.md).
 
 ## Metadata
 
-Every agent keeps `<Name>Agent.json` beside its implementation. See the [Launcher metadata](../../voboost-agents/src/main/java/ru/voboost/agents/launcher/apps/LauncherAgent.json) for an example with a checkbox and multiple target processes.
+Every agent keeps `<Name>Agent.json` beside its implementation. See the [Launcher metadata](../src/agents/src/main/java/ru/voboost/agents/launcher/apps/LauncherAgent.json) for an example with a checkbox and multiple target processes.
 
 Metadata defines:
 
@@ -45,19 +47,19 @@ Metadata defines:
 
 Metadata carries no separate package, APK path, certificate, stock APK hash, or firmware list.
 
-The [build validator](../../voboost-agents/build.gradle.kts) checks `<Name>Agent.json` before compilation and rejects unknown fields. `id` is unique canonical kebab-case. `class` is the exact entry-class FQCN. `target` is one exact process name or a nonempty array of names. Localized strings contain `en` and `ru`. `order` defines a unique position for each displayed entry. The service agent `settings` uses a negative value.
+The [build validator](../src/agents/build.gradle.kts) rejects unknown fields. For Java agents, `id` is unique kebab-case, `class` names the fully qualified entry class and `target` lists one or more exact process names. Localized strings contain `en` and `ru` and may also contain `zh`. `order` is unique for displayed entries; `settings` uses a negative value.
 
-Use `checkbox` with a boolean `default` for a user toggle. The service agent `settings` uses `config` with an exact `key` and `value`. Planned agents use `disabled`.
+For a user toggle declare `checkbox` with `default: false`. This is an initial value, not permission to reset saved choices. The `settings` service uses `config` with `key: voboost-startup` and `value: interface`. Planned agents use `disabled`.
 
-The build generates the catalog and Java registry from validated metadata. The [AgentEntry ABI](../../voboost-agents/src/main/resources/agent-entry-abi.json) defines the runtime entry points.
+The build generates the catalog and Java registry from validated metadata. The [AgentEntry ABI](../src/agents/src/main/resources/agent-entry-abi.json) lists the declared runtime entry points. Verify each descriptor against Java and JNI: the file still gives `registerArtifact` a second `String` parameter, but both implementations use `byte[]`.
 
 ## Separate Settings tab
 
-To publish a tab in Setting, the agent declares the Setting process as a target and publishes a panel through `AgentContext.ui()`. Call `show("settings", tab)` with the feature's tab identifier, set its position and localized title, and publish the panel. The executor mounts it in Setting. The agent closes its publication when it stops. See the [Applications tab implementation](../../voboost-agents/src/main/java/ru/voboost/agents/launcher/apps/LauncherApplicationsAgent.java).
+To publish a tab in Setting, the agent declares the Setting process as a target and publishes a panel through `AgentContext.ui()`. Call `show("settings", tab)` with the feature's tab identifier, set its position and localized title, and publish the panel. The executor mounts it in Setting. The agent closes its publication when it stops. See the [Applications tab implementation](../src/agents/src/main/java/ru/voboost/agents/launcher/apps/LauncherApplicationsAgent.java).
 
 ## Target process and package
 
-`target` names the exact Android process. The generated catalog records it as `process` and adds target-level fields for placement and loading.
+For Java agents, `target` names the exact Android process. This excerpt shows two fields of a generated target, not a complete catalog record:
 
 ```json
 {
@@ -78,7 +80,7 @@ The five applicability axes have closed domains:
 - powertrain: `ev`, `hybrid`
 - market: `china`, `global`
 
-A known mismatch excludes the agent. An unknown value is not guessed: the selection remains unknown until a trusted fact becomes available or until a runtime contract handles that boundary explicitly.
+A known mismatch excludes the agent. Do not infer a required fact from a process name, a label or an unknown value. Test missing, contradictory and mismatched [installation facts](install.md) separately. A successful structural probe does not override a failed applicability check.
 
 ## Java contracts
 
@@ -104,15 +106,17 @@ The root of `<Name>Contracts.json` contains `schemaVersion`, `feature`, and a no
 
 A class check uses the exact FQCN and selected class loader. A method check uses the owner, the name only when it is part of a stable API, the complete JVM descriptor, modifiers, and expected staticness. A field check uses the owner, a stable name or a unique structural binding, the descriptor, and modifiers. A resource is checked by package, type, and name; a numeric ID is allowed only as the result of resolving that name at runtime.
 
-The compiler normalizes the DSL, rejects unknown fields, duplicate IDs and bindings, empty logical nodes, incompatible modifiers, and ambiguous structural bindings, then creates typed `AgentContractDefinition` instances and a semantic snapshot. The production build depends only on generated definitions. A DSL change requires simultaneous changes to the schema, compiler, generated-catalog tests, and OpenSpec.
+The compiler normalizes the DSL, rejects unknown fields, duplicate IDs and bindings, empty logical nodes, incompatible modifiers, and ambiguous structural bindings, then creates typed `AgentContractDefinition` instances and a semantic snapshot. The production build depends only on generated definitions. When changing the DSL, keep the schema, compiler and this description aligned. Test the new variant and rejection of invalid input in the generated-catalog tests.
 
-Exactly one complete contract must match at startup:
+The [selector](../src/agents/src/main/java/ru/voboost/agents/AgentContractSelector.java) checks all candidates. Multiple complete matches are always ambiguous. Otherwise any pending probe yields `PENDING`, even with one complete match. Wait without changing stock state and retry only within the lifecycle budget. Once all probes settle:
 
 - zero — `unsupported`
 - one — the agent may continue
 - more than one — `ambiguous`
 
 `unsupported` and `ambiguous` install no hooks and change no stock state.
+
+Before installing a hook or performing an action, check that the [binding](../src/agents/src/main/java/ru/voboost/agents/AgentContractBinding.java) is still valid. `revalidate()` compares the selected ID and resolved handles without replacing them. A `SELECTED` status alone is insufficient: check `sameContract()`. Despite the class comment, `execute()` uses the existing handles without reselecting. The caller must stop on a mismatch and roll back partial work. The [drift test](../src/agents/src/test/java/ru/voboost/agents/AgentContractBindingTest.java) demonstrates that ignoring the result still permits an attempt.
 
 ## Forbidden selectors
 
@@ -173,7 +177,7 @@ Through state RPC, an agent may:
 
 `state/` contains no install, update, restore, or uninstall state.
 
-`AgentState.set` sends `W|timestamp|source|key|value`, and `AgentState.get` sends `R|requestId|source|key`; the daemon replies with `R|requestId|status|value`. The daemon derives the file name from source and key, verifies ownership and bounds, and atomically writes a JSON scalar. `AgentState.setConfirmed` retries a bounded number of times and accepts success only after an exact readback of the same value. The current API has no separate state-deletion operation.
+[AgentState](../src/agents/src/main/java/ru/voboost/agents/AgentState.java) writes `W|timestamp|source|key|value` and reads `R|requestId|source|key`. The reply is `R|requestId|status|value`. The daemon checks the owner and bounds and atomically writes a JSON scalar. `set` does not prove persistence. `setConfirmed` bounds the attempts and requires an exact readback. Use `getDetailed` when an unavailable read must be distinguished from a missing value. There is no general delete. The [conditional media clear](storage.md) compares the expected value before saving an empty string.
 
 Before its first mutation, an agent records the original value and whether it was present. A repeated start does not overwrite the original value with the current modified value. `stop` removes callbacks and hooks, prevents new actions, waits a bounded time for callbacks already in progress, restores the recorded value, and confirms restoration by readback. If restoration cannot be confirmed, the data remains available for the next attempt and the agent reports `failed`.
 
@@ -193,7 +197,7 @@ selected
 
 After an error, an agent first stops changing stock behavior and performs all available cleanup. It publishes `failed` only after that cleanup.
 
-Installation is transactional: resolve the single contract, obtain bindings, read original state, prepare hooks, install them, perform the permitted action, wait for the ACK, perform an independent readback, and publish readiness. An error at any step rolls back only the completed steps in reverse order. A callback that arrives after `stop requested`, an epoch change, or generation closure is discarded by a fencing check.
+When installing hooks, resolve the single contract, obtain bindings, read the original state, prepare and install the hooks. For an action that requires confirmation, wait for its acknowledgement and verify the resulting state independently before announcing readiness. Roll back only completed steps in reverse order. Ignore callbacks from a stopped agent, an earlier epoch or a closed generation.
 
 ## Diagnostics
 
@@ -209,29 +213,22 @@ An agent uses its exact ID as source and log tag. Every meaningful step emits a 
 
 Records travel to the daemon through the shared transport. Agents do not write logcat or files inside a stock process.
 
-A record contains `agentId`, generation, process, PID/starttime, epoch, a `debug`, `info`, or `error` level, a stable event ID, result, and expected and actual values without secrets. Full stack traces, user data, and arbitrary `toString()` output from stock objects are not sent. The transport is documented in [Logs](logs.md).
+Correlate events with the agent ID, generation, process, PID and start time, epoch and severity. Use a stable event name and record expected and actual results without secrets. Do not forward user data, full stack traces or arbitrary stock object strings. The producer record and daemon envelope are different; see [Logs](logs.md).
 
-## Documentation and OpenSpec
+## Guides and checks
 
-Every agent owns:
+Keep `<Name>Agent.ru.md` and `<Name>Agent.md` beside `<Name>Agent.json` with the same structure and claims. Explain purpose, applicability, contract, actions, state, shutdown and restoration. Name the tests that check each result. Each guide needs exactly one nonempty section named `## Что ещё проверить` in Russian or `## What still needs verification` in English. For each outstanding observation, specify the environment, action and expected result.
 
-- `<Name>Agent.ru.md`
-- `<Name>Agent.md`
-- capability `openspec/specs/agent-<exact-id>/spec.md`
-- named Gates for directly verified scenarios
-- `Unverified` declarations for observations that require another environment
+When changing status or targets, keep the release profile, metadata, native descriptor if present and both guides aligned. The [generator](../tools/generate-agent-status.ts) matches descriptors by ID. For example, the pedestrian warning agent declares Android processes in [`target`](../src/agents/src/main/java/ru/voboost/agents/vehicle/drive/pedestrianwarning/VehicleDrivePedestrianWarningAgent.json) and the QNX `light` process in [`processes`](../src/agents/src/main/cpp/agents/vehicle/drive/pedestrianwarning/agent.json).
 
-Agent documentation explains purpose, applicability, contract, actions, state, shutdown, evidence, and remaining limitations. Russian and English versions have the same structure and claims.
-
-Runtime sources are in `voboost-agents/src/main/java/ru/voboost/agents`, feature code and metadata are in its subpackage, host tests are in `voboost-agents/src/test/java/ru/voboost/agents`, stubs are in `voboost-agents/stubs`, and capabilities are in `voboost-agents/openspec/specs`. Verifiable requirements receive named gates; researched behavior that has not been proven in the required environment remains `Unverified` and does not raise agent status.
-
-Main verification:
+After [setup](build.md), regenerate the summary from the product root and check both versions with the [external reference](repository.md):
 
 ```bash
-./gradlew check buildRelease
-npm run openspec:validate
-npm run docs:check
+node tools/generate-agent-status.ts
+npm --prefix tools run docs:check
 ```
+
+From `src/agents`, run `./gradlew :testAgentRegressions`. Gradle requires exactly one passing, non-skipped JUnit result for each [selected method](../src/agents/gradle/agent-regressions.txt). This does not replace `./gradlew check` with the [OEM inputs](agents-runtime.md), which also checks DEX ownership. Use `./gradlew buildRelease` for component artifacts.
 
 ## Next
 

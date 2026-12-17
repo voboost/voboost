@@ -10,7 +10,7 @@ name = "emulator-driver"
 path = "main.rs"
 
 [dependencies]
-voboost-installer = { path = "../../../../../voboost-installer/src-tauri", features = ["emulator-driver"] }
+voboost-installer = { path = "../../../../src/installer/src-tauri", features = ["emulator-driver"] }
 
 [profile.release]
 opt-level = "z"

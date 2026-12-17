@@ -1,38 +1,40 @@
-# Repositories and sources
+# Repository and sources
 
 **English** | [Русский](repository.ru.md)
 
-Voboost uses separate repositories with one owner for each source boundary. A product release definition in `voboost/release` pins full commits; no component imports another repository through a relative production-source dependency.
+One `voboost` checkout contains all four components. Each path and subtree comes from the same product commit.
 
-| Repository | Source ownership |
+| Directory or external project | Responsibility |
 | --- | --- |
-| [`voboost`](..) | Product SemVer, `voboost.json`, `channel.json`, release composition, `docs-user`, `docs-dev`, plans |
-| [`voboost-app`](../../voboost-app) | Headless Android OTA courier and APK self-update |
-| [`voboost-agents`](../../voboost-agents) | Java agent runtime, DEX/catalog generation, OEM stubs |
-| [`voboost-inject`](../../voboost-inject) | Root daemon, injector, implant, install/restore/uninstall, SELinux, shared contract crate |
-| [`voboost-installer`](../../voboost-installer) | Offline Windows/macOS/Linux installer UX and ADB transport |
-| `voboost-site` | Four documentation targets from one tagged product checkout |
+| [`voboost`](..) | Product version, `voboost.json`, `channel.json`, release composition and documentation |
+| [`src/app`](../src/app) | Headless Android OTA courier and APK self-update |
+| [`src/agents`](../src/agents) | Java agent runtime, DEX/catalog generation, OEM stubs |
+| [`src/inject`](../src/inject) | Root daemon, injector, implant, install/restore/uninstall, SELinux, shared contract crate |
+| [`src/installer`](../src/installer) | Offline Windows/macOS/Linux installer UX and ADB transport |
+| `voboost-site` | Four site targets: two audiences in two languages |
 | `voboost-license` | Historical license archive; not a release input |
-| `voboost-logo` | Brand source assets |
-| `voboost-codestyle` | Shared writing and source-format rules |
+| [`src/installer/branding`](../src/installer/branding) | Three original SVGs under the product license |
+| [`config`](../config) | Shared `config-*` rules |
 
 ## Target layouts
 
-`voboost-app` has root `src/` and one Android application. It has no `app/`, agent project, or Node package.
+`src/app` has root `src/` and one Android application. It has no `app/`, agent project, or Node package.
 
-`voboost-agents` has root `src/main/java/ru/voboost/agents` and `ru/voboost/reflect`, plus Android fixture subprojects under `stubs/`. It has no top-level `agents/`, `reflect/`, `ui/`, `ui-res/`, Node package, or resource-APK production pipeline.
+`src/agents` has root `src/main/java/ru/voboost/agents` and `ru/voboost/reflect`, plus Android fixture subprojects under `stubs/`. It has no top-level `agents/`, `reflect/`, `ui/`, `ui-res/`, or Node package.
 
-`voboost-inject` keeps `daemon/`, `injector/`, `implant/`, system-program directories, `selinux/`, and `shared/`. Cross-binary contracts are flat modules in [`contract`](../../voboost-inject/contract); the daemon package and binary are `voboost-daemon`.
+`src/inject` keeps `daemon/`, `injector/`, `implant/`, system-program directories, `selinux/`, and `shared/`. Cross-binary contracts are flat modules in [`contract`](../src/inject/contract); the daemon package and binary are `voboost-daemon`.
 
-`voboost` contains product documentation, release definitions and tooling, global schemas, product OpenSpec, and plans. Android, agent, installer, and native production sources remain in their owning repositories.
+The Gradle project in [`tests`](../tests/build.gradle.kts) orchestrates checks and `release/` is a standalone Rust crate. Component builds, wrappers and lockfiles stay separate.
 
 ## Source-link policy
 
-Developer pages link to a concrete file or an existing source directory in the sibling checkout. A directory link is valid without an artificial `index.md`. Site publication converts repository-relative source links to immutable repository URLs from the exact product tag; it does not copy source directories into documentation output.
+Link to source under `../src/` relative to the document. The exception is external test data in `../voboost-components` relative to the product root. The [check](../tools/check-components.ts) requires the exact URL, commit, tree and a clean checkout. For docs checks elsewhere set `VOBOOST_DOCS_COMPONENTS_ROOT` to its absolute path. This input is never shipped.
+
+The [pin](../tools/component-pin.ts) is shared by both checks. `make init` caches two fonts, two screenshots and the pinned tree for unit tests. The standalone `npm --prefix tools run docs:check` needs the full clean external checkout.
 
 ## Build boundary
 
-Each production repository exposes its own `check` and `build-release` equivalent. Product release tooling invokes documented entry points at exact commits, consumes only final artifacts and evidence, and never reproduces Gradle, D8, NDK, Cargo, or installer-internal build steps.
+The orchestrator invokes each component’s own commands at one revision. See [builds](build.md).
 
 ## Related pages
 
