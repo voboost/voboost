@@ -26,7 +26,7 @@ struct FakeVm {
     int detach_result = 0;
     int attach_calls = 0;
     int detach_calls = 0;
-    FakeEnv env;
+    FakeEnv env{};
 
     int GetEnv(void **result, int) {
         if (get_env_result == 0) {
