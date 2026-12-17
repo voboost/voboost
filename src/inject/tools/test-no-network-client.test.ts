@@ -315,7 +315,12 @@ test("both approved pairs reconstruct exactly the independently reviewed v1 cand
     assert.deepEqual(Object.keys(cargo.hosts).sort(), [...HOSTS].sort());
     for (const [host, cargoHash, elfHash] of [
         [HOSTS[0], "a8307723f2fde056c65220d852efab1c4a3d0274035677532b447431aa84db4a", "5a9fd482d52fa7ba761dad05aeebbc629391c6d6f087be19f2bdc2f1a5e36647"],
-        [HOSTS[1], "a2a32a77d03398afbf94e58a8b4697c80c5f926940a574eb3d81ac6bb0f7cee5", "8c955e08215c55a63fa369743b000e3cf6000b7e21e7e96e70736f40b343361c"],
+        // Darwin ELF: reviewedFrom is the historical baseline tree c332e39d8a8ce8209e8ce528ba345f90f19071bb,
+        // not the source of the updated voboost-inject. Reproduced on tree ae2511445d6f1dcf4c9ec3c327e477bc247718a0
+        // (0c4af36d and 7a6c614b), ELF SHA-256 b454b34af25abf14e5aaf8d3a4d856778469c638572b2b8d06e0e7e391cd4670.
+        // Independently verified against 5a9c4646: two libinjector.a format strings added 3 bytes plus 61 of padding.
+        // Only 157 PLT stub addresses and 3700 site/target pairs moved by 64 bytes; daemon unchanged.
+        [HOSTS[1], "a2a32a77d03398afbf94e58a8b4697c80c5f926940a574eb3d81ac6bb0f7cee5", "4007e1dc827e5434a28af31eae252b9216de2f30611e2342606ef4eabb336c5b"],
     ] as const) {
         const actual = { ...cargo, ...candidate, hosts: { [host]: cargo.hosts[host] } };
         auditProfile(actual, cargo);
