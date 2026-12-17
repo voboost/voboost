@@ -1020,11 +1020,15 @@ mod tests {
         fs::write(tools.join("source.properties"), "Pkg.Revision=34.0.0\n").unwrap();
         write_sdk_tool(
             &tools.join("aapt2"),
-            format!("#!/bin/sh\nprintf \"package: name='ru.voboost' versionCode='{version_code}' versionName='{version_code}'\\n\"\n"),
+            format!(
+                "#!/bin/sh\nprintf \"package: name='ru.voboost' versionCode='{version_code}' versionName='{version_code}'\\n\"\n"
+            ),
         );
         write_sdk_tool(
             &tools.join("apksigner"),
-            format!("#!/bin/sh\nprintf \"Verified using v2 scheme (APK Signature Scheme v2): true\\nNumber of signers: 1\\nSigner #1 certificate SHA-256 digest: {certificate}\\n\"\n"),
+            format!(
+                "#!/bin/sh\nprintf \"Verified using v2 scheme (APK Signature Scheme v2): true\\nNumber of signers: 1\\nSigner #1 certificate SHA-256 digest: {certificate}\\n\"\n"
+            ),
         );
         directory.to_path_buf()
     }

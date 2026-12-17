@@ -47,12 +47,12 @@ init:
 	@os=$$(uname -s); \
 	if [ "$$os" = "Darwin" ]; then \
 		echo "init: macOS (Homebrew)"; \
-		brew install uncrustify openssl@3 curl git || true; \
+		brew install uncrustify openssl@3 curl git ripgrep || true; \
 	elif [ "$$os" = "Linux" ]; then \
 		echo "init: Linux (apt)"; \
 		sudo apt-get update; \
 		sudo apt-get install -y build-essential clang llvm default-jdk-headless \
-			uncrustify openssl curl git pkg-config; \
+			uncrustify openssl curl git pkg-config ripgrep; \
 	else \
 		echo "init: unsupported OS '$$os'. Use WSL2 + Ubuntu." >&2; \
 		exit 1; \
@@ -285,7 +285,7 @@ coverage-native:
 # Verify the toolchain is present (Rust + cargo-ndk + NDK r29 + uncrustify).
 check:
 	@missing=0; \
-	for tool in cargo cargo-ndk git openssl uncrustify; do \
+	for tool in cargo cargo-ndk git openssl uncrustify rg; do \
 		if command -v "$$tool" >/dev/null 2>&1; then \
 			echo "  ok      $$tool"; \
 		else \
