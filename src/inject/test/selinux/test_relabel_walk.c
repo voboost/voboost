@@ -39,6 +39,14 @@ static char repair_signature_label[256];
 static const char *current_test_label = "u:object_r:system_data_file:s0";
 static char applied_test_label[256];
 
+static void watch_victim(const struct stat *victim) {
+    /* A later fixture can reuse an unlinked victim's inode. Only count this walk. */
+    victim_device = victim->st_dev;
+    victim_inode = victim->st_ino;
+    victim_was_labeled = 0;
+    labeled_count = 0;
+}
+
 int voboost_relabel_test_get_label(int fd, char *label, size_t capacity) {
     struct stat st;
     assert(fstat(fd, &st) == 0);
@@ -215,9 +223,7 @@ static void test_isolated_symlink_fails(void) {
     assert(symlink(victim, planted) == 0);
     struct stat before;
     assert(stat(victim, &before) == 0);
-    victim_device = before.st_dev;
-    victim_inode = before.st_ino;
-    victim_was_labeled = 0;
+    watch_victim(&before);
     int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     assert(root_fd >= 0);
     assert(relabel_zone_fd(root_fd, "/data/voboost") != 0);
@@ -493,8 +499,7 @@ int main(void) {
     set_test_xattr(victim, "untouched");
     struct stat before;
     assert(stat(victim, &before) == 0);
-    victim_device = before.st_dev;
-    victim_inode = before.st_ino;
+    watch_victim(&before);
     victim_path = victim;
     after_escape_path = escaped_after;
     tree_escape_path = escaped_tree;
